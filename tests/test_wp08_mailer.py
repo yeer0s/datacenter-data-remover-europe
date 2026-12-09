@@ -43,6 +43,7 @@ from .helpers import (
     enable_test_mode,
     human_gate_passes,
     make_send_ready,
+    person_at_terminal,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +61,7 @@ class TestFakeSmtp(unittest.TestCase):
         self.addCleanup(self._home.cleanup)
         self._env = clean_env(BR_HOME=self._home.name)
         self._env.__enter__()
-        self.addCleanup(self._env.__exit__, None, None, None)
+        self.addCleanup(self._env.__exit__, None, None, None); self._person = person_at_terminal(); self._person.__enter__(); self.addCleanup(self._person.__exit__, None, None, None)
 
         self.server = FakeSMTP()
         self.server.start()
@@ -494,7 +495,7 @@ class TestMailer(unittest.TestCase):
 
         self._env = clean_env(BR_HOME=str(self.home), BR_TODAY=TODAY)
         self._env.__enter__()
-        self.addCleanup(self._env.__exit__, None, None, None)
+        self.addCleanup(self._env.__exit__, None, None, None); self._person = person_at_terminal(); self._person.__enter__(); self.addCleanup(self._person.__exit__, None, None, None)
 
         paths.ensure_home()
         (self.home / "config.toml").write_bytes(config.DEFAULTS_PATH.read_bytes())
@@ -1347,10 +1348,12 @@ class TestMailer(unittest.TestCase):
         self.assertEqual(dry["dry_written"], 2)
         self.assertEqual(len(list((self.home / "outbox").glob("*.eml"))), 2)
         es_request = _request(self.conn, planned["d-es-lists-example"]["ref"])
-        self.assertEqual(es_request["state"], "cancelled")
-        self.assertEqual(es_request["state_reason"], "not eligible at send time")
+        self.assertEqual(es_request["state"], "drafted")
 
         result = self._send(dry=False)
+        es_request = _request(self.conn, planned["d-es-lists-example"]["ref"])
+        self.assertEqual(es_request["state"], "cancelled")
+        self.assertEqual(es_request["state_reason"], "not eligible at send time")
 
         self.assertEqual(result["sent"], 2)
         self.assertEqual(len(self.server.messages), 2)
@@ -1648,6 +1651,167 @@ class TestMailer(unittest.TestCase):
             outcomes["complaint_filed"]["stage_reason"], "silence_access"
         )
         self.assertEqual(outcomes["access_sent"]["stage"], "erasure_sent")
+
+
+class TestScopeNeverCancelsOpenCases(unittest.TestCase):
+    """FIX23: scope governs new requests only; dry runs write nothing."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name) / "home"
+
+        self._env = clean_env(BR_HOME=str(self.home), BR_TODAY=TODAY)
+        self._env.__enter__()
+        self.addCleanup(self._env.__exit__, None, None, None); self._person = person_at_terminal(); self._person.__enter__(); self.addCleanup(self._person.__exit__, None, None, None)
+
+        paths.ensure_home()
+        (self.home / "config.toml").write_bytes(config.DEFAULTS_PATH.read_bytes())
+        (self.home / "safety.toml").write_bytes(safety.DEFAULTS_PATH.read_bytes())
+
+        self.server = FakeSMTP()
+        self.server.start()
+        self.addCleanup(self.server.stop)
+
+        self.conn = db.connect()
+        db.migrate(self.conn)
+        self.addCleanup(self.conn.close)
+        brokers.import_seed(self.conn, path=FIXTURE)
+        self.subject_id = subjects.add(
+            self.conn, "me", "Pessoa Exemplo", "PT", ["person@example.org"]
+        )
+
+    # -- helpers -----------------------------------------------------------
+    def _cfg(self, **scope):
+        cfg = config.load_config()
+        cfg["scope"] = dict(cfg.get("scope", {}), **scope)
+        return cfg
+
+    def _ready(self):
+        cleanup = make_send_ready(
+            self.conn, self.home, self.server.port, lock=True
+        )
+        self.addCleanup(cleanup)
+
+    def _send(self, cfg, *, dry):
+        return mailer.send_drafted(
+            self.conn, cfg, safety.load_safety(), dry=dry
+        )
+
+    def _open_reminder(self, broker_id):
+        """A drafted reminder that follows a first letter of an open case."""
+        planned = _plan_request(
+            self.conn, self.subject_id, broker_id, kind="reminder",
+            state="drafted",
+        )
+        self.conn.execute(
+            "UPDATE requests SET parent_ref = ? WHERE id = ?",
+            ("BR-PARENT-01", planned["id"]),
+        )
+        self.conn.execute(
+            "UPDATE cases SET stage = 'access_sent' WHERE id = ?",
+            (planned["case_id"],),
+        )
+        return planned
+
+    def _state(self, planned):
+        return _request(self.conn, planned["ref"])["state"]
+
+    # -- tests -------------------------------------------------------------
+    def test_01_dry_run_with_only_leaves_an_open_case_reminder_planned(self):
+        reminder = self._open_reminder("d-es-lists-example")
+
+        self._send(self._cfg(only=["d-pt-people-example"]), dry=True)
+        self.assertEqual(self._state(reminder), "drafted")
+
+        self._send(self._cfg(), dry=True)
+        self.assertEqual(self._state(reminder), "drafted")
+
+    def test_02_international_off_leaves_an_open_case_reminder(self):
+        reminder = self._open_reminder("d-uk-search-example")
+
+        self._send(self._cfg(international=True), dry=True)
+        self._send(self._cfg(international=False), dry=True)
+        self.assertEqual(self._state(reminder), "drafted")
+
+
+    def test_03_agent_disable_then_dry_run_leaves_the_reminder(self):
+        reminder = self._open_reminder("d-es-lists-example")
+
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, output = _run_cli(["brokers", "disable", "d-es-lists-example"])
+        self.assertEqual(code, 0)
+        self.assertIn("open case(s) keep their pending letters", output)
+        self.assertIn("cases cancel-pending", output)
+
+        self._send(self._cfg(), dry=True)
+        self.assertEqual(self._state(reminder), "drafted")
+
+    def test_04_a_dry_run_never_cancels_or_readdresses_a_new_request(self):
+        first = _plan_request(
+            self.conn, self.subject_id, "d-es-lists-example", state="drafted"
+        )
+        self.conn.execute("UPDATE brokers SET enabled = 0 WHERE id = ?",
+                          ("d-es-lists-example",))
+
+        result = self._send(self._cfg(), dry=True)
+
+        self.assertEqual(result["cancelled"], 0)
+        self.assertEqual(self._state(first), "drafted")
+
+    def test_05_a_real_run_sends_the_open_case_reminder_not_a_new_request(self):
+        tables = _default_tables()
+        tables["scope"]["only"] = ["d-pt-people-example"]
+        _write_config(self.home, tables)
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        first = _plan_request(
+            self.conn, self.subject_id, "d-de-adr-example", state="drafted"
+        )
+
+        result = self._send(config.load_config(), dry=False)
+
+        self.assertEqual(self._state(reminder), "sent")
+        self.assertEqual(self._state(first), "cancelled")
+        self.assertEqual(
+            _request(self.conn, first["ref"])["state_reason"],
+            "not eligible at send time",
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(len(self.server.messages), 1)
+        self.assertTrue(
+            self.server.messages[0]["rcpt"][0].endswith("es-lists.example")
+        )
+
+    def test_06_cancel_pending_cancels_for_a_person_and_refuses_an_agent(self):
+        reminder = self._open_reminder("d-es-lists-example")
+
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, _output = _run_cli(
+                ["cases", "cancel-pending", reminder["case_ref"]]
+            )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self._state(reminder), "drafted")
+
+        with human_gate_passes():
+            code, output = _run_cli(
+                ["cases", "cancel-pending", reminder["case_ref"]]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn(reminder["ref"], output)
+        self.assertEqual(self._state(reminder), "cancelled")
+
+    def test_07_cancel_pending_asks_for_its_typed_phrase(self):
+        reminder = self._open_reminder("d-es-lists-example")
+        phrases = []
+
+        def gate(action, phrase, **_kwargs):
+            phrases.append(phrase)
+
+        with mock.patch.object(safety, "require_human", gate):
+            _run_cli(["cases", "cancel-pending", reminder["case_ref"]])
+
+        self.assertEqual(phrases, ["CANCEL PENDING"])
 
 
 if __name__ == "__main__":

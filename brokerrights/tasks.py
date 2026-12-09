@@ -17,11 +17,13 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import logging
+import os
 import re
 import sqlite3
 from pathlib import Path
 
-from . import brokers, classify, clock, db, followup, inbound, mailer, receipts, routine, safety, util
+from . import (brokers, classify, clock, db, followup, inbound, mailer, receipts, replysafety,
+               routine, safety, util)
 from .errors import UsageError
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,7 @@ _OUTCOMES = {
     "web_form": ("submitted", "not_possible"),
     "verify_link": ("clicked",),
     "more_info": ("answered_by_human", "declined"),
+    "erasure_draft": ("discarded",),
     "new_address": ("readdress",),
     "unknown_outcome": ("was_sent", "not_sent"),
 }
@@ -150,8 +153,12 @@ def _age_days(created_at, today: _dt.date) -> int:
     return 0 if day is None else max((today - day).days, 0)
 
 
-def done_command(task_id: int, kind: str) -> str:
+def done_command(task_id: int, kind: str, case_ref: str | None = None) -> str:
     """The exact command a human runs to close a task (shown by the pages)."""
+    if kind == "erasure_draft":
+        release = f"python -m brokerrights cases release-erasure {case_ref or '<case-ref>'}"
+        return (f"{release}  # sends the draft; to discard it instead: "
+                f"python -m brokerrights tasks done {task_id} --outcome discarded")
     outcomes = _OUTCOMES.get(kind)
     suffix = f" --outcome {outcomes[0]}" if outcomes else ""
     command = f"python -m brokerrights tasks done {task_id}{suffix}"
@@ -160,8 +167,57 @@ def done_command(task_id: int, kind: str) -> str:
     return command
 
 
+def _agent_payload(conn, task, payload: dict) -> dict:
+    """The payload as an agent may see it: links reduced to host and a clean path.
+
+    The real address (``url_full``) and any query string or fragment are dropped; the
+    person reads them through ``tasks show --full-links``.
+    """
+    out = dict(payload)
+    case = _case(conn, task["case_id"])
+    subjects = [] if case is None else classify._subject_values(conn, case["id"])
+    for key in ("links", "unsafe_links"):
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        shown = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("url_full") or item.get("url_defanged") or item.get("text") or "")
+            view, hidden = replysafety.agent_view(
+                source, subjects, bool(item.get("injection") or item.get("path_hidden")))
+            if key == "links":
+                shown.append({"url_defanged": view, "host": item.get("host"), "path_hidden": hidden})
+            else:
+                shown.append({"text": view, "warning": item.get("warning")})
+        out[key] = shown
+    return out
+
+
+_PERSON_DATA_PATH = re.compile(r"(?:outbox|samples|pages)[\\/]|\.eml\b", re.IGNORECASE)
+
+
+def _hide_person_data_paths(value, case_ref):
+    """Drop paths to files that hold the person's name and email from an agent's view."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "draft_path" or (isinstance(item, str) and _PERSON_DATA_PATH.search(item)):
+                out["draft"] = f"for the person only: ask them to open the draft of case {case_ref or '-'}"
+            else:
+                out[key] = _hide_person_data_paths(item, case_ref)
+        return out
+    if isinstance(value, list):
+        return [_hide_person_data_paths(item, case_ref) for item in value]
+    return value
+
+
 def _task_summary(conn, task, today: _dt.date) -> dict:
     case = _case(conn, task["case_id"])
+    shown = _agent_payload(conn, task, _payload(task))
+    if os.environ.get("BR_AGENT"):
+        shown = _hide_person_data_paths(shown, None if case is None else case["ref"])
     return {
         "id": int(task["id"]),
         "kind": task["kind"],
@@ -171,8 +227,9 @@ def _task_summary(conn, task, today: _dt.date) -> dict:
         "status": task["status"],
         "created_at": task["created_at"],
         "age_days": _age_days(task["created_at"], today),
-        "payload": _defang(_payload(task)),
-        "done_command": done_command(int(task["id"]), task["kind"]),
+        "payload": _defang(shown),
+        "done_command": done_command(int(task["id"]), task["kind"],
+                                     None if case is None else str(case["ref"])),
     }
 
 
@@ -270,6 +327,10 @@ def _fx_more_info(conn, task, payload, outcome, today) -> dict:
             followup._set_case(conn, case, stage="escalation_ready", reason="other")
         return {"case_stage": "escalation_ready", "reason": "other"}
     return {"deadline": "resumes from today", "resume_on": today.isoformat()}
+
+
+def _fx_erasure_draft(conn, task, payload, outcome, today) -> dict:
+    return {"draft": "discarded; no erasure letter was queued"}
 
 
 def _resume_after_more_info(conn, task) -> int:
@@ -391,6 +452,7 @@ _EFFECTS = {
     "web_form": _fx_web_form,
     "verify_link": _fx_note,
     "more_info": _fx_more_info,
+    "erasure_draft": _fx_erasure_draft,
     "new_address": _fx_new_address,
     "unknown_outcome": _fx_unknown_outcome,
     "review_reply": _fx_review_reply,
@@ -547,6 +609,32 @@ def cmd_tasks_list(args) -> dict:
     return data
 
 
+def cmd_tasks_show(args) -> dict:
+    from . import cli
+
+    full = bool(getattr(args, "full_links", False))
+    if full:
+        safety.require_human(f"tasks show {args.id} --full-links", f"SHOW {args.id}")
+    conn = _connect()
+    try:
+        task = conn.execute("SELECT * FROM human_tasks WHERE id = ?", (int(args.id),)).fetchone()
+        if task is None:
+            raise UsageError(f"no task {args.id}")
+        data = _task_summary(conn, task, util.today_local())
+        if full:
+            data["full_links"] = [str(link["url_full"]) for link in _payload(task).get("links", [])
+                                  if isinstance(link, dict) and link.get("url_full")]
+    finally:
+        conn.close()
+    if not cli._wants_json(args):
+        print(f"{data['id']}  {data['kind']}  {data['case'] or '-'}  {data['status']}")
+        print(json.dumps(data["payload"], indent=2, sort_keys=True))
+        for url in data.get("full_links", []):
+            print(f"full link: {url}")
+        print(f"close: {data['done_command']}")
+    return data
+
+
 def cmd_tasks_done(args) -> dict:
     from . import cli
 
@@ -602,6 +690,13 @@ def register(subparsers) -> None:
     leaf = sub.add_parser("list", help="list open tasks", parents=[common])
     leaf.add_argument("--kind", metavar="K", default=None)
     leaf.set_defaults(func=cmd_tasks_list, command="tasks list")
+
+    leaf = sub.add_parser("show", help="show one task; --full-links is human only",
+                          parents=[common])
+    leaf.add_argument("id", type=int, metavar="ID")
+    leaf.add_argument("--full-links", action="store_true", dest="full_links",
+                      help="also print the real link addresses (human only)")
+    leaf.set_defaults(func=cmd_tasks_show, command="tasks show")
 
     leaf = sub.add_parser("done", help="close a task and apply its effect (human only)",
                           parents=[common])

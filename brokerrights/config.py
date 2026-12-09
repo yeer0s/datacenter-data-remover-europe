@@ -161,7 +161,11 @@ def consent_sha256(cfg: dict) -> str:
     """Hash the ``[mail]`` and ``[scope]`` tables of the validated *cfg* (D21).
 
     Any change of where mail goes or which brokers are eligible changes the
-    hash; comments, formatting and ``[routine]`` do not.
+    hash, and so does ``[routine] draft_erasure_on_silence`` (whether unseen
+    erasure letters go out automatically or wait for the person); comments,
+    formatting and the other ``[routine]`` keys do not.
     """
-    payload = {"mail": cfg["mail"], "scope": cfg["scope"]}
+    payload = {"mail": cfg["mail"], "scope": cfg["scope"],
+               "draft_erasure_on_silence": bool(
+                   (cfg.get("routine") or {}).get("draft_erasure_on_silence", False))}
     return util.sha256_hex(util.canonical_json(payload).encode("utf-8"))

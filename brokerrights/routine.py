@@ -47,7 +47,7 @@ from . import (
     safety,
     util,
 )
-from .errors import BrError, NotReady, Paused, SafetyRefusal
+from .errors import BrError, NotReady, Paused, SafetyRefusal, UsageError
 
 logger = logging.getLogger(__name__)
 
@@ -375,7 +375,12 @@ def preflight(ctx: RunContext) -> dict:
 
     only = brokers._scope_only(ctx.cfg)
     if only:
-        brokers._check_only(brokers._evaluate(ctx.conn, ctx.cfg), only)
+        try:
+            brokers._check_only(brokers._evaluate(ctx.conn, ctx.cfg), only)
+        except UsageError as exc:
+            # Only new requests to that broker are skipped; ingest, classify
+            # and the follow-ups of every other case carry on.
+            ctx.warnings.append(f"{exc}; new requests to it are skipped")
 
     usable = active
     if ctx.send:
@@ -439,7 +444,7 @@ def plan_new(ctx: RunContext) -> dict:
     for subject_row in ctx.usable_subjects:
         subject_id = int(subject_row["id"])
         country = subject_row["country"]
-        eligible = brokers.eligible_brokers(conn, ctx.cfg)
+        eligible = brokers.eligible_brokers(conn, ctx.cfg, strict=False)
         ordered = brokers.plan_order(eligible, country)
 
         for broker_row in ordered:
@@ -794,6 +799,8 @@ def cmd_auto(args) -> tuple[dict, int]:
             print(f"report: {report_path}")
         if data.get("scope"):
             print(brokers.scope_summary_line(data["scope"]))
+            for line in brokers.unclassified_lines(data["scope"].get("unclassified_ids")):
+                print(line)
         for name, result in (data.get("steps") or {}).items():
             if isinstance(result, dict) and result.get("error"):
                 print(f"  {name}: error")

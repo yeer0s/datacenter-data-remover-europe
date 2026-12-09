@@ -12,11 +12,13 @@
 
 ## 1. Threat model
 
-What the gates stop. The human gates (no `BR_AGENT`, a terminal, a typed phrase), the consent pin, the sample review and the refusal of `auto --send` under `BR_AGENT` stop mistakes (a wrong command, an agent that follows its instructions too eagerly) and injected text (a broker reply that tells an agent to run a command). An agent that obeys `SKILL.md` cannot send, approve a sample, include a broker or resume after `KILL`.
+What the gates stop. The human gates (no `BR_AGENT`, a terminal, a typed phrase), the consent pin, the sample review and the refusal of `auto --send` under `BR_AGENT` stop mistakes (a wrong command, an agent that follows its instructions too eagerly) and injected text (a broker reply that tells an agent to run a command). The gates hold when `BR_AGENT` is set or when there is no terminal. `SKILL.md` tells the agent to put `BR_AGENT=1` on every command, but the skill cannot make a harness do that. A harness that loses the variable (a fresh shell for each command) still meets the no-terminal gate, because its stdin is not a terminal; that gate is the fallback, not a promise. An agent that follows `SKILL.md` does not send, approve a sample, include a broker or resume after `KILL`. Following `SKILL.md` is an instruction to the agent, not a wall.
 
 What they do not stop. A hostile process running as the same operating-system user can do anything that user can: fake a terminal, unset `BR_AGENT`, call the library functions directly, edit `brokerrights.db` (for example a consent row), or read the password wherever the user stored it. These checks are not a wall against such a process, and the program does not claim they are.
 
 The one real separation. The mail password lives only in the environment of the scheduler task the human creates. That task runs `auto --send` without `BR_AGENT`. The agent's shell starts without the password and with `BR_AGENT=1`. If the agent can read the scheduler's credentials, this separation is gone.
+
+Real names on disk. The drafts in `outbox/drafts/*.eml` and the samples hold the person's real name and email addresses as plain files. An agent that can read files in `BR_HOME` can read them. `SKILL.md` forbids the agent to read `outbox/`, `samples/`, `pages/` and `*.eml` there, and under `BR_AGENT` the task list, `tasks show` and `samples` show a case reference and no path to those files. That is an instruction, not a wall: `samples` and `auto` still write the files, and an agent with file-read access to `BR_HOME` can read drafts and samples that contain the real name and email addresses.
 
 ## 2. Caps and ceilings
 
@@ -41,6 +43,7 @@ The program never rewrites `safety.toml`. Edit it by hand, then run `consent` ag
 
 - Human gate: `safety.require_human` refuses when `BR_AGENT` is set, when there is no interactive terminal, or when the typed phrase differs in any way. Refusal exits with code 30.
 - Send gate: the sending function itself checks `BR_AGENT`, valid consent, an approved language, the run lock and test mode, so no entry point can skip them.
+- Scheduler token: `scheduler-setup` (human-only) writes `$BR_HOME/scheduler.token` with mode 0600 and a SHA-256 beside it. Windows does not enforce the file mode. A same-user process with file access can read the token; that is outside the threat model. The token only stops an agent that has pipes and the SMTP password but no file access.
 - Consent pin: consent is tied to the hash of `safety.toml` and to the subject's values. Change either and consent is void.
 - Draft-only erasure: with `draft_erasure_on_silence = true` an erasure letter is written to `outbox/drafts/` and a task is opened; it leaves only after the person runs `cases release-erasure` (human-only, typed phrase).
 - Advertising opt-out: `adchoices` is human-only and never started by `auto` or the scheduler. The guided default opens the page in the person's browser; `--automated` drives their own browser profile and needs a typed phrase. It sets a preference cookie in that one browser, contacts no broker, and is not an erasure request.

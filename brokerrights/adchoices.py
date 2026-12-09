@@ -32,7 +32,7 @@ import webbrowser
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import db, receipts, safety, util
+from . import db, receipts, replysafety, safety, util
 from .errors import HumanGateRefused
 
 logger = logging.getLogger(__name__)
@@ -184,16 +184,19 @@ def captcha_detected(frame_urls, page_text: str) -> bool:
 
 def wait_for_results(read_html, *, timeout_s: float = 60.0, interval_s: float = 2.0,
                      sleep=time.sleep, clock=time.monotonic) -> list[dict]:
-    """Read the frame until every company is ``off`` or ``problem``, or time is up.
+    """Read the frame until every company is final, or time is up.
 
-    Only the already loaded page is read; nothing is requested and no button is
-    pressed.  A status that is still ``still_on`` may be stale right after the
-    click, so it is waited for until the (bounded) deadline.
+    Final means ``off``, or a ``problem`` that is not just still loading.  Only
+    the already loaded page is read; nothing is requested and no button is
+    pressed.  A status that is still ``still_on`` or loading may be stale right
+    after the click, so it is waited for until the (bounded) deadline.
     """
     deadline = clock() + timeout_s
     while True:
         facts = facts_from_html(read_html())
-        if facts and all(classify(fact) in ("off", "problem") for fact in facts):
+        if facts and all(classify(fact) == "off" or (classify(fact) == "problem"
+                                                    and not is_pending(fact))
+                         for fact in facts):
             return facts
         if clock() >= deadline:
             return facts
@@ -302,6 +305,13 @@ def last_run(conn) -> dict | None:
             "next_due": util.add_months(day, REMINDER_MONTHS).isoformat()}
 
 
+def _marked_names(conn, names) -> list[str]:
+    """Company names come from the page: mark each as untrusted and redact subject values."""
+    values = [r[0] for r in conn.execute("SELECT full_name FROM subjects")]
+    values += [r[0] for r in conn.execute("SELECT value FROM subject_identifiers")]
+    return [replysafety.excerpt(str(name), values, set()) for name in names]
+
+
 def _outcome_line(last: dict) -> str:
     outcome = last.get("outcome")
     if not outcome:
@@ -322,13 +332,13 @@ def _say(args):
 def _refuse_agent() -> None:
     """Refuse before any browser is opened; the typed phrase comes later."""
     if os.environ.get("BR_AGENT"):
-        raise HumanGateRefused(
-            "this command is human-only; unset BR_AGENT and run it in a terminal")
+        raise HumanGateRefused(safety.PERSON_ONLY_MESSAGE)
 
 
 def cmd_adchoices(args) -> dict:
     """Guided by default; ``--automated`` drives the person's own browser profile."""
     _refuse_agent()
+    safety.refuse_unless_person_possible("adchoices")
     say = _say(args)
     mode = "automated" if args.automated else "guided"
     meta: dict = {"date": util.today_local().isoformat(), "browser": "default"}
@@ -356,7 +366,8 @@ def cmd_adchoices(args) -> dict:
             if outcome[label]:
                 say(f"  {outcome[label]} {label.replace('_', ' ')}: see the list below.")
         if outcome["attention"]:
-            say("  Needs a look: " + ", ".join(outcome["attention"]))
+            say("  Needs a look: " + ", ".join(
+                replysafety.excerpt(name, [], set()) for name in outcome["attention"]))
         if outcome["retry_offered"]:
             say("  The page offers \"Retry all failed\"; this tool did not press it.")
     else:
@@ -396,6 +407,10 @@ def cmd_status(args) -> dict:
     try:
         db.migrate(conn)
         last = last_run(conn)
+        if last is not None and last.get("outcome"):
+            outcome = dict(last["outcome"])
+            outcome["attention"] = _marked_names(conn, outcome.get("attention") or [])
+            last["outcome"] = outcome
     finally:
         conn.close()
     say = _say(args)

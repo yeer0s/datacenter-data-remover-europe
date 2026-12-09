@@ -350,18 +350,44 @@ def _scope_only(cfg) -> list:
 #: A broker with no country and exactly this reason counts as ``eu`` (owner, 2026-12-09).
 EU_REGION_REASON = "delistd region=eu"
 
+#: Every ``scope_reason`` that records an explicit EU region tag from a seed
+#: source: delistd ``region=eu`` and the f-ck ``only`` list that is exactly the
+#: EU marker.  A TLD-derived reason is a guess and is not in this set.
+EU_REGION_REASONS = frozenset({EU_REGION_REASON, "f-ck 'only' = ['eu']"})
+
+#: How a human classifies one unclassified broker (shown by ``auto`` and consent).
+CLASSIFY_COMMAND = "python -m brokerrights brokers include <id> --country <CC>"
+UNCLASSIFIED_LIST_CAP = 20
+
 
 def broker_group(broker) -> str:
     """``eu``, ``international`` or ``unclassified``.
 
-    The country decides when there is one. With no country, only the source
-    stated region EU (``EU_REGION_REASON``) makes a broker ``eu``.
+    The country decides when there is one. With no country, only an explicit
+    EU region tag from a seed source (``EU_REGION_REASONS``) makes a broker ``eu``.
     """
     country = (_row_value(broker, "country", None) or "").strip().upper()
     if not country:
         reason = _row_value(broker, "scope_reason", None) or ""
-        return "eu" if reason == EU_REGION_REASON else "unclassified"
+        return "eu" if reason in EU_REGION_REASONS else "unclassified"
     return "eu" if country in subjects.EU_EEA else "international"
+
+
+def _clean_country(country):
+    """Return an upper-case two-letter code, ``None`` for no value, or raise."""
+    if country is None:
+        return None
+    code = str(country).strip().upper()
+    if len(code) != 2 or not (code.isascii() and code.isalpha()):
+        raise UsageError(f"--country must be two letters, got: {country}")
+    return code
+
+
+def _no_country_warning(broker_id) -> str:
+    return (
+        f"WARNING: {broker_id} has no country, so it stays excluded "
+        "(unclassified). Re-run with --country <CC> to classify it."
+    )
 
 
 _REASON_TEXT = {
@@ -427,18 +453,20 @@ def _check_only(evaluated, only) -> None:
         )
 
 
-def eligible_brokers(conn, cfg) -> list:
+def eligible_brokers(conn, cfg, *, strict: bool = True) -> list:
     """Return the brokers a run may contact.
 
     Enabled brokers whose ``scope`` is allowed (``include_unknown`` adds
     ``unknown_scope``, ``include_non_eu`` adds ``out_of_scope``), whose country
     puts them in the ``eu`` group or, when ``scope.international`` is on, the
     ``international`` group, and whose quarantine has passed.  ``scope.only``
-    narrows the list and raises ``UsageError`` for an unknown or excluded id.
+    narrows the list and raises ``UsageError`` for an unknown or excluded id;
+    with ``strict=False`` such an id is just left out, so only that broker is
+    skipped.
     """
     evaluated = _evaluate(conn, cfg)
     only = _scope_only(cfg)
-    if only:
+    if only and strict:
         _check_only(evaluated, only)
     chosen = set(only)
     return [
@@ -468,7 +496,10 @@ def scope_summary(conn, cfg) -> dict:
         "scope": 0,
         "not_in_only": 0,
     }
+    unclassified_ids = []
     for broker, group, reason in evaluated:
+        if reason == "unclassified":
+            unclassified_ids.append(str(broker["id"]))
         if reason is None and chosen and str(broker["id"]) not in chosen:
             excluded["not_in_only"] += 1
         elif reason is None:
@@ -481,8 +512,23 @@ def scope_summary(conn, cfg) -> dict:
         "eligible": groups["eu"] + groups["international"],
         "groups": groups,
         "excluded": excluded,
+        "unclassified_ids": unclassified_ids,
         "only_errors": only_errors,
     }
+
+
+def unclassified_lines(unclassified_ids, cap=UNCLASSIFIED_LIST_CAP) -> list:
+    """Text lines that list unclassified in-scope brokers and how to classify one."""
+    ids = list(unclassified_ids or [])
+    if not ids:
+        return []
+    shown = ", ".join(ids[:cap])
+    if len(ids) > cap:
+        shown += f" and {len(ids) - cap} more"
+    return [
+        f"unclassified brokers (no country, never sent to): {shown}",
+        f"classify one with: {CLASSIFY_COMMAND}",
+    ]
 
 
 def scope_summary_line(summary: dict) -> str:
@@ -534,13 +580,26 @@ def plan_order(brokers, subject_country) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _include_broker(conn, broker_id: str) -> dict:
-    """Enable *broker_id*, release upstream contacts, close the task."""
+def _include_broker(conn, broker_id: str, country=None) -> dict:
+    """Enable *broker_id*, release upstream contacts, close the task.
+
+    *country* (two letters) classifies the broker; without it a broker that has
+    no country stays unclassified, so it is not eligible, and a warning is returned.
+    """
+    code = _clean_country(country)
     row = conn.execute(
         "SELECT * FROM brokers WHERE id = ?", (broker_id,)
     ).fetchone()
     if row is None:
         raise UsageError(f"broker not found: {broker_id}")
+    # An explicit EU region tag survives an include that gives no country.
+    keep_reason = (
+        not code
+        and not (row["country"] or "").strip()
+        and row["scope_reason"] in EU_REGION_REASONS
+    )
+    new_reason = row["scope_reason"] if keep_reason else "human include"
+    new_country = code or row["country"]
 
     now = util.utcnow_iso()
     previous = {"enabled": row["enabled"], "scope": row["scope"]}
@@ -548,9 +607,9 @@ def _include_broker(conn, broker_id: str) -> dict:
 
     with _transaction(conn):
         conn.execute(
-            "UPDATE brokers SET scope = 'in_scope', scope_reason = 'human include', "
+            "UPDATE brokers SET scope = 'in_scope', scope_reason = ?, country = ?, "
             "enabled = 1, quarantine_until = NULL, updated_at = ? WHERE id = ?",
-            (now, broker_id),
+            (new_reason, new_country, now, broker_id),
         )
         contact_rows = conn.execute(
             "SELECT id FROM broker_contacts WHERE broker_id = ? "
@@ -585,17 +644,22 @@ def _include_broker(conn, broker_id: str) -> dict:
                 "broker_id": broker_id,
                 "previous": previous,
                 "released_contacts": released_contacts,
+                "country": new_country,
             },
             ref_table="brokers",
             ref_id=broker_id,
         )
 
+    group = broker_group({"country": new_country, "scope_reason": new_reason})
     return {
         "id": broker_id,
         "scope": "in_scope",
         "enabled": 1,
+        "country": new_country,
+        "group": group,
         "released_contacts": released_contacts,
         "receipt_seq": seq,
+        "warnings": [_no_country_warning(broker_id)] if group == "unclassified" else [],
     }
 
 
@@ -632,7 +696,7 @@ def _add_broker(conn, name, domains, email, evidence_url, country) -> dict:
     if conn.execute("SELECT 1 FROM brokers WHERE id = ?", (broker_id,)).fetchone():
         raise UsageError(f"broker id already exists: {broker_id}")
 
-    country_code = country.upper() if country else None
+    country_code = _clean_country(country)
     now = util.utcnow_iso()
     with _transaction(conn):
         conn.execute(
@@ -676,8 +740,10 @@ def _add_broker(conn, name, domains, email, evidence_url, country) -> dict:
         "name": name,
         "domains": given,
         "country": country_code,
+        "group": broker_group({"country": country_code}),
         "email": email,
         "receipt_seq": seq,
+        "warnings": [] if country_code else [_no_country_warning(broker_id)],
     }
 
 
@@ -854,7 +920,7 @@ def cmd_include(args) -> dict:
     safety.require_human("brokers include", "INCLUDE")
     conn = _connect()
     try:
-        data = _include_broker(conn, args.id)
+        data = _include_broker(conn, args.id, getattr(args, "country", None))
     finally:
         conn.close()
 
@@ -863,6 +929,8 @@ def cmd_include(args) -> dict:
     if not cli._wants_json(args):
         print(f"included: {data['id']}")
         print(f"contacts released: {data['released_contacts']}")
+        for warning in data["warnings"]:
+            print(warning)
     return data
 
 
@@ -887,6 +955,8 @@ def cmd_add(args) -> dict:
     if not cli._wants_json(args):
         print(f"added: {data['id']}")
         print(f"email: {data['email']}")
+        for warning in data["warnings"]:
+            print(warning)
     return data
 
 
@@ -903,14 +973,28 @@ def cmd_disable(args) -> dict:
             "UPDATE brokers SET enabled = 0, updated_at = ? WHERE id = ?",
             (util.utcnow_iso(), args.id),
         )
+        open_cases = [
+            str(item["ref"])
+            for item in conn.execute(
+                "SELECT ref FROM cases WHERE broker_id = ? "
+                "AND stage NOT IN ('closed_no_data', 'closed_claimed_erased', "
+                "'closed_by_human') ORDER BY id",
+                (args.id,),
+            ).fetchall()
+        ]
     finally:
         conn.close()
 
-    data = {"id": args.id, "enabled": 0}
+    data = {"id": args.id, "enabled": 0, "open_cases": open_cases}
     from . import cli
 
     if not cli._wants_json(args):
-        print(f"disabled: {args.id}")
+        print(f"disabled: {args.id} (new requests only)")
+        if open_cases:
+            print(
+                f"{len(open_cases)} open case(s) keep their pending letters; "
+                "a person can cancel them with: cases cancel-pending REF"
+            )
     return data
 
 
@@ -977,6 +1061,10 @@ def register(subparsers) -> None:
         "include", help="make a broker eligible (human only)", parents=[common]
     )
     include_parser.add_argument("id", metavar="ID")
+    include_parser.add_argument(
+        "--country", metavar="CC", default=None,
+        help="two-letter country; needed to make a broker with no country eligible",
+    )
     include_parser.set_defaults(func=cmd_include, command="brokers include")
 
     add_parser = subparsers_brokers.add_parser(
@@ -1023,6 +1111,7 @@ __all__ = [
     "eligible_brokers",
     "scope_summary",
     "scope_summary_line",
+    "unclassified_lines",
     "import_seed",
     "pick_contact",
     "plan_order",

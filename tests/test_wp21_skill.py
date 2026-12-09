@@ -40,9 +40,11 @@ HUMAN_ONLY = {
     "learn accept": ["learn", "accept", "1"],
     "complaint mark-filed": ["complaint", "mark-filed", "REF1", "--authority-ref", "A-1"],
     "cases close": ["cases", "close", "REF1", "--reason", "done"],
+    "cases cancel-pending": ["cases", "cancel-pending", "REF1"],
     "cases release-erasure": ["cases", "release-erasure", "REF1"],
     "receipts purge": ["receipts", "purge", "--closed-before", "2020-01-01"],
     "adchoices": ["adchoices"],
+    "scheduler-setup": ["scheduler-setup"],
 }
 
 
@@ -232,6 +234,22 @@ class SkillPackageTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("Permission is hereby granted, free of charge", text, path.name)
             self.assertIn("Copyright (c) 2026", text, path.name)
+
+    # FIX26 (M5)
+    def test_every_agent_command_example_carries_br_agent(self) -> None:
+        head = self.text.split("## Scheduling")[0]
+        lines = [line for line in head.splitlines() if "python -m brokerrights" in line]
+        self.assertGreater(len(lines), 5)
+        for line in lines:
+            self.assertRegex(line, r"BR_AGENT=1|BR_AGENT='1'", line)
+
+    # FIX26 (M6)
+    def test_skill_forbids_reading_person_data_folders(self) -> None:
+        _, body = _frontmatter(self.text)
+        never = "\n".join(_section(body, "Never"))
+        for folder in ("`outbox/`", "`samples/`", "`pages/`", "`*.eml`"):
+            self.assertIn(folder, never)
+        self.assertIn("instruction, not a wall", never)
 
     # 6
     def test_no_send_path_for_the_agent(self) -> None:

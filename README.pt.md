@@ -70,7 +70,7 @@ python tools/skill_lint.py
 - **Nunca apresenta uma queixa por si.**
 - **Dito com rigor:** os controlos travam erros e texto injetado, não um processo hostil a correr com o seu utilizador. Ver [SECURITY.md](SECURITY.md).
 
-Âmbito: residentes na UE/EEE, uma pessoa por pasta. 1 258 registos de corretores, em grupos: **158 `eu`** (sempre ativo), **83 `international`** (GB, CH; desligado por omissão) e 1 017 sem país (de fora). Cartas em PT, EN, DE, ES, FR, IT e NL.
+Âmbito: residentes na UE/EEE, uma pessoa por pasta. 1 258 registos de corretores, em grupos: **167 `eu`** (sempre ativo), **83 `international`** (GB, CH; desligado por omissão) e 1 008 sem país (de fora até lhes dar um país com `brokers include <id> --country <CC>`); o âmbito aplica-se a pedidos novos, os casos abertos continuam. Cartas em PT, EN, DE, ES, FR, IT e NL.
 
 **O apagamento pode ficar só em rascunho.** Com `draft_erasure_on_silence = true`, a carta de apagamento a um corretor silencioso é escrita em `outbox/drafts/` e só segue depois de correr `cases release-erasure`.
 

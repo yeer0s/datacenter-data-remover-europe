@@ -12,7 +12,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from brokerrights import classify, cli, config, db, followup, inbound, paths, routine, safety, subjects, util
+from brokerrights import (classify, cli, config, db, drafting, followup, inbound, paths, routine,
+                          safety, subjects, tasks, util)
+from brokerrights.errors import UsageError
 from tools.fakesmtp import FakeSMTP
 from tests import helpers
 
@@ -31,6 +33,9 @@ class _FollowupBase(unittest.TestCase):
         env = helpers.clean_env(BR_HOME=str(self.home))
         env.__enter__()
         self.addCleanup(env.__exit__, None, None, None)
+        person = helpers.person_at_terminal()
+        person.__enter__()
+        self.addCleanup(person.__exit__, None, None, None)
         paths.ensure_home()
         helpers.enable_test_mode(self.home)
         os.environ["BR_TODAY"] = "2027-04-10"
@@ -578,10 +583,6 @@ class TestTimeResume(_FollowupBase):
         self.assertEqual(resumed["due_date"], "2027-04-09")  # 04-05 + 4 days, a Friday
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestEraseDraft(_FollowupBase):
     """FIX11: ``[routine] draft_erasure_on_silence`` and ``cases release-erasure``."""
 
@@ -602,7 +603,7 @@ class TestEraseDraft(_FollowupBase):
             return cli.main(list(argv))
 
     def _draft_tasks(self, status="open"):
-        return [t for t in self._tasks("more_info", status) if t["task_key"].startswith("erasure_draft:")]
+        return [t for t in self._tasks("erasure_draft", status) if t["task_key"].startswith("erasure_draft:")]
 
     def test_01_setting_off_queues_the_letter_as_before(self):
         self.assertFalse(config.load_config()["routine"]["draft_erasure_on_silence"])
@@ -657,12 +658,13 @@ class TestEraseDraft(_FollowupBase):
         server = FakeSMTP()
         server.start()
         self.addCleanup(server.stop)
-        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
+        # The setting is part of the consent pin: turn it on before consent is recorded.
         cfg_path = self.home / paths.CONFIG_NAME
-        text = cfg_path.read_text(encoding="utf-8")
+        text = config.DEFAULTS_PATH.read_text(encoding="utf-8")
         self.assertIn("draft_erasure_on_silence = false", text)
         cfg_path.write_text(text.replace("draft_erasure_on_silence = false",
                                          "draft_erasure_on_silence = true"), encoding="utf-8")
+        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
         self.conn.execute("UPDATE brokers SET country = 'PT'")
         self.conn.execute("UPDATE deadlines SET status = 'missed'")
         self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
@@ -683,3 +685,116 @@ class TestEraseDraft(_FollowupBase):
         self.assertEqual(self._requests("erasure_objection")[0]["state"], "sent")
         routine.run(send=True, offline=True)
         self.assertEqual(len(server.messages), before + 1)
+
+    def test_06_a_late_data_reply_follows_the_draft_setting(self):
+        self.cfg["routine"]["draft_erasure_on_silence"] = True
+        self._msg("data_provided")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(len(self._draft_tasks()), 1)
+        self.assertTrue((self.home / "outbox" / "drafts" / "BR-ABCDEFGH.eml").is_file())
+        self.assertNotEqual(self._case_now()["stage"], "erasure_queued")
+        # A second late reply while the draft is open creates no second draft.
+        self._msg("data_provided", day="2027-04-02")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(len(self._draft_tasks()), 1)
+
+    def test_07_release_with_a_letter_already_queued_says_nothing_new_was_queued(self):
+        self._silence(draft=True)
+        conn = self.conn
+        broker = conn.execute("SELECT * FROM brokers WHERE id = 'd-pt-people-example'").fetchone()
+        routine.insert_planned(
+            conn, case_row=self._case_now(), broker_row=broker, kind="erasure_objection",
+            parent_ref=ACCESS_REF, contact_id=self.old_contact, dry=True)
+        conn.commit()
+        out = io.StringIO()
+        self.addCleanup(cli._close_logging)
+        with helpers.human_gate_passes(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["cases", "release-erasure", "BR-ABCDEFGH"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("letter queued", out.getvalue())
+        self.assertIn("nothing new was queued", out.getvalue())
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+
+    def _release(self):
+        out = io.StringIO()
+        self.addCleanup(cli._close_logging)
+        with helpers.human_gate_passes(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["cases", "release-erasure", "BR-ABCDEFGH"])
+        return code, out.getvalue()
+
+    def test_08_the_task_has_its_own_kind_and_its_hint_names_release_erasure(self):
+        self._silence(draft=True)
+        self.assertEqual(self._tasks("more_info"), [])
+        task = self._draft_tasks()[0]
+        shown = tasks._task_summary(self.conn, task, util.today_local())
+        self.assertIn("cases release-erasure BR-ABCDEFGH", shown["done_command"])
+        self.assertNotIn("answered_by_human", shown["done_command"])
+        with self.assertRaises(UsageError):
+            tasks.done(self.conn, int(task["id"]), outcome="answered_by_human")
+        self.assertEqual(len(self._draft_tasks()), 1)  # still open, still releasable
+        code, _ = self._release()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+
+    def test_09_a_discard_closes_the_draft_and_queues_nothing(self):
+        self._silence(draft=True)
+        task = self._draft_tasks()[0]
+        tasks.done(self.conn, int(task["id"]), outcome="discarded")
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(self._draft_tasks(), [])
+
+    def test_10_a_contact_change_after_the_draft_makes_release_refuse_and_redraft(self):
+        self._silence(draft=True)
+        first = self._draft_tasks()[0]
+        self.conn.execute("UPDATE broker_contacts SET status = 'dead' WHERE id = ?",
+                          (self.old_contact,))
+        self._contact("privacy@pt-people.example", "privacy_email")
+        self.conn.commit()
+        code, _ = self._release()
+        self.assertEqual(code, 2)
+        self.assertEqual(self._requests("erasure_objection"), [])  # nothing was queued
+        self.assertEqual(self._rows("SELECT status FROM human_tasks WHERE id = ?",
+                                    first["id"])[0][0], "done")
+        redrafted = self._draft_tasks()
+        self.assertEqual(len(redrafted), 1)
+        self.assertEqual(json.loads(redrafted[0]["payload_json"])["to"],
+                         "privacy@pt-people.example")
+        draft = self.home / "outbox" / "drafts" / "BR-ABCDEFGH.eml"
+        self.assertIn(b"privacy@pt-people.example", draft.read_bytes())
+        # The person has now read the new draft: releasing it works.
+        code, _ = self._release()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+
+    def test_11_an_unchanged_draft_is_sent_with_the_same_recipient_reference_and_body(self):
+        self._silence(draft=True)
+        payload = json.loads(self._draft_tasks()[0]["payload_json"])
+        draft = (self.home / "outbox" / "drafts" / "BR-ABCDEFGH.eml").read_bytes()
+        self.assertEqual(payload["letter_ref"], "BR-ABCDEFGH-03")  # access, reminder, this one
+        self.assertIn(b"BR-ABCDEFGH-03", draft)
+        code, _ = self._release()
+        self.assertEqual(code, 0)
+        letter = self._requests("erasure_objection")[0]
+        self.assertEqual(letter["ref"], payload["letter_ref"])
+        contact = self._rows("SELECT value FROM broker_contacts WHERE id = ?",
+                             letter["contact_id"])[0][0]
+        self.assertEqual(contact, payload["to"])
+        _, body = drafting.render(self.conn, dict(letter), dry=True)
+        today = drafting.format_date(util.today_local(), letter["language"])
+        self.assertEqual(
+            util.sha256_hex(body.replace(today, "<today>").encode("utf-8")), payload["body_sha256"])
+
+    def test_12_queued_is_printed_only_when_a_row_was_planned(self):
+        self._silence(draft=True)
+        code, text = self._release()
+        self.assertEqual(code, 0)
+        self.assertIn("erasure letter queued", text)
+        self.assertNotIn("nothing new was queued", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,7 +32,8 @@ import json
 import logging
 import re
 
-from . import brokers, classify, clock, config, db, drafting, normalise, paths, receipts, routine, safety, util
+from . import (brokers, classify, clock, config, db, drafting, normalise, paths, receipts,
+               replysafety, routine, safety, util)
 from .errors import UsageError
 
 logger = logging.getLogger(__name__)
@@ -168,17 +169,26 @@ def _contact_or_task(conn, case, broker, parent_ref):
     return contact
 
 
-def _links(row) -> tuple[list, list]:
-    """Split a message's links into ``same_site`` ones and defanged unsafe ones."""
+def _links(row, subject_values=()) -> tuple[list, list]:
+    """Split a message's links into ``same_site`` ones and defanged unsafe ones.
+
+    The agent sees scheme, host and a clean path only (no query, no fragment, no name or
+    email).  The real address rides in ``url_full`` for the person's own view.
+    """
     safe, unsafe = [], []
     for link in _json_list(row["links_json"]):
         if not isinstance(link, dict):
             continue
+        source = str(link.get("url") or link.get("url_defanged") or "")
+        view, hidden = replysafety.agent_view(
+            source, subject_values, bool(link.get("injection") or link.get("path_hidden")))
         if link.get("verdict") == "same_site":
-            safe.append({"url_defanged": link.get("url_defanged"), "host": link.get("host")})
+            entry = {"url_defanged": view, "host": link.get("host"), "path_hidden": hidden}
+            if link.get("url"):
+                entry["url_full"] = str(link["url"])
+            safe.append(entry)
         else:
-            unsafe.append({"text": link.get("url_defanged"),
-                           "warning": "unsafe link: shown as text, never opened"})
+            unsafe.append({"text": view, "warning": "unsafe link: shown as text, never opened"})
     return safe, unsafe
 
 
@@ -297,7 +307,7 @@ def _fx_more_info(ctx, m) -> None:
 
 
 def _fx_use_form(ctx, m) -> None:
-    safe, unsafe = _links(m.row)
+    safe, unsafe = _links(m.row, classify._subject_values(m.conn, None if m.case is None else m.case["id"]))
     request = m.request
     _open_task(m.conn, "web_form", m.case, m.ref, {
         "broker_id": str(m.case["broker_id"]),
@@ -312,7 +322,7 @@ def _fx_use_form(ctx, m) -> None:
 
 
 def _fx_verify_link(ctx, m) -> None:
-    safe, unsafe = _links(m.row)
+    safe, unsafe = _links(m.row, classify._subject_values(m.conn, None if m.case is None else m.case["id"]))
     _open_task(m.conn, "verify_link", m.case, "", {
         "message_id": m.id, "request_ref": m.ref, "excerpt": m.row["excerpt"],
         "links": safe, "unsafe_links": unsafe,
@@ -417,7 +427,14 @@ def _fx_data_provided(ctx, m) -> None:
     _set_case(conn, m.case, reason=f"reply: {m.cls} (message {m.id})")
     if m.request is not None and m.request["kind"] == "access":
         contact = _contact_or_task(conn, m.case, m.broker, m.ref)
-        if contact is not None:
+        if contact is not None and (ctx.cfg.get("routine") or {}).get(
+                "draft_erasure_on_silence", False):
+            if conn.execute(
+                    "SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' "
+                    "AND status = 'open' AND task_key LIKE ?",
+                    (int(m.case["id"]), _DRAFT_KEY + "%")).fetchone() is None:
+                _draft_erasure(conn, m.case, m.broker, contact, m.ref)
+        elif contact is not None:
             routine.insert_planned(
                 conn, case_row=m.case, broker_row=m.broker, kind="erasure_objection",
                 parent_ref=m.ref, contact_id=int(contact["id"]), dry=not ctx.send)
@@ -728,23 +745,44 @@ def _escalate(ctx, today) -> int:
 
 
 def _draft_erasure(conn, case, broker, contact, parent_ref) -> None:
-    """Write the erasure letter to ``outbox/drafts/`` and open a task; queue nothing to send."""
-    request = {
-        "ref": str(case["ref"]), "case_id": int(case["id"]), "subject_id": int(case["subject_id"]),
-        "broker_id": str(case["broker_id"]), "kind": "erasure_objection",
-        "parent_ref": parent_ref, "contact_id": int(contact["id"]),
-        "language": drafting.letter_language(broker, conn, dry=True),
-    }
-    subject, body = drafting.render(conn, request, dry=True)
+    """Write the erasure letter to ``outbox/drafts/`` and open a task; queue nothing to send.
+
+    The task stores what the person reads: the recipient, the reference the letter will
+    carry and a SHA-256 of the body (see :func:`_draft_letter`); release checks it.
+    """
+    subject, body, ref, digest = _draft_letter(conn, case, broker, contact, parent_ref)
     path = paths.home() / "outbox" / "drafts" / f"{case['ref']}.eml"
     from_addr = str((config.load_config().get("mail") or {}).get("from_address", ""))
     util.atomic_write(path, drafting.build_eml(
         from_addr, str(contact["value"]), subject, body,
-        drafting.message_id_for(str(case["ref"]), from_addr)))
-    _open_task(conn, "more_info", case, f"{_DRAFT_KEY}{parent_ref}", {
+        drafting.message_id_for(ref, from_addr)))
+    _open_task(conn, "erasure_draft", case, f"{_DRAFT_KEY}{parent_ref}", {
         "request_ref": parent_ref, "draft_path": str(path), "broker": str(broker["name"]),
+        "to": str(contact["value"]), "letter_ref": ref, "body_sha256": digest,
         "reason": "no reply after the reminder: an erasure letter is drafted, not queued",
         "release_command": f"python -m brokerrights cases release-erasure {case['ref']}"})
+
+
+def _draft_letter(conn, case, broker, contact, parent_ref):
+    """Render the erasure letter as ``release-erasure`` will send it.
+
+    Returns ``(subject, body, ref, digest)``: *ref* is the reference ``insert_planned``
+    gives the next request of the case; *digest* hashes the body with today's date
+    replaced, so only a changed recipient, template, reference or text changes it.
+    """
+    count = conn.execute("SELECT COUNT(*) FROM requests WHERE case_id = ?",
+                         (int(case["id"]),)).fetchone()[0]
+    language = drafting.letter_language(broker, conn, dry=True)
+    request = {
+        "ref": f"{case['ref']}-{int(count) + 1:02d}", "case_id": int(case["id"]),
+        "subject_id": int(case["subject_id"]), "broker_id": str(case["broker_id"]),
+        "kind": "erasure_objection", "parent_ref": parent_ref,
+        "contact_id": int(contact["id"]), "language": language,
+    }
+    subject, body = drafting.render(conn, request, dry=True)
+    today = drafting.format_date(util.today_local(), language)
+    digest = util.sha256_hex(body.replace(today, "<today>").encode("utf-8"))
+    return subject, body, str(request["ref"]), digest
 
 
 def cmd_cases_release_erasure(args) -> dict:
@@ -758,7 +796,7 @@ def cmd_cases_release_erasure(args) -> dict:
         if case is None:
             raise UsageError(f"no case {args.ref!r}")
         task = conn.execute(
-            "SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'more_info' "
+            "SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' "
             "AND status = 'open' AND task_key LIKE ? ORDER BY id LIMIT 1",
             (int(case["id"]), _DRAFT_KEY + "%")).fetchone()
         if task is None:
@@ -769,25 +807,54 @@ def cmd_cases_release_erasure(args) -> dict:
         contact = brokers.pick_contact(conn, str(case["broker_id"]))
         if contact is None:
             raise UsageError("the broker has no active address")
-        parent_ref = json.loads(task["payload_json"])["request_ref"]
+        drafted = json.loads(task["payload_json"])
+        parent_ref = drafted["request_ref"]
+        _, _, ref, digest = _draft_letter(conn, case, broker, contact, parent_ref)
+        already = conn.execute(
+            "SELECT 1 FROM requests WHERE subject_id = ? AND broker_id = ? "
+            "AND kind = 'erasure_objection' AND round = ? AND parent_ref = ?",
+            (int(case["subject_id"]), str(case["broker_id"]), int(case["round"]),
+             parent_ref)).fetchone()
+        if already is None and (
+                drafted.get("to"), drafted.get("letter_ref"), drafted.get("body_sha256")) != (
+                str(contact["value"]), ref, digest):
+            # The letter would differ from the draft the person read: send nothing.
+            with db.transaction(conn):
+                conn.execute(
+                    "UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? "
+                    "WHERE id = ?",
+                    (util.canonical_json({"decision": "draft_stale"}), util.utcnow_iso(),
+                     int(task["id"])))
+                _draft_erasure(conn, case, broker, contact, parent_ref)
+            raise UsageError(
+                f"the erasure draft for case {args.ref} was out of date (the address, the "
+                "reference or the text changed since it was written); nothing was queued. "
+                "A new draft is written and its task is open: read it, then run "
+                f"release-erasure {args.ref} again")
         now = util.utcnow_iso()
         with db.transaction(conn):
             request_id = routine.insert_planned(
                 conn, case_row=case, broker_row=broker, kind="erasure_objection",
                 parent_ref=parent_ref, contact_id=int(contact["id"]), dry=False)
+            decision = "release_erasure" if request_id is not None else "release_erasure_exists"
             conn.execute(
                 "UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? "
                 "WHERE id = ?",
-                (util.canonical_json({"decision": "release_erasure"}), now, int(task["id"])))
+                (util.canonical_json({"decision": decision}), now, int(task["id"])))
             receipts.store(
                 conn, "human_decision", None,
                 {"decision": "cases_release_erasure", "case_ref": str(case["ref"])},
                 ref_table="cases", ref_id=int(case["id"]))
     finally:
         conn.close()
-    data = {"ref": args.ref, "request_id": request_id, "kind": "erasure_objection"}
+    data = {"ref": args.ref, "request_id": request_id, "kind": "erasure_objection",
+            "queued": request_id is not None}
     if not cli._wants_json(args):
-        print(f"{args.ref}: erasure letter queued; the next auto --send sends it")
+        if request_id is None:
+            print(f"{args.ref}: nothing new was queued; an erasure letter already exists "
+                  "for this case")
+        else:
+            print(f"{args.ref}: erasure letter queued; the next auto --send sends it")
     return data
 
 
@@ -1037,6 +1104,45 @@ def cmd_cases_close(args) -> dict:
     return data
 
 
+def cmd_cases_cancel_pending(args) -> dict:
+    """Human-only: cancel the unsent letters of one case and say which."""
+    from . import cli
+
+    safety.require_human("cases cancel-pending", "CANCEL PENDING")
+    conn = _connect()
+    try:
+        case = conn.execute("SELECT * FROM cases WHERE ref = ?", (args.ref,)).fetchone()
+        if case is None:
+            raise UsageError(f"no case {args.ref!r}")
+        now = util.utcnow_iso()
+        with db.transaction(conn):
+            rows = conn.execute(
+                "SELECT id, ref, kind FROM requests WHERE case_id = ? "
+                "AND state IN ('planned', 'drafted', 'failed') ORDER BY id",
+                (int(case["id"]),)).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE requests SET state = 'cancelled', state_reason = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    ("cancelled by a person (cases cancel-pending)", now, int(row["id"])))
+            receipts.store(
+                conn, "human_decision", None,
+                {"decision": "cases_cancel_pending", "case_ref": str(case["ref"]),
+                 "requests": [str(r["ref"]) for r in rows]},
+                ref_table="cases", ref_id=int(case["id"]))
+    finally:
+        conn.close()
+    data = {"ref": args.ref,
+            "cancelled": [{"ref": str(r["ref"]), "kind": r["kind"]} for r in rows]}
+    if not cli._wants_json(args):
+        if rows:
+            for r in rows:
+                print(f"cancelled {r['ref']} ({r['kind']})")
+        else:
+            print(f"{args.ref}: no pending letters")
+    return data
+
+
 def cmd_incidents_list(args) -> dict:
     from . import cli
 
@@ -1080,6 +1186,11 @@ def register(subparsers) -> None:
     parser.add_argument("ref", metavar="REF")
     parser.add_argument("--reason", metavar="TEXT", required=True)
     parser.set_defaults(func=cmd_cases_close, command="cases close")
+
+    parser = sub.add_parser("cancel-pending", parents=[common],
+                            help="cancel the unsent letters of a case (human only)")
+    parser.add_argument("ref", metavar="REF")
+    parser.set_defaults(func=cmd_cases_cancel_pending, command="cases cancel-pending")
 
     parser = sub.add_parser("release-erasure", parents=[common],
                             help="queue a drafted erasure letter for sending (human only)")

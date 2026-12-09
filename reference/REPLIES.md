@@ -19,4 +19,6 @@ Each incoming message is given one class. The class decides what the program doe
 | `refused` | the broker refuses | opens an incident, starts the reminder clock | a task, and a complaint pack when the refusal looks unlawful |
 | `unknown` | no rule matched | nothing | a task to read it and set the class |
 
+FIX9: a reply that changes a legal position (`no_data`, `data_provided`, `erasure_confirmed`, `refused`, `extension`) acts on its own only with two different rules in two different sentences. An attachment adds nothing to that count: a short text plus a PDF goes to review. The old rule that one text hit plus an attachment was enough is gone.
+
 A human sets a class with `classify set` (human-only). The agent can see why a message got its class with `classify explain`, and re-run the rules with `classify run`.

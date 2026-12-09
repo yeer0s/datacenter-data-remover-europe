@@ -191,6 +191,7 @@ class TestClassify(unittest.TestCase):
         _, prepared = _fixture("data_provided_en_csv")
         result = classify.classify(prepared, rules=self.rules)
         self.assertTrue(any(rid.startswith("en.data_provided.") for rid in result.rule_ids))
+        # Two rules in two sentences (the CSV adds nothing): acted on without review.
         self.assertFalse(result.needs_review)
 
     def test_04_injection_and_weak_envelope_force_review(self):
@@ -284,11 +285,15 @@ class TestClassify(unittest.TestCase):
                 self.assertEqual(result.cls, cls, f"{result.scores} {result.rule_ids}")
                 self.assertGreaterEqual(len(result.rule_ids), 2)
                 self.assertFalse(result.needs_review)
-        # An attachment plus one text hit is two kinds of evidence; the attachment alone is not.
+        # FIX20: an attachment adds nothing to the evidence; one text hit plus a file is reviewed.
         result = classify.classify(
             _prepared("Your personal data export is ready.", attachments=True), rules=self.rules)
         self.assertEqual(result.cls, "data_provided")
-        self.assertFalse(result.needs_review)
+        self.assertTrue(result.needs_review)
+        result = classify.classify(
+            _prepared("Please find attached the form; return it and we will send your data.",
+                      attachments=True), rules=self.rules)
+        self.assertTrue(result.needs_review, f"{result.cls} {result.scores}")
 
     def test_11_two_rules_in_one_sentence_still_need_review(self):
         same_sentence = {

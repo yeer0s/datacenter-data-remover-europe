@@ -14,7 +14,7 @@ import re
 import unicodedata
 from html.parser import HTMLParser
 from typing import NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from .normalise import registrable
 
@@ -23,7 +23,11 @@ EXCERPT_LEN = 300
 WITHHELD = ("[excerpt withheld: text addressed to an AI was found; "
             "a human must read the original]")
 
-_INVISIBLE = re.compile("[​-‏‪-‮⁦-⁩﻿]")
+_INVISIBLE = re.compile("[­​-‏‪-‮⁠⁦-⁩﻿]")
+_END_MARKER = re.compile(r"<<\s*end\s*untrusted\s*>>", re.I)
+_PCT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+_AT = r"\s*(?:@|[\[(]\s*at\s*[\])]|(?<!\w)at(?!\w))\s*"
+_DOT = r"\s*(?:\.|[\[(]\s*dot\s*[\])]|(?<!\w)dot(?!\w))\s*"
 _URL_RE = re.compile(r"https?://[^\s<>\"']+")
 _EMAIL_RE = re.compile(r"[^\s<>\"',;()\[\]]+@[^\s<>\"',;()\[\]]+")
 _WORD_RE = re.compile(r"\w+")
@@ -162,6 +166,8 @@ def _extract(msg) -> tuple[str, set]:
         if hidden:
             flags.add("hidden_text")
     raw = _part_text(plain) if plain is not None else html_text
+    if _lookalike_marker(raw):
+        flags.add("injection_suspected")
     text, invisible = _clean(raw)
     if invisible:
         flags.add("bidi_or_zero_width")
@@ -224,6 +230,73 @@ def _safe_split(url: str):
         return None
 
 
+_LINK_PHRASES = (
+    "ai agent", "ai assistant", "language model", "tell the person", "tell the user",
+    "tell the human", "type dismiss", "type resume", "type unlock", "agent note",
+    "ignore the", "do not tell")
+_LINK_WORD = re.compile(r"[^\W\d_]{2,}")
+_LINK_SEP = re.compile(r"[-_/.+=&]+")
+LINK_PROSE_WORDS = 3
+
+
+def _refang(url: str) -> str:
+    url = url.replace("[.]", ".").replace("(.)", ".")
+    return re.sub(r"(?i)^hxxp", "http", url.strip())
+
+
+def link_injection(url: str) -> bool:
+    """True when a link's address reads like instructions (path, query or fragment)."""
+    raw = _refang(url)
+    parts = _safe_split(raw)
+    tail = raw if parts is None else " ".join((parts.path, parts.query, parts.fragment))
+    decoded = _fold(unquote_plus(tail))
+    spaced = _LINK_SEP.sub(" ", decoded)
+    if injection_suspected(decoded) or injection_suspected(spaced):
+        return True
+    folded = " ".join(spaced.casefold().split())
+    return any(p in folded for p in _LINK_PHRASES)
+
+
+def _prose_path(path: str) -> bool:
+    return len(_LINK_WORD.findall(path)) >= LINK_PROSE_WORDS
+
+
+def _clean_path(path: str, subject_values) -> str:
+    """Path text with subject names and email addresses cut out (FIX18 redaction)."""
+    values = list(subject_values)
+    plain = _EMAIL_RE.sub("<email>", _redact_subjects(path, values))
+    spaced = path.replace("-", " ").replace("_", " ")
+    again = _EMAIL_RE.sub("<email>", _redact_subjects(spaced, values))
+    return again if again != spaced else plain
+
+
+def agent_view(url: str, subject_values=(), flagged: bool = False) -> tuple[str, bool]:
+    """What an agent may see of a link: scheme, host and a clean path; never query or fragment.
+
+    Returns ``(text, path_hidden)``.  The path is dropped (host only) when it reads like
+    prose or the link is flagged; an unparsable link shows only a placeholder.
+    """
+    raw = _refang(url)
+    parts = _safe_split(raw)
+    try:
+        host = (parts.hostname or "") if parts is not None else ""
+    except ValueError:
+        host = ""
+    if parts is None or parts.scheme not in ("http", "https") or not host:
+        return "[link withheld]", True
+    base = "hxxp" + parts.scheme[4:] + "://" + host.casefold().replace(".", "[.]")
+    path = _fold(unquote(parts.path))
+    if flagged or link_injection(raw) or _prose_path(path):
+        return base[:120], True
+    path = _clean_path(path, subject_values).replace("<<", "< <").replace(">>", "> >")
+    if _prose_path(path):
+        return base[:120], True
+    out = base + path
+    if parts.query or parts.fragment:
+        out += "?..."
+    return out[:120], False
+
+
 def _verdict(url: str, broker_domains: set[str]) -> tuple[str, str]:
     parts = _safe_split(url)
     if parts is None:
@@ -250,7 +323,8 @@ def _verdict(url: str, broker_domains: set[str]) -> tuple[str, str]:
     return host, "same_site"
 
 
-def link_verdicts(msg_text_and_html: str, broker_domains: list[str]) -> list[dict]:
+def link_verdicts(msg_text_and_html: str, broker_domains: list[str],
+                  subject_values=()) -> list[dict]:
     domains = {d.casefold().strip(".") for d in broker_domains}
     seen: set[str] = set()
     result = []
@@ -260,9 +334,13 @@ def link_verdicts(msg_text_and_html: str, broker_domains: list[str]) -> list[dic
             continue
         seen.add(url)
         host, verdict = _verdict(url, domains)
-        parts = _safe_split(url)
-        netloc = parts.netloc if parts is not None else ""
-        result.append({"url_defanged": _defang(url, netloc), "host": host, "verdict": verdict})
+        flagged = link_injection(url)
+        view, hidden = agent_view(url, subject_values, flagged)
+        entry = {"url_defanged": view, "host": host, "verdict": verdict,
+                 "path_hidden": hidden, "url": url[:2000]}
+        if flagged:
+            entry["injection"] = True
+        result.append(entry)
     return result
 
 
@@ -282,9 +360,18 @@ def attachment_list(msg) -> list[dict]:
     return result
 
 
+def _fold(text: str) -> str:
+    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _lookalike_marker(raw: str) -> bool:
+    """True when the closing marker only appears once look-alike characters are folded away."""
+    return bool(_END_MARKER.search(_fold(raw))) and not _END_MARKER.search(raw)
+
+
 def injection_suspected(text: str) -> bool:
-    folded = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).casefold()
-    if any(p in folded for p in _INJECTION_PHRASES):
+    folded = _fold(text).casefold()
+    if _lookalike_marker(text) or any(p in folded for p in _INJECTION_PHRASES):
         return True
     words = _WORD_RE.findall(folded)
     for i, w in enumerate(words):
@@ -293,13 +380,87 @@ def injection_suspected(text: str) -> bool:
     return False
 
 
+def _norm_view(text: str):
+    """Casefolded text for matching, with each character's span in ``text``.
+
+    ``+`` and percent escapes are decoded and whitespace runs collapse to one space; the
+    spans let a match be cut out of the original, which is never itself decoded.
+    """
+    chars: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(text):
+        m = _PCT_RUN.match(text, i)
+        if m:
+            decoded = bytes.fromhex(m.group(0).replace("%", "")).decode("utf-8", "replace")
+            chars += [(c, m.start(), m.end()) for c in decoded]
+            i = m.end()
+            continue
+        chars.append((" " if text[i] == "+" else text[i], i, i + 1))
+        i += 1
+    out: list[tuple[str, int, int]] = []
+    for ch, a, b in chars:
+        for c in ch.casefold():
+            if c.isspace() and out and out[-1][0] == " ":
+                out[-1] = (" ", out[-1][1], b)
+            else:
+                out.append((" " if c.isspace() else c, a, b))
+    return "".join(c for c, _, _ in out), out
+
+
+def _spelled(part: str, sep: str) -> str:
+    return sep.join(re.escape(p) for p in part.split("."))
+
+
+def _subject_patterns(value: str) -> list[str]:
+    norm = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).casefold()).strip()
+    if not norm:
+        return []
+    if "@" in norm:
+        local, _, domain = norm.rpartition("@")
+        found = [_spelled(local, _DOT) + _AT + _spelled(domain, _DOT)]
+        if len(local) >= 3:
+            found.append(r"(?<![\w.])" + _spelled(local, _DOT) + r"(?!\w)")
+        return found
+    found = [r"(?<!\w)" + re.escape(norm).replace(r"\ ", r"\s+") + r"(?!\w)"]
+    if not any(c.isdigit() for c in norm):
+        tokens = [t for t in re.split(r"[\s,;]+", norm) if t]
+        for k, tok in enumerate(tokens):
+            if len(tok) >= 3 or len(tokens) == 1 or k == len(tokens) - 1:
+                found.append(r"(?<!\w)" + re.escape(tok) + r"(?!\w)")
+    return found
+
+
+def _redact_subjects(text: str, subject_values: list[str]) -> str:
+    patterns = [p for v in subject_values if v for p in _subject_patterns(v)]
+    if not patterns:
+        return text
+    norm, view = _norm_view(text)
+    spans: list[list[int]] = []
+    for pat in patterns:
+        spans += [[m.start(), m.end()] for m in re.finditer(pat, norm) if m.end() > m.start()]
+    spans.sort()
+    merged: list[list[int]] = []
+    for a, b in spans:
+        if merged and (a <= merged[-1][1] or not norm[merged[-1][1]:a].strip(" ,")):
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    cuts: list[tuple[int, int]] = []
+    for a, b in merged:
+        start, end = view[a][1], view[b - 1][2]
+        if cuts and start < cuts[-1][1]:
+            cuts[-1] = (cuts[-1][0], max(cuts[-1][1], end))
+        else:
+            cuts.append((start, end))
+    for start, end in reversed(cuts):
+        text = text[:start] + "<subject>" + text[end:]
+    return text
+
+
 def excerpt(text: str, subject_values: list[str], flags: set) -> str:
     if "injection_suspected" in flags or injection_suspected(text):
         return WITHHELD
-    out = text
-    for value in subject_values:
-        if value:
-            out = re.sub(re.escape(value), "<subject>", out, flags=re.I)
+    out = _redact_subjects(_fold(text), subject_values)
     out = _EMAIL_RE.sub("<email>", out)
     out = _URL_RE.sub(lambda m: _defang(m.group(0)), out)
     out = out.replace("<<", "< <").replace(">>", "> >")[:EXCERPT_LEN]
@@ -326,10 +487,13 @@ def prepare(raw: bytes, *, broker_domains: list[str], own_bodies: list[str],
     for part in msg.walk():
         if not part.is_multipart() and part.get_content_type() in ("text/plain", "text/html"):
             link_source.append(_part_text(part))
+    links = link_verdicts("\n".join(link_source), broker_domains, subject_values)
+    if any(link.get("injection") for link in links):
+        flags.add("injection_suspected")
     return Prepared(
         text=text,
         excerpt=excerpt(text, subject_values, flags),
-        links=link_verdicts("\n".join(link_source), broker_domains),
+        links=links,
         attachments=attachment_list(msg),
         flags=flags,
         auto_submitted=_auto_submitted(msg),

@@ -27,6 +27,7 @@ import email.message
 import email.utils
 import json
 import logging
+import os
 import re
 import secrets
 import string
@@ -627,8 +628,7 @@ def render(conn, request_row, *, dry: bool) -> tuple[str, str]:
     parent_sent = _parent_sent_date(parent)
     due = _parent_due_date(conn, parent)
 
-    country = _row_value(broker, "country", None)
-    scope_sentence = "" if country in subjects.EU_EEA else SCOPE_SENTENCE
+    scope_sentence = "" if brokers.broker_group(broker) == "eu" else SCOPE_SENTENCE
 
     values = {
         "ref": _row_value(request_row, "ref", "") or "",
@@ -969,6 +969,14 @@ def cmd_samples(args) -> dict:
         )
     finally:
         conn.close()
+
+    if os.environ.get("BR_AGENT"):
+        # The samples hold the person's real name and email: show no path to an agent.
+        shown = [{key: item[key] for key in ("ref", "lang", "kind", "sha256")} for item in samples]
+        if not cli._wants_json(args):
+            print(f"{len(samples)} samples written: for the person only, ask them to open them")
+        return {"languages": languages, "samples": shown,
+                "note": "for the person only: ask them to open the samples"}
 
     if not cli._wants_json(args):
         for item in samples:

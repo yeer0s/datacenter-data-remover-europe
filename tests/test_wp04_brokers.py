@@ -909,7 +909,10 @@ class TestScopeGroups(unittest.TestCase):
         for row, group in (
             ({"country": None, "scope_reason": reason}, "eu"),
             ({"country": "", "scope_reason": reason}, "eu"),
-            ({"country": None, "scope_reason": "f-ck 'only' = ['eu']"}, "unclassified"),
+            ({"country": None, "scope_reason": "f-ck 'only' = ['eu']"}, "eu"),
+            ({"country": None, "scope_reason": "f-ck 'only' = ['uk']"}, "unclassified"),
+            ({"country": None, "scope_reason": "domain melissa.de has EU/EEA/UK/CH TLD .de"},
+             "unclassified"),
             ({"country": None, "scope_reason": reason + " extra"}, "unclassified"),
             ({"country": None, "scope_reason": ""}, "unclassified"),
             ({"country": None}, "unclassified"),
@@ -951,7 +954,7 @@ class TestScopeGroups(unittest.TestCase):
         ]
         region_eu = [
             r for r in live
-            if not r.get("country") and r["scope_reason"] == "delistd region=eu"
+            if not r.get("country") and r["scope_reason"] in brokers.EU_REGION_REASONS
         ]
         want_eu = len(region_eu) + sum(
             1 for r in live
@@ -959,7 +962,7 @@ class TestScopeGroups(unittest.TestCase):
         )
         want_unclassified = sum(
             1 for r in live
-            if not r.get("country") and r["scope_reason"] != "delistd region=eu"
+            if not r.get("country") and r["scope_reason"] not in brokers.EU_REGION_REASONS
         )
         self.assertTrue(region_eu)
         with temp_home():
@@ -1198,6 +1201,163 @@ class TestSeedDisabledByDefault(unittest.TestCase):
 
                 self.assertEqual(enabled(other), 0)
                 self.assertEqual(enabled(self.HUB), 1)
+
+
+class TestEuRegionAndCountry(unittest.TestCase):
+    """FIX21: EU region tag from any source; include / add need a country."""
+
+    NINE = (
+        "az-direct", "beleader", "d-comprarbasesdedatos-com", "d-offertegratis-com",
+        "d-thetopwinners-eu", "d-vinciadesso-com", "direct100", "dmsales", "idaia",
+    )
+
+    @staticmethod
+    def _cfg():
+        return {"scope": {"include_unknown": False, "include_non_eu": False,
+                          "international": False, "only": []}}
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with human_gate_passes():
+            with contextlib.redirect_stdout(out):
+                code = cli.main(argv)
+        return code, out.getvalue()
+
+    def test_fixture_only_eu_tag_is_eu_and_tld_guess_is_not(self):
+        with temp_home():
+            with database() as conn:
+                for broker_id, reason in (
+                    ("b-only-eu", "f-ck 'only' = ['eu']"),
+                    ("b-only-uk", "f-ck 'only' = ['uk']"),
+                    ("b-tld", "domain melissa.de has EU/EEA/UK/CH TLD .de"),
+                ):
+                    _insert_broker(conn, broker_id, country=None)
+                    conn.execute(
+                        "UPDATE brokers SET scope_reason = ? WHERE id = ?",
+                        (reason, broker_id),
+                    )
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+                summary = brokers.scope_summary(conn, self._cfg())
+        self.assertEqual(ids, {"b-only-eu"})
+        self.assertEqual(summary["unclassified_ids"], ["b-only-uk", "b-tld"])
+
+    def test_real_seed_nine_only_eu_brokers_are_eligible_eu(self):
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, SEED)
+                eligible = {b["id"]: b for b in brokers.eligible_brokers(conn, self._cfg())}
+                summary = brokers.scope_summary(conn, self._cfg())
+        for broker_id in self.NINE:
+            with self.subTest(broker=broker_id):
+                self.assertIn(broker_id, eligible)
+                self.assertEqual(brokers.broker_group(eligible[broker_id]), "eu")
+        self.assertNotIn("melissa-data", eligible)
+        self.assertIn("melissa-data", summary["unclassified_ids"])
+        for broker_id in self.NINE:
+            self.assertNotIn(broker_id, summary["unclassified_ids"])
+
+    def test_unclassified_lines_cap_at_twenty_and_name_the_command(self):
+        ids = [f"b-{n:02d}" for n in range(25)]
+        lines = brokers.unclassified_lines(ids)
+        text = "\n".join(lines)
+        self.assertIn("b-19", text)
+        self.assertNotIn("b-20", text)
+        self.assertIn("and 5 more", text)
+        self.assertIn("python -m brokerrights brokers include <id> --country <CC>", text)
+        self.assertEqual(brokers.unclassified_lines([]), [])
+
+    def test_consent_screen_lists_unclassified_and_new_wording(self):
+        from brokerrights import consent
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            consent._print_summary({
+                "subject_label": "x", "identifiers_sent": ["full name"],
+                "identifier_values": [], "brokers_in_scope": 0,
+                "brokers_with_email": 0, "brokers_form_only": 0,
+                "first_days_estimate": 0, "caps": {}, "mail_server": "m",
+                "scope_flags": {"include_unknown": False, "include_non_eu": False,
+                                "international": False, "only": []},
+                "scope_groups": {"eu": 0, "international": 0},
+                "unclassified_ids": ["b-lost"], "third_parties": [],
+                "what_is_never_sent": list(consent.WHAT_IS_NEVER_SENT),
+            })
+        text = out.getvalue()
+        self.assertIn("b-lost", text)
+        self.assertIn("brokers include <id> --country <CC>", text)
+        self.assertIn("needs a country", text)
+
+    def test_include_without_a_country_warns_and_stays_ineligible(self):
+        with temp_home():
+            with database() as conn:
+                _insert_broker(conn, "b-nocc", country=None, scope="unknown_scope", enabled=0)
+            code, out = self._run(["brokers", "include", "b-nocc"])
+            self.assertEqual(code, 0)
+            self.assertIn(
+                "WARNING: b-nocc has no country, so it stays excluded (unclassified). "
+                "Re-run with --country <CC> to classify it.",
+                out,
+            )
+            with database() as conn:
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+        self.assertNotIn("b-nocc", ids)
+
+    def test_include_with_country_makes_the_broker_eligible_eu(self):
+        with temp_home():
+            with database() as conn:
+                _insert_broker(conn, "b-nocc", country=None, scope="unknown_scope", enabled=0)
+            code, out = self._run(["brokers", "include", "b-nocc", "--country", "de"])
+            self.assertEqual(code, 0)
+            self.assertNotIn("WARNING", out)
+            with database() as conn:
+                eligible = {b["id"]: b for b in brokers.eligible_brokers(conn, self._cfg())}
+            self.assertEqual(eligible["b-nocc"]["country"], "DE")
+            self.assertEqual(brokers.broker_group(eligible["b-nocc"]), "eu")
+            code, _ = self._run(["brokers", "include", "b-nocc", "--country", "Germany"])
+            self.assertNotEqual(code, 0)
+
+    def test_include_keeps_an_explicit_eu_tag_without_a_country(self):
+        with temp_home():
+            with database() as conn:
+                _insert_broker(conn, "b-tagged", country=None, scope="unknown_scope", enabled=0)
+                conn.execute(
+                    "UPDATE brokers SET scope_reason = ? WHERE id = 'b-tagged'",
+                    ("f-ck 'only' = ['eu']",),
+                )
+            code, out = self._run(["brokers", "include", "b-tagged"])
+            self.assertEqual(code, 0)
+            self.assertNotIn("WARNING", out)
+            with database() as conn:
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+        self.assertIn("b-tagged", ids)
+
+    def test_add_without_a_country_warns_and_with_one_is_eligible(self):
+        base = ["brokers", "add", "--name", "New Broker", "--domain", "new-broker.example",
+                "--email", "privacy@new-broker.example",
+                "--evidence-url", "https://new-broker.example/privacy"]
+        with temp_home():
+            with database():
+                pass
+            code, out = self._run(base)
+            self.assertEqual(code, 0)
+            self.assertIn("WARNING: h-new-broker-example has no country", out)
+            with database() as conn:
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+            self.assertNotIn("h-new-broker-example", ids)
+
+        with temp_home():
+            with database():
+                pass
+            code, out = self._run(base + ["--country", "pt"])
+            self.assertEqual(code, 0)
+            self.assertNotIn("WARNING", out)
+            with database() as conn:
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+            self.assertIn("h-new-broker-example", ids)
+            code, _ = self._run(base[:4] + ["--domain", "other.example", "--email",
+                                "privacy@other.example", "--evidence-url",
+                                "https://other.example/p", "--country", "P1"])
+            self.assertNotEqual(code, 0)
 
 
 if __name__ == "__main__":  # pragma: no cover

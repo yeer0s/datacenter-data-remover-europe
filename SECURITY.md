@@ -13,6 +13,8 @@ A request to a data broker names you and your email addresses. The design assump
 | No dependencies | Python standard library only |
 | No telemetry | There is none. The only network use is mail to brokers (SMTP, IMAP), and an optional broker-list refresh and DNS check that carry no personal data |
 | Secrets stay out of files | The mail password is read from the environment of the scheduler task only, masked in logs, never accepted as an argument |
+| Real sending needs proof | `scheduler-setup` (human-only) writes a random token file for the person's scheduled task; a real send passes only for a person at a terminal or for that task. Same-user file access is outside the threat model |
+| Unseen erasure | With `draft_erasure_on_silence`, an erasure letter is only drafted; `cases release-erasure` (human-only) sends exactly the draft the person read |
 | Caps | Per-day and per-broker send caps, a pause on bounce spikes, and a kill switch (`stop`), all in `safety.toml` |
 | No ID, no attachments | Never sent: ID document, date of birth, postal address, phone, photo |
 | Broker text is untrusted | Wrapped in `<<UNTRUSTED … <<END UNTRUSTED>>`; links are never opened; injection signs force human review |

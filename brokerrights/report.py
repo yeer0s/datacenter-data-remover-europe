@@ -86,8 +86,10 @@ def _open_tasks(conn) -> int:
 
 
 def _receipts_block(conn) -> dict:
-    """Return ``{"rows": n, "head": hash}`` for the current chain."""
-    row = conn.execute("SELECT COUNT(*) FROM receipts").fetchone()
+    """Return ``{"rows": n, "head": hash}``; the adchoices receipt is not a request, so not counted."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM receipts WHERE kind <> 'adchoices_optout'"
+    ).fetchone()
     rows = int(row[0]) if row is not None else 0
     head_row = conn.execute(
         "SELECT row_hash FROM receipts ORDER BY seq DESC LIMIT 1"

@@ -176,11 +176,36 @@ PERSON_ONLY_MESSAGE = (
 )
 
 
+def _windows_console(stream) -> bool:
+    """True when the stream's handle is a real console (``GetConsoleMode`` succeeds).
+
+    ``isatty()`` is also True for the NUL device on Windows, so it is not enough.
+    """
+    try:
+        import ctypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle),
+                                                          ctypes.byref(mode)))
+    except (AttributeError, ImportError, OSError, ValueError):
+        return False
+
+
 def _is_terminal(stream) -> bool:
     try:
-        return bool(stream.isatty())
+        if not stream.isatty():
+            return False
     except (AttributeError, OSError, ValueError):
         return False
+    if os.name == "nt":
+        try:
+            stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return True  # a fake stream with no handle: isatty() is all there is
+        return _windows_console(stream)
+    return True
 
 
 def person_possible(stdin=None, stdout=None) -> bool:

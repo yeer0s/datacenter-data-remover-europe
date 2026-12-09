@@ -228,12 +228,12 @@ def _confidence(scores: dict, top: str) -> float:
     return round(0.5 + 0.4 * (scores[top] - second) / scores[top], 3)
 
 
-def _strong_evidence(hits: set, scores: dict, has_attachment: bool) -> bool:
-    """Two distinct rules in two distinct sentences, and no other class scored."""
+def _strong_evidence(hits: set, scores: dict) -> bool:
+    """Two distinct rules in two distinct sentences, and no other class scored.
+
+    An attachment adds nothing to the count (FIX20)."""
     if len(scores) != 1:
         return False
-    if has_attachment and hits:
-        return True  # an attachment plus a text hit: two independent kinds of evidence
     return len({r for r, _ in hits}) >= 2 and len({s for _, s in hits}) >= 2
 
 
@@ -270,8 +270,7 @@ def classify(prepared, *, rules=None) -> Result:
         or (top in ("refused", "erasure_confirmed", "no_data") and confidence < 0.8)
         or (top == "data_provided" and attachment_only)
         or (top in LEGAL_EFFECT_CLASSES
-            and not _strong_evidence(evidence.get(top, set()), scores,
-                                     top == "data_provided" and bool(prepared.attachments)))
+            and not _strong_evidence(evidence.get(top, set()), scores))
     )
     return Result(top, confidence, scores, ids, review, lang)
 

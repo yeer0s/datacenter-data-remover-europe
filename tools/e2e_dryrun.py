@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brokerrights import (  # noqa: E402
-    brokers, cli, config, db, drafting, paths, receipts, subjects,
+    brokers, cli, config, db, drafting, paths, receipts, scheduler, subjects, util,
 )
 from tests import helpers  # noqa: E402
 from tools import leakcheck  # noqa: E402
@@ -88,7 +88,11 @@ def auto_send(today: str) -> tuple[int, dict]:
     """``auto --send --offline --json`` on *today*, with ``BR_AGENT`` unset."""
     os.environ["BR_TODAY"] = today
     os.environ.pop("BR_AGENT", None)
-    return run_cli("auto", "--send", "--offline", "--json")
+    os.environ["BR_SCHEDULER_TOKEN_FILE"] = str(scheduler.token_path())
+    try:
+        return run_cli("auto", "--send", "--offline", "--json")
+    finally:
+        os.environ.pop("BR_SCHEDULER_TOKEN_FILE", None)
 
 
 def query(sql: str, *args) -> list:
@@ -212,6 +216,10 @@ def _setup(home: Path, server: FakeSMTP) -> None:
     finally:
         conn.close()
     os.environ["BR_SMTP_PASSWORD"] = helpers.TEST_SMTP_PASSWORD
+    # The scheduler task proves itself with the token file that scheduler-setup writes.
+    scheduler._write_private(scheduler.token_path(), b"e2e-scheduler-token")
+    scheduler._write_private(
+        scheduler.hash_path(), (util.sha256_hex(b"e2e-scheduler-token") + "\n").encode("ascii"))
 
 
 def _run(home: Path, server: FakeSMTP) -> None:

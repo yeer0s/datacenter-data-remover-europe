@@ -502,6 +502,37 @@ class TestDrafting(unittest.TestCase):
                 self.assertIn(SCOPE, uk_body)
                 self.assertNotIn(SCOPE, pt_body)
 
+    def test_09b_country_less_eu_group_broker_gets_no_hedge(self):
+        # FIX27: a broker with no country but an explicit EU region is in the eu group.
+        with temp_home():
+            with database() as conn:
+                subject_id = _add_subject(conn)
+                eu = _insert_broker(
+                    conn, "d-eu-region-example", "EU Region",
+                    "eu-region.example", None, "en",
+                    contact="privacy@eu-region.example",
+                )
+                other = _insert_broker(
+                    conn, "d-no-country-example", "No Country",
+                    "no-country.example", None, "en",
+                    contact="privacy@no-country.example",
+                )
+                conn.execute("UPDATE brokers SET scope_reason = ? WHERE id = ?",
+                             ("delistd region=eu", eu))
+                request = {
+                    "ref": "BR-A2345672-01",
+                    "kind": "access",
+                    "language": "en",
+                    "subject_id": subject_id,
+                    "parent_ref": "",
+                }
+                _subject, eu_body = drafting.render(conn, dict(request, broker_id=eu), dry=True)
+                _subject, other_body = drafting.render(
+                    conn, dict(request, broker_id=other), dry=True)
+
+                self.assertNotIn(SCOPE, eu_body)
+                self.assertIn(SCOPE, other_body)
+
     def test_10_samples_cover_every_template_language(self):
         # PLAN.md WP07 test 10 (M13).
         with temp_home():

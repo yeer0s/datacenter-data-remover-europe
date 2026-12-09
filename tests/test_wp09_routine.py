@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import smtplib
 import tempfile
 import tomllib
 import unittest
@@ -34,7 +35,7 @@ from brokerrights import (
 
 from tools.fakesmtp import FakeSMTP
 
-from .helpers import clean_env, make_send_ready
+from .helpers import clean_env, make_send_ready, person_at_terminal
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +50,7 @@ def temp_home(**env):
     """A fresh home folder and a clean Brokerrights environment."""
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp) / "home"
-        with clean_env(BR_HOME=str(home), **env):
+        with clean_env(BR_HOME=str(home), **env), person_at_terminal():
             yield home
 
 
@@ -642,9 +643,29 @@ class TestRoutine(unittest.TestCase):
             self.assertEqual(scope["groups"]["international"], 1)
             self.assertEqual(scope["excluded"]["scope"], 2)
 
+    def test_17b_auto_lists_unclassified_brokers_and_the_classify_command(self):
+        with temp_home():
+            self._prepare()
+            with database() as conn:
+                conn.execute(
+                    "INSERT INTO brokers (id, name, domains_json, country, scope, "
+                    "scope_reason, categories_json, enabled, first_seen, updated_at) "
+                    "VALUES ('d-nocountry-example', 'No Country', '[\"nocountry.example\"]', "
+                    "NULL, 'in_scope', 'test row', '[]', 1, '2026-01-01T00:00:00Z', "
+                    "'2026-01-01T00:00:00Z')"
+                )
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.main(["auto", "--offline"])
+            text = out.getvalue()
+            self.assertIn("d-nocountry-example", text)
+            self.assertIn(
+                "python -m brokerrights brokers include <id> --country <CC>", text
+            )
+
     # -- review fix FIX12: a bad [scope] only id stops preflight --------------
 
-    def test_18_a_bad_only_id_stops_preflight_for_dry_and_send_runs(self):
+    def test_18_a_bad_only_id_skips_only_that_broker_not_the_run(self):
         for label, only, text in (
             ("unknown", ["no-such-broker"], "unknown broker id"),
             ("excluded", ["d-us-people-example"], "not eligible"),
@@ -656,15 +677,20 @@ class TestRoutine(unittest.TestCase):
                     _write_config(home, scope={"only": only})
 
                     code = routine.run(send=False, offline=True)
-                    self.assertEqual(code, 2)
+                    self.assertNotEqual(code, 2)
                     self.assertEqual(list((home / "outbox").glob("*.eml")), [])
-
-                    code = routine.run(send=True, offline=True)
-                    self.assertEqual(code, 2)
-                    self.assertEqual(server.messages, [])
                     data = _newest_report(home)
-                    self.assertIn(text, data["steps"]["preflight"]["error"])
-                    self.assertNotIn("plan_new", data["steps"])
+                    self.assertNotIn("error", data["steps"]["preflight"])
+                    self.assertIn("plan_new", data["steps"])
+                    self.assertTrue(
+                        any(text in item for item in data["warnings"]),
+                        data["warnings"],
+                    )
+                    with database() as conn:
+                        self.assertEqual(
+                            conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0],
+                            0,
+                        )
 
     def test_19_a_valid_only_passes_preflight(self):
         with temp_home() as home:
@@ -674,6 +700,104 @@ class TestRoutine(unittest.TestCase):
             self.assertIn(code, (0, 10))
             data = _newest_report(home)
             self.assertNotIn("error", data["steps"]["preflight"])
+
+
+class TestSendProof(unittest.TestCase):
+    """FIX29: a real send needs a person at a terminal or the scheduler token."""
+
+    TOKEN = "scheduler-token-value-for-tests"
+
+    def setUp(self):
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        tmp = self._stack.enter_context(tempfile.TemporaryDirectory())
+        self.home = Path(tmp) / "home"
+        self._stack.enter_context(clean_env(BR_HOME=str(self.home)))
+        self.server = FakeSMTP()
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        _init_home()
+        conn = db.connect()
+        try:
+            db.migrate(conn)
+            _seed_fixture(conn)
+            _add_subject(conn)
+            make_send_ready(conn, self.home, self.server.port, lock=False)
+        finally:
+            conn.close()
+        self.token_file = self.home / "scheduler.token"
+        self.token_file.write_bytes(self.TOKEN.encode("ascii"))
+        (self.home / "scheduler.token.sha256").write_text(
+            util.sha256_hex(self.TOKEN.encode("ascii")) + "\n", encoding="ascii")
+
+    def _auto_send(self, **env):
+        """Run ``auto --send`` with no terminal; return (code, smtp connection count)."""
+        with mock.patch.dict(os.environ, env):
+            with mock.patch("smtplib.SMTP", wraps=smtplib.SMTP) as plain, \
+                    mock.patch("smtplib.SMTP_SSL", wraps=smtplib.SMTP_SSL) as secure, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = routine.run(send=True, offline=True)
+        return code, plain.call_count + secure.call_count
+
+    def _status(self, **env):
+        with mock.patch.dict(os.environ, env):
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                cli.main(["status", "--json"])
+        return buffer.getvalue()
+
+    def test_01_no_terminal_and_no_token_is_refused_before_smtp(self):
+        code, connections = self._auto_send()
+        self.assertEqual(code, 30)
+        self.assertEqual(connections, 0)
+        self.assertEqual(self.server.messages, [])
+        text = self._status()
+        self.assertEqual(json.loads(text)["data"]["send_proof"], "none")
+
+    def test_02_a_wrong_token_is_refused(self):
+        self.token_file.write_bytes(b"not-the-installed-token")
+        code, connections = self._auto_send(BR_SCHEDULER_TOKEN_FILE=str(self.token_file))
+        self.assertEqual(code, 30)
+        self.assertEqual(connections, 0)
+        self.assertEqual(self.server.messages, [])
+
+    def test_03_the_right_token_sends(self):
+        env = {"BR_SCHEDULER_TOKEN_FILE": str(self.token_file)}
+        code, connections = self._auto_send(**env)
+        self.assertEqual(code, 10)
+        self.assertGreater(connections, 0)
+        self.assertEqual(len(self.server.messages), 4)
+        text = self._status(**env)
+        self.assertEqual(json.loads(text)["data"]["send_proof"], "scheduler")
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn(str(self.token_file), text)
+
+    def test_04_a_valid_token_under_br_agent_is_refused(self):
+        env = {"BR_SCHEDULER_TOKEN_FILE": str(self.token_file), "BR_AGENT": "1"}
+        code, connections = self._auto_send(**env)
+        self.assertEqual(code, 30)
+        self.assertEqual(connections, 0)
+        self.assertEqual(self.server.messages, [])
+        self.assertEqual(json.loads(self._status(**env))["data"]["send_proof"], "none")
+
+    def test_05_a_person_at_a_terminal_sends_without_a_token(self):
+        with person_at_terminal():
+            code, connections = self._auto_send()
+            text = self._status()
+        self.assertEqual(code, 10)
+        self.assertGreater(connections, 0)
+        self.assertEqual(len(self.server.messages), 4)
+        self.assertEqual(json.loads(text)["data"]["send_proof"], "person")
+
+    def test_06_a_missing_token_file_is_refused(self):
+        missing = self.home / "gone.token"
+        code, connections = self._auto_send(BR_SCHEDULER_TOKEN_FILE=str(missing))
+        self.assertEqual(code, 30)
+        self.assertEqual(connections, 0)
+        self.assertEqual(self.server.messages, [])
+        text = self._status(BR_SCHEDULER_TOKEN_FILE=str(missing))
+        self.assertEqual(json.loads(text)["data"]["send_proof"], "none")
+        self.assertNotIn(str(missing), text)
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience

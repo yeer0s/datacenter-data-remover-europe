@@ -33,7 +33,7 @@
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
-- **[Dec 2026]** Broker groups (`eu` always on, `international` optional, an `only` list), draft-only erasure on silence with a human release, and a guided `adchoices` step for the advertising opt-out
+- **[Dec 2026]** Broker groups (`eu` always on, `international` optional, an `only` list), draft-only erasure on silence with a human release, a human-only `scheduler-setup` that proves a scheduled task may send, and a guided `adchoices` step for the advertising opt-out
 - **[Dec 2026]** An adversarial review by a second model of the pipeline found two blockers and nine majors; the documentation fixes are in, the engine fixes are with the build
 - **[Dec 2026]** Honest status: **never run against a real broker**, legal quotes **not compared with the official texts**, Portuguese wording **not read by a native speaker**
 
@@ -94,9 +94,9 @@ Then the first real `auto --send` is run by you, and a daily scheduler task does
 - **Stated precisely:** the gates stop mistakes and injected text, not a hostile process running as your own user. See [SECURITY.md](SECURITY.md).
 - **Licences are clean:** only MIT and CC0 broker data is included; non-commercial and share-alike sources were left out. See `NOTICE.md`.
 
-Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the packaged list, in groups: **158 `eu`** (always on), **83 `international`** (GB, CH; off by default, `[scope] international = true`) and 1,017 with no country (left out). `[scope] only = [...]` limits a run to chosen brokers. Letters in PT, EN, DE, ES, FR, IT and NL.
+Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the packaged list, in groups: **167 `eu`** (always on), **83 `international`** (GB, CH; off by default, `[scope] international = true`) and 1,008 with no country (left out until you give one a country with `brokers include <id> --country <CC>`). `[scope] only = [...]` limits a run to chosen brokers; scope applies to new requests, and cases already open keep running. Letters in PT, EN, DE, ES, FR, IT and NL.
 
-**Erasure can be draft-only.** With `draft_erasure_on_silence = true`, a silent broker gets an erasure letter written to `outbox/drafts/` and a task for you; it is sent only after you run `cases release-erasure`.
+**Erasure can be draft-only.** With `draft_erasure_on_silence = true`, a silent broker gets an erasure letter written to `outbox/drafts/` and a task for you; it is sent only after you run `cases release-erasure`, and what goes out is exactly the draft you read.
 
 **Advertising cookies, separately.** `python -m brokerrights adchoices` is a guided, human-only step on the EDAA opt-out hub (`--automated` needs a typed phrase). It sets a preference cookie in **one browser on one device**, covers interest-based advertising only, contacts no broker, and is **not a GDPR erasure**.
 

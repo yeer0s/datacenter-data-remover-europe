@@ -274,6 +274,9 @@ class TestConsent(unittest.TestCase):
         last = items[-1]
         for command in ("brokers include", "brokers add", "brokers import"):
             self.assertIn(command, last)
+        # FIX21: a broker you include or add needs a country to become eligible.
+        self.assertIn("needs a country", last)
+        self.assertIn("--country <CC>", last)
 
     def test_revoke_is_agent_allowed_and_revokes_every_live_consent(self):
         # PLAN.md WP05 test 4 (N12).
@@ -360,7 +363,8 @@ class TestConsent(unittest.TestCase):
                 cfg = config.load_config()
                 self.assertEqual(
                     consent.valid(conn, subject_id, cfg),
-                    (False, "config.toml [mail]/[scope] changed since consent"),
+                    (False, "config.toml [mail]/[scope]/draft_erasure_on_silence "
+                            "changed since consent"),
                 )
 
             # Restoring the pinned values restores the same consent.
@@ -377,7 +381,8 @@ class TestConsent(unittest.TestCase):
                 cfg = config.load_config()
                 self.assertEqual(
                     consent.valid(conn, subject_id, cfg),
-                    (False, "config.toml [mail]/[scope] changed since consent"),
+                    (False, "config.toml [mail]/[scope]/draft_erasure_on_silence "
+                            "changed since consent"),
                 )
 
             # A [routine] value is not part of the pin.
@@ -388,6 +393,76 @@ class TestConsent(unittest.TestCase):
             with database() as conn:
                 cfg = config.load_config()
                 self.assertEqual(consent.valid(conn, subject_id, cfg), (True, ""))
+
+
+class TestDraftErasureConsent(unittest.TestCase):
+    """FIX24: ``[routine] draft_erasure_on_silence`` is pinned and shown on the screen."""
+
+    OFF = "draft_erasure_on_silence = false"
+    ON = "draft_erasure_on_silence = true"
+    REASON = "config.toml [mail]/[scope]/draft_erasure_on_silence changed since consent"
+
+    def _screen(self, conn):
+        summary = consent.build_summary(conn, 1, config.load_config(), safety.load_safety())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            consent._print_summary(summary)
+        return summary, out.getvalue()
+
+    def test_flipping_the_setting_either_way_needs_a_new_consent(self):
+        with temp_home():
+            home = _initialise_home()
+            with database() as conn:
+                subject_id = _add_subject(conn)
+            path = home / "config.toml"
+            original = path.read_text(encoding="utf-8")
+            self.assertIn(self.OFF, original)
+
+            code, output = _fake_consent()
+            self.assertEqual(code, 0, output)
+            with database() as conn:
+                self.assertEqual(consent.valid(conn, subject_id, config.load_config()), (True, ""))
+
+            # Off to on: the old consent no longer matches.
+            path.write_text(original.replace(self.OFF, self.ON), encoding="utf-8")
+            with database() as conn:
+                self.assertEqual(
+                    consent.valid(conn, subject_id, config.load_config()), (False, self.REASON))
+
+    def test_switching_the_setting_off_needs_a_new_consent(self):
+        with temp_home():
+            home = _initialise_home()
+            path = home / "config.toml"
+            original = path.read_text(encoding="utf-8")
+            path.write_text(original.replace(self.OFF, self.ON), encoding="utf-8")
+            with database() as conn:
+                subject_id = _add_subject(conn)
+            code, output = _fake_consent()
+            self.assertEqual(code, 0, output)
+            with database() as conn:
+                self.assertEqual(consent.valid(conn, subject_id, config.load_config()), (True, ""))
+
+            path.write_text(original, encoding="utf-8")
+            with database() as conn:
+                self.assertEqual(
+                    consent.valid(conn, subject_id, config.load_config()), (False, self.REASON))
+
+    def test_the_screen_shows_what_happens_to_unseen_erasure_letters(self):
+        with temp_home():
+            home = _initialise_home()
+            with database() as conn:
+                _add_subject(conn)
+                summary, text = self._screen(conn)
+            self.assertEqual(summary["unseen_erasure_letters"], "sent automatically")
+            self.assertIn("unseen erasure letters: sent automatically", text)
+
+            path = home / "config.toml"
+            path.write_text(path.read_text(encoding="utf-8").replace(self.OFF, self.ON),
+                            encoding="utf-8")
+            with database() as conn:
+                summary, text = self._screen(conn)
+            self.assertEqual(summary["unseen_erasure_letters"], "drafted for you to release")
+            self.assertIn("unseen erasure letters: drafted for you to release", text)
 
 
 class TestFailClosedRedaction(unittest.TestCase):

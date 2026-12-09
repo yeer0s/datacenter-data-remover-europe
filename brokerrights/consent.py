@@ -47,7 +47,8 @@ WHAT_IS_NEVER_SENT = [
     "your email addresses to brokers that only offer a web form",
     "anything to a broker outside the scope rules shown on this screen "
     "(brokers you add yourself later with `brokers include`, `brokers add` "
-    "or `brokers import` are covered by this consent)",
+    "or `brokers import` are covered by this consent; a broker you include "
+    "or add needs a country, `--country <CC>`, to become eligible)",
 ]
 
 
@@ -233,8 +234,13 @@ def build_summary(conn, subject_id, cfg, safety=None) -> dict:
             "only": list(brokers._scope_only(cfg)),
         },
         "scope_groups": scope["groups"],
+        "unclassified_ids": list(scope["unclassified_ids"]),
         "only_errors": list(scope["only_errors"]),
         "config_sha256": config.consent_sha256(cfg),
+        "unseen_erasure_letters": (
+            "drafted for you to release"
+            if (cfg.get("routine") or {}).get("draft_erasure_on_silence", False)
+            else "sent automatically"),
         "third_parties": _third_party_text(cfg),
         "what_is_never_sent": list(WHAT_IS_NEVER_SENT),
         "safety_sha256": safety_rules.safety_sha256(),
@@ -326,7 +332,7 @@ def valid(conn, subject_id, cfg) -> tuple[bool, str]:
 
     if any(row["safety_sha256"] != current_safety for row in live):
         return False, "safety.toml changed since consent"
-    return False, "config.toml [mail]/[scope] changed since consent"
+    return False, "config.toml [mail]/[scope]/draft_erasure_on_silence changed since consent"
 
 
 def revoke(conn, subject_id, when=None) -> int:
@@ -354,7 +360,8 @@ def _print_summary(summary: dict) -> None:
     print(f"brokers in scope: {summary['brokers_in_scope']}")
     print(
         "  (this count can grow when you add brokers with `brokers include`, "
-        "`brokers add` or `brokers import`; this consent covers them)"
+        "`brokers add` or `brokers import`; this consent covers them; a broker "
+        "you include or add needs a country, `--country <CC>`, to become eligible)"
     )
     print(f"brokers with an email address: {summary['brokers_with_email']}")
     print(f"brokers with a web form only: {summary['brokers_form_only']}")
@@ -376,8 +383,12 @@ def _print_summary(summary: dict) -> None:
         f"  eu brokers: {groups['eu']}, "
         f"international brokers: {groups['international']}"
     )
+    for line in brokers.unclassified_lines(summary.get("unclassified_ids")):
+        print(f"  {line}")
     for message in summary.get("only_errors") or []:
         print(f"ONLY ERROR: {message}")
+    print("unseen erasure letters: "
+          f"{summary.get('unseen_erasure_letters', 'sent automatically')}")
     print("third parties:")
     for value in summary["third_parties"]:
         print(f"  {value}")

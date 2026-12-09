@@ -55,6 +55,7 @@ COMMAND_MODULES: dict[str, str] = {
     "learn": "brokerrights.learn",
     "exposure": "brokerrights.exposure",
     "adchoices": "brokerrights.adchoices",
+    "scheduler-setup": "brokerrights.scheduler",
 }
 
 # Later WPs append callables returning a dict of extra ``status`` fields.
@@ -418,6 +419,7 @@ def cmd_status(args) -> dict:
         "safety": safety_info,
         "version": __version__,
         "agent_mode": not safety.person_possible(),
+        "send_proof": importlib.import_module("brokerrights.scheduler").send_proof(),
     }
 
     for provider in status_providers:

@@ -153,10 +153,12 @@ class _Base(unittest.TestCase):
         self._env.__exit__(None, None, None)
         self._tmp.cleanup()
 
-    def _run(self, argv, stdin=None):
+    def _run(self, argv, stdin=None, terminal=True):
         out, err = io.StringIO(), io.StringIO()
         stack = contextlib.ExitStack()
         with stack:
+            if terminal:  # FIX20: the command refuses first when no person can be at a terminal
+                stack.enter_context(helpers.person_at_terminal())
             stack.enter_context(contextlib.redirect_stdout(out))
             stack.enter_context(contextlib.redirect_stderr(err))
             if stdin is not None:
@@ -241,6 +243,31 @@ class TestAdchoicesPure(unittest.TestCase):
                                            clock=lambda: next(ticks))
         self.assertEqual(adchoices.summarise(stuck)["off"], 1)
 
+    def test_wait_for_results_keeps_waiting_while_a_company_is_loading(self):
+        # FIX27: "loading" is a problem for classify() but not a final state.
+        loading = _all_off_html().replace("<b>Desactivado</b>. Desactivou esta empresa.",
+                                          "Loading...", 1)
+        self.assertEqual(adchoices.summarise(adchoices.facts_from_html(loading))["problem"], 1)
+        pages = [loading, loading, _all_off_html()]
+        reads = []
+
+        def read():
+            reads.append(1)
+            return pages[min(len(reads) - 1, 2)]
+
+        facts = adchoices.wait_for_results(read, sleep=lambda s: None, clock=lambda: 0.0)
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(adchoices.summarise(facts)["off"], 5)
+
+        # A real failure is final: no further wait.
+        failed = _all_off_html().replace("<b>Desactivado</b>. Desactivou esta empresa.",
+                                         "<b>Impossível ligar</b>", 1)
+        reads.clear()
+        facts = adchoices.wait_for_results(lambda: (reads.append(1), failed)[1],
+                                           sleep=lambda s: None, clock=lambda: 0.0)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(adchoices.summarise(facts)["problem"], 1)
+
     def test_captcha_markers(self):
         self.assertTrue(adchoices.captcha_detected(["https://www.google.com/recaptcha/api2/x"], ""))
         self.assertTrue(adchoices.captcha_detected(["https://newassets.hcaptcha.com/c"], ""))
@@ -308,6 +335,19 @@ class TestAdchoicesRuns(_Base):
             self.assertEqual(code, errors.NOT_READY, argv)
             opened.assert_not_called()
             automated.assert_not_called()
+        self.assertEqual(self._rows(), [])
+
+    def test_refused_without_a_terminal_before_any_browser_or_receipt(self):
+        self.assertNotIn("BR_AGENT", os.environ)
+        for argv in (["adchoices"], ["adchoices", "--automated", "--profile-dir", self._tmp.name]):
+            with mock.patch.object(adchoices.webbrowser, "open") as opened, \
+                    mock.patch.object(adchoices, "run_automated") as automated:
+                code, out, err = self._run(argv, stdin=io.StringIO(""), terminal=False)
+            self.assertEqual(code, errors.NOT_READY, argv)
+            opened.assert_not_called()
+            automated.assert_not_called()
+            self.assertIn("do not retry", out + err)
+            self.assertNotIn("unset BR_AGENT", out + err)
         self.assertEqual(self._rows(), [])
 
     def test_automated_without_the_library_falls_back_to_guided(self):
@@ -465,6 +505,58 @@ class TestAdchoicesReminder(_Base):
         os.environ["BR_AGENT"] = "1"
         self.assertEqual(self._run(["adchoices", "status"])[0], 0)
 
+    def test_status_marks_page_company_names_as_untrusted(self):
+        # FIX27: names come from the page, so status shows them inside the markers.
+        profile = Path(self._tmp.name) / "profile"
+        profile.mkdir()
+        page = _FakePage(_FakeFrame(FIXTURE.read_text(encoding="utf-8")))
+        fake = _fake_library(page)
+        real = adchoices.run_automated
+        with mock.patch.object(adchoices, "run_automated",
+                               side_effect=lambda p, b: real(p, b, import_module=fake,
+                                                             timeout_s=0.0)), \
+                mock.patch.object(adchoices.webbrowser, "open"), helpers.human_gate_passes():
+            self.assertEqual(self._run(["adchoices", "--automated", "--profile-dir",
+                                        str(profile)])[0], 0)
+        code, text, _ = self._run(["adchoices", "status"])
+        self.assertEqual(code, 0)
+        self.assertIn("<<UNTRUSTED broker text>> Alfa Ads Example <<END UNTRUSTED>>", text)
+        self.assertIn("<<UNTRUSTED broker text>> Gama Network Example <<END UNTRUSTED>>", text)
+        data = json.loads(self._run(["adchoices", "status", "--json"])[1])["data"]
+        self.assertTrue(all(n.startswith("<<UNTRUSTED") for n in data["last"]["outcome"]["attention"]))
+
+    def test_the_receipt_is_not_counted_in_the_report_statistics(self):
+        from brokerrights import report
+        with mock.patch.object(adchoices.webbrowser, "open"), helpers.human_gate_passes():
+            self.assertEqual(self._run(["adchoices"])[0], 0)
+        conn = self._conn()
+        try:
+            block = report._receipts_block(conn)
+            self.assertEqual(block["rows"], 0)
+            self.assertNotEqual(block["head"], receipts.GENESIS)  # the chain still has it
+        finally:
+            conn.close()
+
+
+class TestTerminalDetection(unittest.TestCase):
+    """FIX27: on Windows the NUL device answers ``isatty()`` True; it is not a console."""
+
+    def test_a_fake_stream_with_no_handle_keeps_its_isatty_answer(self):
+        self.assertTrue(safety._is_terminal(_Terminal("")))
+
+        class _NotTerminal(_Terminal):
+            def isatty(self):
+                return False
+
+        self.assertFalse(safety._is_terminal(_NotTerminal("")))
+
+    @unittest.skipUnless(os.name == "nt", "the NUL device is a Windows case")
+    def test_nul_is_not_a_terminal_on_windows(self):
+        with open(os.devnull, "r") as nul_in, open(os.devnull, "w") as nul_out:
+            self.assertTrue(nul_in.isatty())  # the trap: isatty() alone says yes
+            self.assertFalse(safety._is_terminal(nul_in))
+            self.assertFalse(safety.person_possible(nul_in, nul_out))
+
 
 class TestAdchoicesIsolation(unittest.TestCase):
     """Nothing but a person starts it; nothing else imports it."""
@@ -489,6 +581,19 @@ class TestAdchoicesIsolation(unittest.TestCase):
         # The only mention outside its own file is the command table (a string).
         self.assertEqual(cli.COMMAND_MODULES["adchoices"], "brokerrights.adchoices")
         self.assertNotIn("adchoices", (PACKAGE / "routine.py").read_text(encoding="utf-8"))
+
+    def test_no_refusal_text_tells_anyone_to_unset_br_agent(self):
+        found = []
+        for source in sorted(PACKAGE.glob("*.py")):
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+            found += [(source.name, node.value) for node in ast.walk(tree)
+                      if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                      and "unset br_agent" in node.value.lower()]
+        root = PACKAGE.parent
+        for doc in sorted((root / "reference").glob("*.md")) + [root / "SKILL.md"]:
+            if "unset br_agent" in doc.read_text(encoding="utf-8").lower():
+                found.append((doc.name, "unset BR_AGENT"))
+        self.assertEqual(found, [])
 
     def test_adchoices_module_calls_no_network_and_uses_the_gate_attribute(self):
         text = (PACKAGE / "adchoices.py").read_text(encoding="utf-8")
@@ -530,7 +635,7 @@ class TestReceiptKindMigration(unittest.TestCase):
                     rows_before = conn.execute(
                         "SELECT * FROM receipts ORDER BY seq").fetchall()
 
-                    self.assertEqual(db.migrate(conn), [4])
+                    self.assertEqual(db.migrate(conn), [4, 5])
                     self.assertEqual(conn.execute("SELECT * FROM receipts ORDER BY seq").fetchall(),
                                      rows_before)
                     self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])

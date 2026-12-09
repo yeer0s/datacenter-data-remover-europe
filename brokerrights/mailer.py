@@ -46,6 +46,7 @@ from . import (
     paths,
     receipts,
     safety as safety_rules,
+    scheduler,
     util,
 )
 from .errors import NotReady, SafetyRefusal
@@ -232,10 +233,8 @@ def send_gate(conn, cfg, safety) -> None:
     The first failing check raises.  Called by :func:`send_drafted` before
     anything else and by ``routine.preflight`` (WP09).
     """
-    if os.environ.get("BR_AGENT"):
-        raise NotReady(
-            "--send is for the scheduler task; it refuses under BR_AGENT (§2.4)"
-        )
+    if scheduler.send_proof() == "none":
+        raise NotReady(scheduler.SEND_REFUSED_MESSAGE)
 
     if util.test_mode() and not _local_transport_allowed(cfg):
         raise SafetyRefusal("test mode with a real transport")
@@ -607,14 +606,21 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
     """Apply the send-time recipient re-check; return ``None`` when sendable.
 
     Returns ``"cancelled"`` after cancelling the request, and ``"readdressed"``
-    after pointing it at another active contact (it stays sendable).
+    after pointing it at another active contact (it stays sendable).  A dry run
+    never cancels or readdresses: it returns ``"skipped"`` and writes nothing.
     """
     now = util.utcnow_iso()
-    eligible = {row["id"] for row in brokers.eligible_brokers(conn, cfg)}
-    if request["broker_id"] not in eligible:
-        with db.transaction(conn):
-            _cancel_request(conn, request, "not eligible at send time", now)
-        return "cancelled"
+    # Scope governs NEW first requests only; the letters of a case that is
+    # already open keep going until it closes or a person cancels them.
+    first_request = request["kind"] == "access" and not request["parent_ref"]
+    if first_request:
+        eligible = {row["id"] for row in brokers.eligible_brokers(conn, cfg)}
+        if request["broker_id"] not in eligible:
+            if dry:
+                return "skipped"
+            with db.transaction(conn):
+                _cancel_request(conn, request, "not eligible at send time", now)
+            return "cancelled"
 
     contact = None
     if request["contact_id"] is not None:
@@ -629,6 +635,10 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
         and int(contact["offdomain"] or 0) == 0
     ):
         return None
+
+    if dry:
+        # A dry run writes nothing that changes what is sent later.
+        return "skipped"
 
     old_id = request["contact_id"]
     replacement = brokers.pick_contact(conn, request["broker_id"])
@@ -945,7 +955,10 @@ def send_drafted(
     ``dry`` writes ``outbox/<ref>-<sha>.eml`` files, one ``out`` message row
     with ``dry_run=1`` and one ``outbound_eml`` receipt per request, and does
     nothing else: no ``actions`` row, no deadline, no stage change, and the
-    request stays ``drafted`` so a later real run sends it.
+    request stays ``drafted`` so a later real run sends it.  A dry run never
+    cancels or readdresses a request.  In a real run the scope check cancels
+    only a NEW first request (``access``, no parent); the letters of an open
+    case keep going until it closes or a person runs ``cases cancel-pending``.
     """
     result = {
         "sent": 0,
@@ -1002,6 +1015,9 @@ def send_drafted(
             # -- step 2a: recipient re-check (real and dry runs) ------------
             outcome = _recipient_check(conn, cfg, request, dry=dry)
             request = _request_row(conn, request["id"])
+            if outcome == "skipped":
+                result["skipped"] += 1
+                continue
             if outcome == "cancelled" or request is None:
                 result["cancelled"] += 1
                 continue
