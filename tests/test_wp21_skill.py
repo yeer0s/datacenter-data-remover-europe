@@ -40,7 +40,9 @@ HUMAN_ONLY = {
     "learn accept": ["learn", "accept", "1"],
     "complaint mark-filed": ["complaint", "mark-filed", "REF1", "--authority-ref", "A-1"],
     "cases close": ["cases", "close", "REF1", "--reason", "done"],
+    "cases release-erasure": ["cases", "release-erasure", "REF1"],
     "receipts purge": ["receipts", "purge", "--closed-before", "2020-01-01"],
+    "adchoices": ["adchoices"],
 }
 
 
@@ -121,7 +123,7 @@ class SkillPackageTests(unittest.TestCase):
     # 1
     def test_frontmatter_and_size(self) -> None:
         fields, body = _frontmatter(self.text)
-        self.assertEqual(set(fields), {"name", "description"})
+        self.assertEqual(set(fields), {"name", "description", "license", "homepage"})
         self.assertEqual(fields["name"], "eu-broker-rights")
         self.assertRegex(fields["name"], r"^[a-z0-9-]{1,64}$")
         self.assertNotIn("anthropic", fields["name"])
@@ -130,6 +132,47 @@ class SkillPackageTests(unittest.TestCase):
         self.assertLessEqual(len(fields["description"]), 1024)
         self.assertNotRegex(fields["description"], r"<[a-zA-Z/]")
         self.assertLess(len(body.split("\n")), 500)
+
+    def _lint_variant(self, edit) -> subprocess.CompletedProcess:
+        path = Path(self._tmp.name) / "variant.md"
+        path.write_text(edit(self.text), encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "skill_lint.py"), "--skill", str(path)],
+            cwd=ROOT, env=self._env(), capture_output=True, text=True,
+            timeout=120, stdin=subprocess.DEVNULL,
+        )
+
+    def test_real_skill_carries_license_and_homepage_and_lints(self) -> None:
+        fields, _ = _frontmatter(self.text)
+        self.assertEqual(fields["license"], "MIT")
+        self.assertEqual(fields["homepage"], "https://mowei.pt")
+        self.assertIn("MIT License", (ROOT / "LICENSE").read_text(encoding="utf-8"))
+        res = self._lint_variant(lambda t: t)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_lint_frontmatter_optional_and_forbidden_keys(self) -> None:
+        def swap(old: str, new: str):
+            def edit(text: str) -> str:
+                self.assertIn(old, text)
+                return text.replace(old, new, 1)
+            return edit
+
+        bad = {
+            "unknown key": swap("license: MIT\n", "license: MIT\nauthor: Pessoa Exemplo\n"),
+            "empty license": swap("license: MIT\n", "license:\n"),
+            "http homepage": swap("https://mowei.pt", "http://mowei.pt"),
+            "empty homepage": swap("homepage: https://mowei.pt", "homepage:"),
+            "no name": swap("name: eu-broker-rights\n", ""),
+            "no description": lambda t: re.sub(r"(?m)^description: .*\n", "", t, count=1),
+        }
+        for label, edit in bad.items():
+            with self.subTest(label):
+                res = self._lint_variant(edit)
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+
+        # Both optional keys may be left out.
+        res = self._lint_variant(swap("license: MIT\nhomepage: https://mowei.pt\n", ""))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     # 2
     def test_links_resolve_and_stay_one_level_deep(self) -> None:

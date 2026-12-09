@@ -31,6 +31,7 @@ Run `python -m brokerrights health --json`. Each finding has a code, a severity 
 | H018 | info | receipt files of cases closed over 36 months ago remain | the human may run `receipts purge --closed-before DATE` |
 | H019 | warn | `trusted_authserv_id` is empty, so every reply goes to review | set it in `config.toml` |
 | H020 | warn | `inbound` is `maildrop`; no mailbox is read | set `inbound = "imap"` and the IMAP keys |
+| H021 | warn | the advertising opt-out was last run more than 6 months ago (never shown when it was never run) | the human runs `adchoices` again |
 
 ## 2. Exit codes
 

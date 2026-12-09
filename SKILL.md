@@ -1,6 +1,8 @@
 ---
 name: eu-broker-rights
 description: "Operates a daily GDPR routine for a person in the EU/EEA: a scheduler task sends access requests to European data brokers from the person's own mailbox, tracks replies and statutory deadlines, sends erasure and objection letters, reminders and identity-wall replies, keeps hash-chained receipts, and prepares complaint packs for a human to file. The agent runs dry runs, reads reports and lists the tasks a human must do. Use when asked to check, dry-run or report on data-broker opt-outs or GDPR requests for a registered person."
+license: MIT
+homepage: https://mowei.pt
 ---
 
 # eu-broker-rights
@@ -57,6 +59,7 @@ Each command is run as `python -m brokerrights <command>`, with `--json` when yo
 - `cases show`
 - `incidents list`
 - `exposure`
+- `adchoices status`
 - `learn list`
 - `learn reject`
 - `brokers list`
@@ -98,7 +101,9 @@ You tell the human to run these in a terminal. You never run them.
 - `learn accept`
 - `complaint mark-filed`
 - `cases close`
+- `cases release-erasure`
 - `receipts purge`
+- `adchoices` (the advertising-cookie opt-out in the person's own browser; never started by `auto` or the scheduler)
 
 Scheduler-only: `auto --send` is run by the scheduler task and refuses under `BR_AGENT`.
 

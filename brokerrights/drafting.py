@@ -801,10 +801,42 @@ def message_id_for(request_ref: str, from_addr: str) -> str:
 _SAMPLES_FOLDER = "outbox/samples"
 
 
+def kinds_with_templates(lang: str) -> list[str]:
+    """Return every letter kind that has a ``.txt`` template for *lang*."""
+    try:
+        entries = list((Path(TEMPLATES_DIR) / lang).iterdir())
+    except OSError:
+        return []
+    return sorted(entry.stem for entry in entries if entry.suffix == ".txt")
+
+
+def _render_complaint_sample(conn, request_row, subject_row, broker) -> tuple[str, str]:
+    """Render ``complaint.txt`` (a pack text with no subject line) with sample facts."""
+    lang = request_row["language"]
+    text = _template_path(lang, "complaint").read_text(encoding="utf-8")
+    domains = ", ".join(json.loads(_row_value(broker, "domains_json", "[]") or "[]"))
+    values = {
+        "full_name": _row_value(subject_row, "full_name", "") or "",
+        "contact_email": "person@example.org",
+        "broker_name": _row_value(broker, "name", "") or "",
+        "broker_domains": domains,
+        "broker_address": f"privacy@{domains.split(', ')[0] or 'sample.example'}",
+        "facts": "(sample facts: the real pack lists the requests, replies and deadlines)",
+        "authority_name": "Sample Data Protection Authority",
+        "today": format_date(util.today_local(), lang),
+    }
+    body = string.Template(text).substitute(values)
+    leak_guard(body, conn, _row_value(subject_row, "id", None))
+    return f"Sample complaint text [{request_row['ref']}]", body
+
+
 def _sample_subject(conn):
     row = conn.execute("SELECT * FROM subjects ORDER BY id LIMIT 1").fetchone()
     if row is None:
-        raise UsageError("no subject; run 'subject add' first")
+        raise UsageError(
+            "no subject yet: the person adds one with `subject add` in their own "
+            "terminal; do not retry"
+        )
     return row
 
 
@@ -858,7 +890,7 @@ def _clear_old_samples(folder: Path) -> None:
 
 
 def cmd_samples(args) -> dict:
-    """Render one access sample per template language plus one erasure sample."""
+    """Render every letter kind that has a template, for every template language."""
     conn = _connect()
     try:
         cfg = config.load_config()
@@ -886,7 +918,12 @@ def cmd_samples(args) -> dict:
                 "parent_ref": "",
                 "_broker": dict(broker) if not isinstance(broker, dict) else broker,
             }
-            subject_line, body = render(conn, request_row, dry=True)
+            if kind == "complaint":
+                subject_line, body = _render_complaint_sample(
+                    conn, request_row, subject_row, broker
+                )
+            else:
+                subject_line, body = render(conn, request_row, dry=True)
             to_addr = _sample_to_addr(conn, broker, synthetic)
             data = build_eml(
                 from_address,
@@ -910,9 +947,8 @@ def cmd_samples(args) -> dict:
 
         for lang in languages:
             broker, synthetic = _sample_broker(conn, cfg, subject_row, lang)
-            write_sample("access", lang, broker, synthetic)
-
-        write_sample("erasure_objection", "en", _synthetic_broker("en"), True)
+            for kind in kinds_with_templates(lang):
+                write_sample(kind, lang, broker, synthetic)
 
         manifest = {
             "templates_sha256": templates_sha256(),

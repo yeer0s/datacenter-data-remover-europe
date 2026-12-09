@@ -17,7 +17,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brokerrights import brokers, cli, config, db, normalise
+from brokerrights import brokers, cli, config, db, drafting, normalise
+from brokerrights.errors import UsageError
 
 from .helpers import clean_env, human_gate_passes
 
@@ -762,6 +763,7 @@ class TestBrokers(unittest.TestCase):
                     "b-upstream",
                     name="Upstream Broker",
                     domains=("upstream.example",),
+                    country="DE",
                     scope="unknown_scope",
                     enabled=0,
                 )
@@ -871,6 +873,273 @@ class TestBrokers(unittest.TestCase):
                     item["id"] for item in brokers.eligible_brokers(conn, cfg)
                 }
                 self.assertNotIn("d-es-lists-example", eligible)
+
+
+class TestScopeGroups(unittest.TestCase):
+    """Feature A (FIX10): ``eu`` / ``international`` groups, ``only``, summary."""
+
+    @staticmethod
+    def _cfg(**scope):
+        base = {"include_unknown": False, "include_non_eu": False,
+                "international": False, "only": []}
+        base.update(scope)
+        return {"scope": base}
+
+    def _populate(self, conn):
+        for broker_id, country in (
+            ("b-pt", "PT"), ("b-no", "NO"), ("b-gb", "GB"), ("b-ch", "CH"),
+            ("b-none", None),
+        ):
+            _insert_broker(conn, broker_id, country=country)
+
+    def test_group_follows_the_country_field_only(self):
+        for country, group in (
+            ("PT", "eu"), ("DE", "eu"), ("NO", "eu"), ("IS", "eu"),
+            ("GB", "international"), ("CH", "international"),
+            (None, "unclassified"), ("", "unclassified"),
+        ):
+            with self.subTest(country=country):
+                self.assertEqual(
+                    brokers.broker_group({"country": country, "name": "Eu Name"}),
+                    group,
+                )
+
+    def test_source_region_eu_without_a_country_is_eu(self):
+        reason = "delistd region=eu"
+        for row, group in (
+            ({"country": None, "scope_reason": reason}, "eu"),
+            ({"country": "", "scope_reason": reason}, "eu"),
+            ({"country": None, "scope_reason": "f-ck 'only' = ['eu']"}, "unclassified"),
+            ({"country": None, "scope_reason": reason + " extra"}, "unclassified"),
+            ({"country": None, "scope_reason": ""}, "unclassified"),
+            ({"country": None}, "unclassified"),
+            ({"country": "GB", "scope_reason": reason}, "international"),
+            ({"country": "PT", "scope_reason": "other"}, "eu"),
+        ):
+            with self.subTest(row=row):
+                self.assertEqual(brokers.broker_group(row), group)
+
+    def test_region_eu_broker_is_eligible_and_counted_in_the_eu_group(self):
+        reason = "delistd region=eu"
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                _insert_broker(conn, "b-reg", country=None)
+                _insert_broker(conn, "b-other", country=None)
+                conn.execute(
+                    "UPDATE brokers SET scope_reason = ? WHERE id = 'b-reg'", (reason,)
+                )
+                conn.execute(
+                    "UPDATE brokers SET scope_reason = ? WHERE id = 'b-gb'", (reason,)
+                )
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+                summary = brokers.scope_summary(conn, self._cfg())
+        self.assertEqual(ids, {"b-pt", "b-no", "b-reg"})
+        self.assertEqual(summary["groups"]["eu"], 3)
+        self.assertEqual(summary["excluded"]["unclassified"], 2)
+        self.assertEqual(summary["excluded"]["international_off"], 2)
+
+    def test_real_seed_counts_region_eu_brokers_in_the_eu_group(self):
+        records = [
+            json.loads(line)
+            for line in SEED.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        live = [
+            r for r in records
+            if r["scope"] == "in_scope" and r.get("enabled") is not False
+        ]
+        region_eu = [
+            r for r in live
+            if not r.get("country") and r["scope_reason"] == "delistd region=eu"
+        ]
+        want_eu = len(region_eu) + sum(
+            1 for r in live
+            if (r.get("country") or "").upper() in brokers.subjects.EU_EEA
+        )
+        want_unclassified = sum(
+            1 for r in live
+            if not r.get("country") and r["scope_reason"] != "delistd region=eu"
+        )
+        self.assertTrue(region_eu)
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, SEED)
+                summary = brokers.scope_summary(conn, self._cfg())
+        self.assertEqual(summary["groups"]["eu"], want_eu)
+        self.assertEqual(summary["excluded"]["unclassified"], want_unclassified)
+
+    def test_international_off_excludes_gb_and_ch_and_on_includes_them(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                off = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+                on = {
+                    b["id"]
+                    for b in brokers.eligible_brokers(
+                        conn, self._cfg(international=True)
+                    )
+                }
+        self.assertEqual(off, {"b-pt", "b-no"})
+        self.assertEqual(on, {"b-pt", "b-no", "b-gb", "b-ch"})
+
+    def test_a_broker_without_a_country_is_never_eligible(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                cfg = self._cfg(international=True, include_unknown=True,
+                                include_non_eu=True)
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, cfg)}
+        self.assertNotIn("b-none", ids)
+
+    def test_eu_key_in_config_is_an_error(self):
+        for value in ("false", "true"):
+            with self.subTest(value=value), temp_home() as tmp:
+                home = tmp / "home"
+                home.mkdir()
+                (home / "config.toml").write_text(
+                    f"[scope]\neu = {value}\n", encoding="utf-8"
+                )
+                with self.assertRaises(UsageError) as caught:
+                    config.load_config()
+                self.assertIn("eu group cannot be switched off", str(caught.exception))
+
+    def test_only_must_be_a_list_of_strings(self):
+        with temp_home() as tmp:
+            home = tmp / "home"
+            home.mkdir()
+            (home / "config.toml").write_text("[scope]\nonly = 5\n", encoding="utf-8")
+            with self.assertRaises(UsageError):
+                config.load_config()
+
+    def test_only_narrows_the_run(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                cfg = self._cfg(international=True, only=["b-gb", "b-pt"])
+                ids = [b["id"] for b in brokers.eligible_brokers(conn, cfg)]
+        self.assertEqual(ids, ["b-gb", "b-pt"])
+
+    def test_only_with_an_unknown_id_fails_loudly(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                with self.assertRaises(UsageError) as caught:
+                    brokers.eligible_brokers(conn, self._cfg(only=["b-pt", "b-nope"]))
+        self.assertIn("b-nope", str(caught.exception))
+        self.assertIn("unknown", str(caught.exception))
+
+    def test_only_with_a_known_but_excluded_id_fails_loudly(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                _insert_broker(conn, "b-off", country="FR", enabled=0)
+                _insert_broker(conn, "b-us", country="DE", scope="out_of_scope")
+                for broker_id, reason in (
+                    ("b-gb", "international"),
+                    ("b-none", "no country"),
+                    ("b-off", "disabled"),
+                    ("b-us", "scope"),
+                ):
+                    with self.subTest(broker=broker_id):
+                        with self.assertRaises(UsageError) as caught:
+                            brokers.eligible_brokers(
+                                conn, self._cfg(only=[broker_id])
+                            )
+                        self.assertIn(broker_id, str(caught.exception))
+                        self.assertIn(reason, str(caught.exception))
+                conn.execute(
+                    "UPDATE brokers SET quarantine_until = '2999-01-01T00:00:00Z' "
+                    "WHERE id = 'b-pt'"
+                )
+                with self.assertRaises(UsageError) as caught:
+                    brokers.eligible_brokers(conn, self._cfg(only=["b-pt"]))
+                self.assertIn("quarantine", str(caught.exception))
+
+    def test_scope_summary_counts_groups_and_exclusions(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                _insert_broker(conn, "b-off", country="FR", enabled=0)
+                _insert_broker(conn, "b-unk", country="FR", scope="unknown_scope")
+                _insert_broker(conn, "b-fr", country="FR")
+                summary = brokers.scope_summary(conn, self._cfg())
+                narrowed = brokers.scope_summary(conn, self._cfg(only=["b-pt"]))
+        self.assertEqual(summary["groups"], {"eu": 3, "international": 0})
+        self.assertEqual(summary["eligible"], 3)
+        self.assertEqual(
+            summary["excluded"],
+            {"disabled": 1, "quarantine": 0, "international_off": 2,
+             "unclassified": 1, "scope": 1, "not_in_only": 0},
+        )
+        self.assertEqual(
+            brokers.scope_summary_line(summary),
+            "scope: eu=3 international=off(2 excluded) unclassified=1 excluded; "
+            "not in only: 0",
+        )
+        self.assertEqual(narrowed["groups"]["eu"], 1)
+        self.assertEqual(narrowed["excluded"]["not_in_only"], 2)
+
+    def test_scope_summary_reports_a_bad_only_id_instead_of_raising(self):
+        with temp_home():
+            with database() as conn:
+                self._populate(conn)
+                good = brokers.scope_summary(conn, self._cfg(only=["b-pt"]))
+                unknown = brokers.scope_summary(conn, self._cfg(only=["b-nope"]))
+                excluded = brokers.scope_summary(conn, self._cfg(only=["b-gb"]))
+        self.assertEqual(good["only_errors"], [])
+        self.assertNotIn("ONLY ERROR", brokers.scope_summary_line(good))
+        self.assertEqual(len(unknown["only_errors"]), 1)
+        self.assertIn("b-nope", unknown["only_errors"][0])
+        self.assertIn(
+            " ONLY ERROR: " + unknown["only_errors"][0],
+            brokers.scope_summary_line(unknown),
+        )
+        self.assertIn("b-gb", excluded["only_errors"][0])
+        self.assertIn("ONLY ERROR", brokers.scope_summary_line(excluded))
+
+    def test_consent_hash_changes_with_international_and_only(self):
+        with temp_home() as tmp:
+            home = tmp / "home"
+            home.mkdir()
+            target = home / "config.toml"
+            hashes = set()
+            for text in (
+                "[scope]\n",
+                "[scope]\ninternational = true\n",
+                '[scope]\nonly = ["b-pt"]\n',
+            ):
+                target.write_text(text, encoding="utf-8")
+                hashes.add(config.consent_sha256(config.load_config()))
+        self.assertEqual(len(hashes), 3)
+
+    def test_default_config_ships_the_two_keys(self):
+        text = config.DEFAULTS_PATH.read_text(encoding="utf-8")
+        self.assertIn("international = false", text)
+        self.assertIn("only = []", text)
+
+    def test_a_letter_to_a_gb_broker_keeps_the_article_three_sentence(self):
+        from . import test_wp07_drafting as wp07
+
+        with wp07.temp_home():
+            with wp07.database() as conn:
+                subject_id = wp07._add_subject(conn)
+                uk = wp07._insert_broker(
+                    conn, "d-uk-search-example", "UK Search",
+                    "uk-search.example", "GB", "en",
+                    contact="privacy@uk-search.example",
+                )
+                cfg = self._cfg(international=True)
+                self.assertEqual(
+                    [b["id"] for b in brokers.eligible_brokers(conn, cfg)], [uk]
+                )
+                _subject, body = drafting.render(
+                    conn,
+                    {"ref": "BR-A2345672-01", "kind": "access", "language": "en",
+                     "subject_id": subject_id, "parent_ref": "", "broker_id": uk},
+                    dry=True,
+                )
+        self.assertIn(wp07.SCOPE, body)
 
 
 class TestSeedDisabledByDefault(unittest.TestCase):

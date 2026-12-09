@@ -91,6 +91,8 @@ def _reset_brokers(conn) -> None:
 def _seed_fixture(conn) -> None:
     _reset_brokers(conn)
     brokers.import_seed(conn, path=FIXTURE)
+    # The fixture holds a GB broker (uk-search); the international group is optional.
+    _write_config(Path(os.environ["BR_HOME"]), scope={"international": True})
 
 
 def _add_subject(conn, label="me", emails=None) -> int:
@@ -115,6 +117,8 @@ def _toml_value(value) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     text = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'
 
@@ -622,6 +626,54 @@ class TestRoutine(unittest.TestCase):
             self.assertEqual(data["steps"]["preflight"], {"error": "boom"})
             self.assertNotIn("send", data["steps"])
             self.assertNotIn("ingest", data["steps"])
+
+    def test_17_auto_prints_the_scope_summary_and_reports_it(self):
+        with temp_home() as home:
+            self._prepare()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = cli.main(["auto", "--offline"])
+            self.assertIn(code, (0, 10))
+            self.assertIn("scope: eu=", out.getvalue())
+            self.assertIn("international=", out.getvalue())
+
+            scope = _newest_report(home)["scope"]
+            self.assertEqual(scope["international"], "on")
+            self.assertEqual(scope["groups"]["international"], 1)
+            self.assertEqual(scope["excluded"]["scope"], 2)
+
+    # -- review fix FIX12: a bad [scope] only id stops preflight --------------
+
+    def test_18_a_bad_only_id_stops_preflight_for_dry_and_send_runs(self):
+        for label, only, text in (
+            ("unknown", ["no-such-broker"], "unknown broker id"),
+            ("excluded", ["d-us-people-example"], "not eligible"),
+        ):
+            with self.subTest(case=label):
+                with temp_home() as home:
+                    server = self._fake_server()
+                    self._prepare(server=server)
+                    _write_config(home, scope={"only": only})
+
+                    code = routine.run(send=False, offline=True)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(list((home / "outbox").glob("*.eml")), [])
+
+                    code = routine.run(send=True, offline=True)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(server.messages, [])
+                    data = _newest_report(home)
+                    self.assertIn(text, data["steps"]["preflight"]["error"])
+                    self.assertNotIn("plan_new", data["steps"])
+
+    def test_19_a_valid_only_passes_preflight(self):
+        with temp_home() as home:
+            self._prepare()
+            _write_config(home, scope={"only": ["d-fr-mkt-example"]})
+            code = routine.run(send=False, offline=True)
+            self.assertIn(code, (0, 10))
+            data = _newest_report(home)
+            self.assertNotIn("error", data["steps"]["preflight"])
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience

@@ -42,6 +42,9 @@ The program never rewrites `safety.toml`. Edit it by hand, then run `consent` ag
 - Human gate: `safety.require_human` refuses when `BR_AGENT` is set, when there is no interactive terminal, or when the typed phrase differs in any way. Refusal exits with code 30.
 - Send gate: the sending function itself checks `BR_AGENT`, valid consent, an approved language, the run lock and test mode, so no entry point can skip them.
 - Consent pin: consent is tied to the hash of `safety.toml` and to the subject's values. Change either and consent is void.
+- Draft-only erasure: with `draft_erasure_on_silence = true` an erasure letter is written to `outbox/drafts/` and a task is opened; it leaves only after the person runs `cases release-erasure` (human-only, typed phrase).
+- Advertising opt-out: `adchoices` is human-only and never started by `auto` or the scheduler. The guided default opens the page in the person's browser; `--automated` drives their own browser profile and needs a typed phrase. It sets a preference cookie in that one browser, contacts no broker, and is not an erasure request.
+- Broker groups: the `eu` group is always on; the international group and the `only` list are chosen by the person in `config.toml`; brokers with no country are in no group.
 - Sample review: a language is sent only after a human ran `samples approve --lang` for it; a changed template voids the approval (health code H015).
 
 ## 4. Kill switch

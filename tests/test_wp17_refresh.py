@@ -163,8 +163,8 @@ class TestRefresh(unittest.TestCase):
     def _broker(self, broker_id, domains, *, contacts=(), repo=None):
         now = util.utcnow_iso()
         self.conn.execute(
-            "INSERT INTO brokers (id, name, domains_json, scope, scope_reason, language, enabled, "
-            "first_seen, updated_at) VALUES (?, ?, ?, 'in_scope', 'test', 'en', 1, ?, ?)",
+            "INSERT INTO brokers (id, name, domains_json, country, scope, scope_reason, language, enabled, "
+            "first_seen, updated_at) VALUES (?, ?, ?, 'DE', 'in_scope', 'test', 'en', 1, ?, ?)",
             (broker_id, broker_id, util.canonical_json(domains), now, now))
         for kind, value, status in contacts:
             self.conn.execute(
@@ -228,6 +228,9 @@ class TestRefresh(unittest.TestCase):
         self.assertEqual(routine.plan_new(ctx)["cases"], 0)
         self.assertEqual(self._count("cases"), 0)
 
+        # Upstream data carries no country; a broker with none is in no group.
+        self.assertNotIn(ALPHA, self._eligible())
+        self.conn.execute("UPDATE brokers SET country = 'DE' WHERE id = ?", (ALPHA,))
         with helpers.human_gate_passes():
             code = cli.main(["brokers", "include", ALPHA, "--json"])
         self.assertEqual(code, 0)

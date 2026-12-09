@@ -27,6 +27,7 @@ TASK_MAX_DAYS = 14
 AUTO_RUN_MAX_DAYS = 3
 MIN_FREE_BYTES = 500 * 1024 * 1024
 RECEIPT_KEEP_DAYS = 36 * 31 + 1  # 36 months, counted generously
+ADCHOICES_REMINDER_MONTHS = 6
 
 
 def _finding(code: str, level: str, message: str, fix: str) -> dict:
@@ -83,7 +84,7 @@ def _consent(conn, cfg, out: list) -> None:
         safety.load_safety()
     except BrError as exc:
         out.append(_finding("H003", "error", f"the safety file is not valid: {util.redact(exc.msg)}",
-                            "fix the safety file, or restore the shipped defaults and consent again"))
+                            "(person only) fix the safety file, or restore the shipped defaults and consent again"))
         return
     subjects = conn.execute(
         "SELECT id, label FROM subjects WHERE active = 1 ORDER BY id").fetchall()
@@ -94,11 +95,11 @@ def _consent(conn, cfg, out: list) -> None:
         if "changed since consent" in reason:
             out.append(_finding(
                 "H003", "error", f"subject {subject['label']}: {reason}",
-                "undo the change, or run 'consent' again to approve the new values"))
+                "(person only) undo the change, or run 'consent' again to approve the new values"))
         else:
             out.append(_finding(
                 "H004", "warn", f"subject {subject['label']} has no valid consent ({reason})",
-                "run 'consent' (human only) before the first send"))
+                "(person only) run 'consent' (human only) before the first send"))
 
 
 def _secrets(out: list) -> None:
@@ -119,12 +120,12 @@ def _freshness(conn, today: _dt.date, out: list) -> None:
     refreshed = _day(db.meta_get(conn, "last_refresh")) or _seed_built()
     if refreshed is None:
         out.append(_finding("H006", "warn", "the broker list has no known refresh date",
-                            "run 'brokers refresh'"))
+                            "run 'refresh'"))
     elif (today - refreshed).days > BROKER_LIST_MAX_DAYS:
         out.append(_finding(
             "H006", "warn",
             f"the broker list is {(today - refreshed).days} days old "
-            f"(limit {BROKER_LIST_MAX_DAYS})", "run 'brokers refresh'"))
+            f"(limit {BROKER_LIST_MAX_DAYS})", "run 'refresh'"))
 
     for subject in conn.execute(
             "SELECT label, country FROM subjects WHERE active = 1 ORDER BY id").fetchall():
@@ -144,7 +145,7 @@ def _freshness(conn, today: _dt.date, out: list) -> None:
             "H008", "warn",
             f"{dead} of {total} email contacts of in-scope brokers are dead "
             f"({dead / total:.0%}, limit {DEAD_SHARE_OVER:.0%})",
-            "run 'brokers refresh' and work the 'dead_address' tasks"))
+            "run 'refresh' and work the 'dead_address' tasks"))
 
     try:
         if legal.review_overdue(today):
@@ -167,13 +168,18 @@ def _work(conn, today: _dt.date, out: list) -> None:
     last = conn.execute(
         "SELECT MAX(finished_at) FROM runs WHERE finished_at IS NOT NULL AND exit_code IN (?, ?)",
         (errors.OK, errors.HUMAN_WAITING)).fetchone()[0]
-    if conn.execute("SELECT 1 FROM runs").fetchone() is not None:
+    # Fires only once a success has gone stale, or when the first run itself is
+    # older than the limit; a first failed run alone is not a scheduler fault.
+    first = conn.execute("SELECT MIN(started_at) FROM runs").fetchone()[0]
+    if first is not None:
         last_day = _day(last) if last else None
-        if last_day is None or (today - last_day).days > AUTO_RUN_MAX_DAYS:
+        reference = last_day if last_day is not None else _day(first)
+        if reference is not None and (today - reference).days > AUTO_RUN_MAX_DAYS:
             out.append(_finding(
                 "H010", "warn",
                 f"no successful 'auto' run in the last {AUTO_RUN_MAX_DAYS} days",
-                "check the scheduler task and the latest report in reports/"))
+                "check the scheduler task and the latest report in reports/, "
+                "or the first run has not happened yet"))
 
     stuck = conn.execute(
         "SELECT (SELECT COUNT(*) FROM actions WHERE state IN ('unknown', 'claimed')), "
@@ -199,14 +205,14 @@ def _home(conn, today: _dt.date, out: list) -> None:
     lock = root / paths.LOCK_NAME
     if lock.exists() and util._lock_is_stale(lock):
         out.append(_finding("H013", "warn", "run.lock is stale (its run is gone)",
-                            "run 'unlock' (human only)"))
+                            "(person only) run 'unlock' (human only)"))
 
     kill = root / paths.KILL_NAME
     if kill.exists():
         reason = _read_first_line(kill)
         out.append(_finding("H014", "info", "KILL is present: all sending is paused"
                             + (f" ({reason})" if reason else ""),
-                            "check the cause, then run 'resume' (human only)"))
+                            "(person only) check the cause, then run 'resume' (human only)"))
 
     reviews = conn.execute("SELECT templates_sha256 FROM sample_reviews").fetchall()
     if reviews and drafting.templates_sha256() not in {row[0] for row in reviews}:
@@ -229,7 +235,24 @@ def _home(conn, today: _dt.date, out: list) -> None:
     if kept:
         out.append(_finding("H018", "info",
                             f"{kept} receipt file(s) of cases closed over 36 months ago remain",
-                            "consider 'receipts purge --closed-before <date>' (human only)"))
+                            "(person only) consider 'receipts purge --closed-before <date>' (human only)"))
+
+
+def _adchoices(conn, today: _dt.date, out: list) -> None:
+    """One reminder line, only when the advertising opt-out was run and is old.
+
+    Reads the receipt only; it never starts the command and says nothing when
+    the command was never run.  The kind name matches ``adchoices.KIND``.
+    """
+    row = conn.execute(
+        "SELECT MAX(created_at) FROM receipts WHERE kind = 'adchoices_optout'").fetchone()
+    last = _day(row[0]) if row and row[0] else None
+    if last is not None and today > util.add_months(last, ADCHOICES_REMINDER_MONTHS):
+        out.append(_finding(
+            "H021", "warn",
+            f"advertising opt-out is older than {ADCHOICES_REMINDER_MONTHS} months: "
+            "run `adchoices` again",
+            "(person only) run 'adchoices' in a terminal (guided by default); nothing starts it for you"))
 
 
 def _mail(cfg, out: list) -> None:
@@ -257,6 +280,7 @@ def check(conn, cfg) -> list[dict]:
     _freshness(conn, today, out)
     _work(conn, today, out)
     _home(conn, today, out)
+    _adchoices(conn, today, out)
     _mail(cfg, out)
     return sorted(out, key=lambda finding: finding["code"])
 

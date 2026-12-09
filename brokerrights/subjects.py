@@ -155,8 +155,8 @@ def _connect():
 
 
 def _agent_mode() -> bool:
-    """True when the process runs as an agent (``BR_AGENT`` set)."""
-    return bool(os.environ.get("BR_AGENT"))
+    """Redaction fails closed: agent mode unless a person can be at a terminal."""
+    return not safety.person_possible()
 
 
 def _email_values(conn, subject_id: int) -> list[str]:

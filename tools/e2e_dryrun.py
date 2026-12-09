@@ -192,8 +192,10 @@ def _setup(home: Path, server: FakeSMTP) -> None:
         mail["trusted_authserv_id"] = "mx.example.org"
         routine = dict(base["routine"])
         routine["inbound"] = "maildrop"
+        scope = dict(base["scope"])
+        scope["international"] = True  # the scenario has a GB broker (uk-search)
         (home / paths.CONFIG_NAME).write_bytes(helpers._render_toml(
-            {"mail": mail, "routine": routine, "scope": dict(base["scope"])}
+            {"mail": mail, "routine": routine, "scope": scope}
         ).encode("utf-8"))
 
         helpers.make_send_ready(conn, home, server.port, lock=False)

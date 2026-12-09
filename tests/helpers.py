@@ -66,6 +66,19 @@ def human_gate_passes():
         safety.require_human = original
 
 
+@contextlib.contextmanager
+def person_at_terminal():
+    """Make ``safety.person_possible`` true, as when a person sits at a terminal."""
+    from brokerrights import safety
+
+    original = safety.person_possible
+    safety.person_possible = lambda *args, **kwargs: not os.environ.get("BR_AGENT")
+    try:
+        yield
+    finally:
+        safety.person_possible = original
+
+
 #: The test password: a value that cannot occur by chance in receipt meta or
 #: logs, so the secret guards of WP03 and section 6.0 rule 9 stay strict (E8).
 TEST_SMTP_PASSWORD = "test-pw-5f2c9a71e3"
@@ -76,6 +89,8 @@ def _toml_value(value) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     text = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'
 

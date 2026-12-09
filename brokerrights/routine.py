@@ -373,6 +373,10 @@ def preflight(ctx: RunContext) -> dict:
     if not active:
         raise NotReady("no subject: a human must run 'subject add'")
 
+    only = brokers._scope_only(ctx.cfg)
+    if only:
+        brokers._check_only(brokers._evaluate(ctx.conn, ctx.cfg), only)
+
     usable = active
     if ctx.send:
         mailer.send_gate(ctx.conn, ctx.cfg, safety_values)
@@ -788,6 +792,8 @@ def cmd_auto(args) -> tuple[dict, int]:
               f"exit={exit_code}")
         if report_path:
             print(f"report: {report_path}")
+        if data.get("scope"):
+            print(brokers.scope_summary_line(data["scope"]))
         for name, result in (data.get("steps") or {}).items():
             if isinstance(result, dict) and result.get("error"):
                 print(f"  {name}: error")

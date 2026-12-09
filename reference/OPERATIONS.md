@@ -62,6 +62,14 @@ Keep the home folder on an encrypted disk (health code H016).
 
 For online behavioural advertising there is a one-stop opt-out hub run by the European Digital Advertising Alliance: `youronlinechoices.eu`. It is listed in the glamrock data-brokers list (licence CC0) and credited in `NOTICE.md`. It does not replace the GDPR letters: it covers advertising cookies, not the data a broker already holds.
 
+The `adchoices` command is the separate, human-only step for it. The opt-out is a preference cookie in the browser used for it, so it is not part of `auto`, not a request, and not counted in caps, reports or broker statistics; no broker is contacted.
+
+- `python -m brokerrights adchoices` (guided, the default) opens the page `https://www.youronlinechoices.com/pt/your-ad-choices` in your browser and prints the steps: press "Rejeitar" on the cookie banner, press "Desactivar todas as empresas", wait for the companies to turn off, check that none shows an error. Then type `OPT-OUT DONE`. One receipt is stored: "done by the person, not checked".
+- `python -m brokerrights adchoices --automated --profile-dir DIR [--browser chrome|edge]` drives your own browser profile so the cookie lands in the browser you use. It needs the optional Playwright library and an installed Chrome or Edge, and the browser must be closed (a profile in use is locked). It never installs anything. If the library, the browser or the profile folder is missing or locked, it says what is missing and falls back to guided. It stops at once if a CAPTCHA or bot check shows up. It loads the page once and presses the all-off button once, then reads each company's final state (`off`, `still_on`, `problem`) and stores one receipt with the counts and the names that are not off. It does not press the page's "Retry all failed".
+- `python -m brokerrights adchoices status` shows the last run and the date six months later. `health` shows code H021 only when a receipt exists and is older than 6 months.
+
+Limits, printed on every run: interest-based adverts only; this browser on this device only; clearing cookies undoes it; blocking third-party cookies can make it fail; it is not an erasure request.
+
 ## 6. How to file a complaint with the pack
 
 1. A complaint pack is prepared for a case where a controller refused, stayed silent past the deadline, or answered wrongly. See it with `python -m brokerrights complaint list` and `complaint show REF`.

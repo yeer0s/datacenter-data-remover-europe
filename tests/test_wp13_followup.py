@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -10,7 +12,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from brokerrights import classify, config, db, followup, inbound, paths, safety, subjects, util
+from brokerrights import classify, cli, config, db, followup, inbound, paths, routine, safety, subjects, util
+from tools.fakesmtp import FakeSMTP
 from tests import helpers
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "replies"
@@ -577,3 +580,106 @@ class TestTimeResume(_FollowupBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEraseDraft(_FollowupBase):
+    """FIX11: ``[routine] draft_erasure_on_silence`` and ``cases release-erasure``."""
+
+    _window = TestTime._window
+    _sent_reminder = TestTime._sent_reminder
+
+    def _silence(self, *, draft):
+        self.cfg["routine"]["draft_erasure_on_silence"] = draft
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
+        os.environ["BR_TODAY"] = "2027-04-23"
+        followup.step(self._ctx())
+
+    def _run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        self.addCleanup(cli._close_logging)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return cli.main(list(argv))
+
+    def _draft_tasks(self, status="open"):
+        return [t for t in self._tasks("more_info", status) if t["task_key"].startswith("erasure_draft:")]
+
+    def test_01_setting_off_queues_the_letter_as_before(self):
+        self.assertFalse(config.load_config()["routine"]["draft_erasure_on_silence"])
+        self._silence(draft=False)
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+        self.assertEqual(self._draft_tasks(), [])
+        self.assertFalse((self.home / "outbox" / "drafts").exists())
+
+    def test_02_setting_on_writes_a_draft_and_a_task_and_queues_nothing(self):
+        self._silence(draft=True)
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
+        self.assertEqual(len(self._rows("SELECT 1 FROM incidents WHERE kind = 'silence'")), 1)
+        self.assertEqual(self._requests("erasure_objection"), [])
+        draft = self.home / "outbox" / "drafts" / "BR-ABCDEFGH.eml"
+        self.assertTrue(draft.is_file())
+        self.assertIn(b"dpo@pt-people.example", draft.read_bytes())
+        tasks = self._draft_tasks()
+        self.assertEqual(len(tasks), 1)
+        payload = json.loads(tasks[0]["payload_json"])
+        self.assertEqual((payload["broker"], payload["draft_path"]), ("PT People", str(draft)))
+        self.assertEqual(
+            self._rows("SELECT status FROM deadlines WHERE kind = 'reminder_window'")[0][0], "missed")
+
+    def test_03_release_is_human_only_and_needs_an_open_draft(self):
+        self._silence(draft=True)
+        os.environ["BR_AGENT"] = "1"
+        self.addCleanup(os.environ.pop, "BR_AGENT", None)
+        self.assertEqual(self._run_cli("cases", "release-erasure", "BR-ABCDEFGH"), 30)
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(len(self._draft_tasks()), 1)
+        os.environ.pop("BR_AGENT")
+        # Without BR_AGENT the gate still wants a TTY and the typed word.
+        self.assertEqual(self._run_cli("cases", "release-erasure", "BR-ABCDEFGH"), 30)
+        self.assertEqual(self._requests("erasure_objection"), [])
+        # A case with no open draft is refused.
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("cases", "release-erasure", "BR-NOPE"), 2)
+
+    def test_04_release_plans_the_letter_and_closes_the_task(self):
+        self._silence(draft=True)
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("cases", "release-erasure", "BR-ABCDEFGH"), 0)
+            self.assertEqual(self._run_cli("cases", "release-erasure", "BR-ABCDEFGH"), 2)
+        letters = self._requests("erasure_objection")
+        self.assertEqual(len(letters), 1)
+        self.assertEqual((letters[0]["parent_ref"], letters[0]["state"]), (ACCESS_REF, "planned"))
+        self.assertEqual(self._draft_tasks(), [])
+        self.assertEqual(len(self._draft_tasks("done")), 1)
+
+    def test_05_auto_send_sends_nothing_until_release_then_sends_once(self):
+        server = FakeSMTP()
+        server.start()
+        self.addCleanup(server.stop)
+        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
+        cfg_path = self.home / paths.CONFIG_NAME
+        text = cfg_path.read_text(encoding="utf-8")
+        self.assertIn("draft_erasure_on_silence = false", text)
+        cfg_path.write_text(text.replace("draft_erasure_on_silence = false",
+                                         "draft_erasure_on_silence = true"), encoding="utf-8")
+        self.conn.execute("UPDATE brokers SET country = 'PT'")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
+        os.environ["BR_TODAY"] = "2027-04-23"
+
+        routine.run(send=True, offline=True)
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(len(self._draft_tasks()), 1)
+        self.assertEqual(self._case_now()["stage"], "escalation_ready")
+        before = len(server.messages)
+        routine.run(send=True, offline=True)
+        self.assertEqual(len(server.messages), before)
+
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("cases", "release-erasure", "BR-ABCDEFGH"), 0)
+        routine.run(send=True, offline=True)
+        self.assertEqual(len(server.messages), before + 1)
+        self.assertEqual(self._requests("erasure_objection")[0]["state"], "sent")
+        routine.run(send=True, offline=True)
+        self.assertEqual(len(server.messages), before + 1)

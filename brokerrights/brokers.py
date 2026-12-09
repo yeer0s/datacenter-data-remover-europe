@@ -20,7 +20,7 @@ import json
 import logging
 from pathlib import Path
 
-from . import db, receipts, safety, util
+from . import db, receipts, safety, subjects, util
 from .errors import UsageError
 from .normalise import domain_of_email, is_platform, registrable, host_of
 
@@ -335,27 +335,171 @@ def pick_contact(conn, broker_id):
     ).fetchone()
 
 
-def eligible_brokers(conn, cfg) -> list:
-    """Return enabled, in-scope brokers whose quarantine has passed.
+def _scope_only(cfg) -> list:
+    """Read ``scope.only`` (a list of broker ids) from a config-like object."""
+    if cfg is None:
+        return []
+    scope = cfg.get("scope") if isinstance(cfg, dict) else getattr(cfg, "scope", None)
+    if scope is None:
+        return []
+    value = scope.get("only") if isinstance(scope, dict) else getattr(scope, "only", None)
+    return [str(item) for item in (value or [])]
 
-    ``scope.include_unknown`` adds ``unknown_scope`` brokers and
-    ``scope.include_non_eu`` adds ``out_of_scope`` ones (PLAN.md WP04).
+
+#: ``scope_reason`` the seed builder writes from the delistd ``region=eu`` field.
+#: A broker with no country and exactly this reason counts as ``eu`` (owner, 2026-12-09).
+EU_REGION_REASON = "delistd region=eu"
+
+
+def broker_group(broker) -> str:
+    """``eu``, ``international`` or ``unclassified``.
+
+    The country decides when there is one. With no country, only the source
+    stated region EU (``EU_REGION_REASON``) makes a broker ``eu``.
     """
-    scopes = ["in_scope"]
-    if _scope_flag(cfg, "include_unknown"):
-        scopes.append("unknown_scope")
-    if _scope_flag(cfg, "include_non_eu"):
-        scopes.append("out_of_scope")
+    country = (_row_value(broker, "country", None) or "").strip().upper()
+    if not country:
+        reason = _row_value(broker, "scope_reason", None) or ""
+        return "eu" if reason == EU_REGION_REASON else "unclassified"
+    return "eu" if country in subjects.EU_EEA else "international"
 
-    placeholders = ", ".join("?" for _ in scopes)
+
+_REASON_TEXT = {
+    "disabled": "it is disabled",
+    "scope": "its scope is not included by [scope] include_unknown / include_non_eu",
+    "unclassified": "it has no country, so it is in no group",
+    "international_off": "the international group is off ([scope] international)",
+    "quarantine": "it is in quarantine",
+}
+
+
+def _evaluate(conn, cfg) -> list:
+    """Return ``(broker, group, reason)`` per broker; ``reason`` None = eligible.
+
+    The ``only`` narrowing is applied by the callers (it needs these reasons).
+    """
+    scopes = {"in_scope"}
+    if _scope_flag(cfg, "include_unknown"):
+        scopes.add("unknown_scope")
+    if _scope_flag(cfg, "include_non_eu"):
+        scopes.add("out_of_scope")
+    international = _scope_flag(cfg, "international")
     now = util.utcnow_iso()
-    return conn.execute(
-        f"SELECT * FROM brokers WHERE enabled = 1 "
-        f"AND scope IN ({placeholders}) "
-        "AND (quarantine_until IS NULL OR quarantine_until <= ?) "
-        "ORDER BY id",
-        (*scopes, now),
-    ).fetchall()
+
+    result = []
+    for broker in conn.execute("SELECT * FROM brokers ORDER BY id").fetchall():
+        group = broker_group(broker)
+        quarantine = broker["quarantine_until"]
+        if not broker["enabled"]:
+            reason = "disabled"
+        elif broker["scope"] not in scopes:
+            reason = "scope"
+        elif group == "unclassified":
+            reason = "unclassified"
+        elif group == "international" and not international:
+            reason = "international_off"
+        elif quarantine is not None and quarantine > now:
+            reason = "quarantine"
+        else:
+            reason = None
+        result.append((broker, group, reason))
+    return result
+
+
+def _check_only(evaluated, only) -> None:
+    """Raise ``UsageError`` for an unknown or excluded id in ``scope.only``."""
+    by_id = {str(broker["id"]): reason for broker, _group, reason in evaluated}
+    unknown = [item for item in only if item not in by_id]
+    if unknown:
+        raise UsageError(
+            "config.toml: scope.only names unknown broker id(s): "
+            + ", ".join(unknown)
+        )
+    excluded = [
+        f"{item} ({_REASON_TEXT[by_id[item]]})"
+        for item in only
+        if by_id[item] is not None
+    ]
+    if excluded:
+        raise UsageError(
+            "config.toml: scope.only names broker(s) that are not eligible: "
+            + "; ".join(excluded)
+        )
+
+
+def eligible_brokers(conn, cfg) -> list:
+    """Return the brokers a run may contact.
+
+    Enabled brokers whose ``scope`` is allowed (``include_unknown`` adds
+    ``unknown_scope``, ``include_non_eu`` adds ``out_of_scope``), whose country
+    puts them in the ``eu`` group or, when ``scope.international`` is on, the
+    ``international`` group, and whose quarantine has passed.  ``scope.only``
+    narrows the list and raises ``UsageError`` for an unknown or excluded id.
+    """
+    evaluated = _evaluate(conn, cfg)
+    only = _scope_only(cfg)
+    if only:
+        _check_only(evaluated, only)
+    chosen = set(only)
+    return [
+        broker
+        for broker, _group, reason in evaluated
+        if reason is None and (not chosen or str(broker["id"]) in chosen)
+    ]
+
+
+def scope_summary(conn, cfg) -> dict:
+    """Count eligible brokers per group and the exclusions, with reasons."""
+    evaluated = _evaluate(conn, cfg)
+    only = _scope_only(cfg)
+    chosen = set(only)
+    only_errors = []
+    if only:
+        try:
+            _check_only(evaluated, only)
+        except UsageError as exc:
+            only_errors.append(str(exc))
+    groups = {"eu": 0, "international": 0}
+    excluded = {
+        "disabled": 0,
+        "quarantine": 0,
+        "international_off": 0,
+        "unclassified": 0,
+        "scope": 0,
+        "not_in_only": 0,
+    }
+    for broker, group, reason in evaluated:
+        if reason is None and chosen and str(broker["id"]) not in chosen:
+            excluded["not_in_only"] += 1
+        elif reason is None:
+            groups[group] += 1
+        else:
+            excluded[reason] += 1
+    return {
+        "international": "on" if _scope_flag(cfg, "international") else "off",
+        "only": only,
+        "eligible": groups["eu"] + groups["international"],
+        "groups": groups,
+        "excluded": excluded,
+        "only_errors": only_errors,
+    }
+
+
+def scope_summary_line(summary: dict) -> str:
+    """One text line for ``auto`` and the consent screen."""
+    excluded = summary["excluded"]
+    if summary["international"] == "on":
+        international = f"international={summary['groups']['international']}"
+    else:
+        international = f"international=off({excluded['international_off']} excluded)"
+    line = (
+        f"scope: eu={summary['groups']['eu']} {international} "
+        f"unclassified={excluded['unclassified']} excluded; "
+        f"not in only: {excluded['not_in_only']}"
+    )
+    for message in summary.get("only_errors") or []:
+        line += f" ONLY ERROR: {message}"
+    return line
 
 
 def _category_rank(broker) -> int:
@@ -875,7 +1019,10 @@ def register(subparsers) -> None:
 __all__ = [
     "CATEGORY_ORDER",
     "SEED_PATH",
+    "broker_group",
     "eligible_brokers",
+    "scope_summary",
+    "scope_summary_line",
     "import_seed",
     "pick_contact",
     "plan_order",

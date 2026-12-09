@@ -32,10 +32,13 @@ import json
 import logging
 import re
 
-from . import brokers, classify, clock, db, normalise, receipts, routine, safety, util
+from . import brokers, classify, clock, config, db, drafting, normalise, paths, receipts, routine, safety, util
 from .errors import UsageError
 
 logger = logging.getLogger(__name__)
+
+#: ``task_key`` prefix of the human task that holds a drafted, unreleased erasure letter.
+_DRAFT_KEY = "erasure_draft:"
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _HOST_RE = re.compile(r"\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}\b")
@@ -711,6 +714,8 @@ def _escalate(ctx, today) -> int:
                     _open_task(conn, "new_address", case, str(reminded["ref"]),
                                {"request_ref": str(reminded["ref"]),
                                 "reason": "no active address on the broker's domains"})
+                elif (ctx.cfg.get("routine") or {}).get("draft_erasure_on_silence", False):
+                    _draft_erasure(conn, case, broker, contact, str(reminded["ref"]))
                 else:
                     routine.insert_planned(
                         conn, case_row=case, broker_row=broker, kind="erasure_objection",
@@ -720,6 +725,70 @@ def _escalate(ctx, today) -> int:
                          (now, int(deadline["id"])))
         escalated += 1
     return escalated
+
+
+def _draft_erasure(conn, case, broker, contact, parent_ref) -> None:
+    """Write the erasure letter to ``outbox/drafts/`` and open a task; queue nothing to send."""
+    request = {
+        "ref": str(case["ref"]), "case_id": int(case["id"]), "subject_id": int(case["subject_id"]),
+        "broker_id": str(case["broker_id"]), "kind": "erasure_objection",
+        "parent_ref": parent_ref, "contact_id": int(contact["id"]),
+        "language": drafting.letter_language(broker, conn, dry=True),
+    }
+    subject, body = drafting.render(conn, request, dry=True)
+    path = paths.home() / "outbox" / "drafts" / f"{case['ref']}.eml"
+    from_addr = str((config.load_config().get("mail") or {}).get("from_address", ""))
+    util.atomic_write(path, drafting.build_eml(
+        from_addr, str(contact["value"]), subject, body,
+        drafting.message_id_for(str(case["ref"]), from_addr)))
+    _open_task(conn, "more_info", case, f"{_DRAFT_KEY}{parent_ref}", {
+        "request_ref": parent_ref, "draft_path": str(path), "broker": str(broker["name"]),
+        "reason": "no reply after the reminder: an erasure letter is drafted, not queued",
+        "release_command": f"python -m brokerrights cases release-erasure {case['ref']}"})
+
+
+def cmd_cases_release_erasure(args) -> dict:
+    """Human-only: queue the drafted erasure letter so the next ``auto --send`` can send it."""
+    from . import cli
+
+    safety.require_human("cases release-erasure", "RELEASE ERASURE")
+    conn = _connect()
+    try:
+        case = conn.execute("SELECT * FROM cases WHERE ref = ?", (args.ref,)).fetchone()
+        if case is None:
+            raise UsageError(f"no case {args.ref!r}")
+        task = conn.execute(
+            "SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'more_info' "
+            "AND status = 'open' AND task_key LIKE ? ORDER BY id LIMIT 1",
+            (int(case["id"]), _DRAFT_KEY + "%")).fetchone()
+        if task is None:
+            raise UsageError(f"case {args.ref} has no open erasure draft to release")
+        if not _case_open(case):
+            raise UsageError(f"case {args.ref} is closed")
+        broker = conn.execute("SELECT * FROM brokers WHERE id = ?", (case["broker_id"],)).fetchone()
+        contact = brokers.pick_contact(conn, str(case["broker_id"]))
+        if contact is None:
+            raise UsageError("the broker has no active address")
+        parent_ref = json.loads(task["payload_json"])["request_ref"]
+        now = util.utcnow_iso()
+        with db.transaction(conn):
+            request_id = routine.insert_planned(
+                conn, case_row=case, broker_row=broker, kind="erasure_objection",
+                parent_ref=parent_ref, contact_id=int(contact["id"]), dry=False)
+            conn.execute(
+                "UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? "
+                "WHERE id = ?",
+                (util.canonical_json({"decision": "release_erasure"}), now, int(task["id"])))
+            receipts.store(
+                conn, "human_decision", None,
+                {"decision": "cases_release_erasure", "case_ref": str(case["ref"])},
+                ref_table="cases", ref_id=int(case["id"]))
+    finally:
+        conn.close()
+    data = {"ref": args.ref, "request_id": request_id, "kind": "erasure_objection"}
+    if not cli._wants_json(args):
+        print(f"{args.ref}: erasure letter queued; the next auto --send sends it")
+    return data
 
 
 def _rescan(ctx, today) -> dict:
@@ -1011,6 +1080,11 @@ def register(subparsers) -> None:
     parser.add_argument("ref", metavar="REF")
     parser.add_argument("--reason", metavar="TEXT", required=True)
     parser.set_defaults(func=cmd_cases_close, command="cases close")
+
+    parser = sub.add_parser("release-erasure", parents=[common],
+                            help="queue a drafted erasure letter for sending (human only)")
+    parser.add_argument("ref", metavar="REF")
+    parser.set_defaults(func=cmd_cases_release_erasure, command="cases release-erasure")
 
     incidents = subparsers.add_parser("incidents", help="list incidents", parents=[common])
     sub = incidents.add_subparsers(dest="incidents_command", metavar="SUBCOMMAND")

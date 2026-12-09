@@ -83,6 +83,15 @@ def today_local() -> _dt.date:
     return _dt.date.today()
 
 
+def add_months(day: _dt.date, months: int) -> _dt.date:
+    """*day* moved forward by whole calendar months, clamped to the month's end."""
+    index = day.year * 12 + (day.month - 1) + months
+    year, month = divmod(index, 12)
+    month += 1
+    last = (_dt.date(year + (month == 12), month % 12 + 1, 1) - _dt.timedelta(days=1)).day
+    return _dt.date(year, month, min(day.day, last))
+
+
 def utcnow_iso() -> str:
     """Current UTC time as ISO-8601 with a ``Z`` suffix (PLAN.md section 5)."""
     return (

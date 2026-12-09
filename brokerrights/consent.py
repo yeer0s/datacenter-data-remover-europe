@@ -102,7 +102,10 @@ def _subject_row(conn, label=None):
 
     rows = conn.execute("SELECT * FROM subjects ORDER BY label").fetchall()
     if not rows:
-        raise UsageError("no subject; run 'subject add' first")
+        raise UsageError(
+            "no subject yet: the person adds one with `subject add` in their own "
+            "terminal; do not retry"
+        )
     if len(rows) > 1:
         labels = ", ".join(str(item["label"]) for item in rows)
         raise UsageError(f"more than one subject ({labels}); pass --subject LABEL")
@@ -186,7 +189,9 @@ def build_summary(conn, subject_id, cfg, safety=None) -> dict:
     values = _safety_values(safety)
     emails = _email_values(conn, int(row["id"]))
 
-    eligible = brokers.eligible_brokers(conn, cfg)
+    scope = brokers.scope_summary(conn, cfg)
+    # A bad ``only`` id is shown on the screen; ``record`` and ``cmd_consent`` refuse.
+    eligible = [] if scope["only_errors"] else brokers.eligible_brokers(conn, cfg)
     with_email = 0
     form_only = 0
     for broker in eligible:
@@ -224,7 +229,11 @@ def build_summary(conn, subject_id, cfg, safety=None) -> dict:
         "scope_flags": {
             "include_unknown": _scope_flag(cfg, "include_unknown"),
             "include_non_eu": _scope_flag(cfg, "include_non_eu"),
+            "international": _scope_flag(cfg, "international"),
+            "only": list(brokers._scope_only(cfg)),
         },
+        "scope_groups": scope["groups"],
+        "only_errors": list(scope["only_errors"]),
         "config_sha256": config.consent_sha256(cfg),
         "third_parties": _third_party_text(cfg),
         "what_is_never_sent": list(WHAT_IS_NEVER_SENT),
@@ -232,8 +241,18 @@ def build_summary(conn, subject_id, cfg, safety=None) -> dict:
     }
 
 
+def _refuse_only_errors(summary: dict) -> None:
+    errors = summary.get("only_errors") or []
+    if errors:
+        raise UsageError(
+            "consent refused until config.toml [scope] only is fixed: "
+            + " ".join(errors)
+        )
+
+
 def record(conn, subject_id, summary: dict, cfg) -> dict:
     """Store one consent row and its receipt, returning their identifiers."""
+    _refuse_only_errors(summary)
     summary_json = util.canonical_json(summary)
     summary_sha256 = util.sha256_hex(summary_json.encode("utf-8"))
     granted_at = util.utcnow_iso()
@@ -348,8 +367,17 @@ def _print_summary(summary: dict) -> None:
     print(
         "scope: include_unknown="
         f"{str(scope['include_unknown']).lower()}, "
-        f"include_non_eu={str(scope['include_non_eu']).lower()}"
+        f"include_non_eu={str(scope['include_non_eu']).lower()}, "
+        f"international={str(scope['international']).lower()}, "
+        f"only={','.join(scope['only']) or '(all)'}"
     )
+    groups = summary["scope_groups"]
+    print(
+        f"  eu brokers: {groups['eu']}, "
+        f"international brokers: {groups['international']}"
+    )
+    for message in summary.get("only_errors") or []:
+        print(f"ONLY ERROR: {message}")
     print("third parties:")
     for value in summary["third_parties"]:
         print(f"  {value}")
@@ -367,6 +395,7 @@ def cmd_consent(args) -> dict:
     """Human-only: show the screen, ask for ``SEND <n>``, record the consent."""
     from . import cli
 
+    safety_rules.refuse_unless_person_possible("consent")
     conn = _connect()
     try:
         cfg = config.load_config()
@@ -378,6 +407,7 @@ def cmd_consent(args) -> dict:
         )
         if not cli._wants_json(args):
             _print_summary(summary)
+        _refuse_only_errors(summary)
 
         safety_rules.require_human(
             "consent", f"SEND {summary['brokers_with_email']}"

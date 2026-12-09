@@ -255,6 +255,56 @@ class TestClassify(unittest.TestCase):
         self.assertIn("local.en.no_data.1", result.rule_ids)
         self.assertEqual(classify.classify(_prepared(text), rules=self.rules).cls, "unknown")
 
+    def test_09_one_phrase_never_applies_a_legal_effect_class(self):
+        weak = (
+            ("We have deleted your request from the support queue. "
+             "Your broker profile remains active.", "erasure_confirmed"),
+            ("We do not hold any data for your first email address. "
+             "We still maintain a profile under your second address.", "no_data"),
+            ("Your personal data export is ready. Download it within seven days.", "data_provided"),
+            ("We need more time to respond.", "extension"),
+        )
+        for text, expected in weak:
+            with self.subTest(text=text):
+                result = classify.classify(_prepared(text), rules=self.rules)
+                self.assertEqual(result.cls, expected, f"{result.scores} {result.rule_ids}")
+                self.assertTrue(result.needs_review)
+
+    def test_10_two_rules_in_two_sentences_apply_a_legal_effect_class(self):
+        strong = {
+            "erasure_confirmed": "We have deleted your personal data. Your deletion request has been completed.",
+            "no_data": "We hold no personal data about you. No matching records were found.",
+            "refused": "We are unable to delete your data. Your request has been denied.",
+            "extension": "We need more time to respond. We are extending the deadline by two further months.",
+            "data_provided": "Your personal data export is ready. You can download your personal data.",
+        }
+        for cls, text in strong.items():
+            with self.subTest(cls=cls):
+                result = classify.classify(_prepared(text), rules=self.rules)
+                self.assertEqual(result.cls, cls, f"{result.scores} {result.rule_ids}")
+                self.assertGreaterEqual(len(result.rule_ids), 2)
+                self.assertFalse(result.needs_review)
+        # An attachment plus one text hit is two kinds of evidence; the attachment alone is not.
+        result = classify.classify(
+            _prepared("Your personal data export is ready.", attachments=True), rules=self.rules)
+        self.assertEqual(result.cls, "data_provided")
+        self.assertFalse(result.needs_review)
+
+    def test_11_two_rules_in_one_sentence_still_need_review(self):
+        same_sentence = {
+            "erasure_confirmed": "We have deleted your personal data and your deletion request has been completed.",
+            "no_data": "We hold no personal data about you and no matching records were found.",
+            "refused": "We are unable to delete your data and your request has been denied.",
+            "extension": "We need more time to respond and we are extending the deadline.",
+            "data_provided": "Your personal data export is ready and you can download your personal data.",
+        }
+        for cls, text in same_sentence.items():
+            with self.subTest(cls=cls):
+                result = classify.classify(_prepared(text), rules=self.rules)
+                self.assertEqual(result.cls, cls, f"{result.scores} {result.rule_ids}")
+                self.assertGreaterEqual(len(result.rule_ids), 2)
+                self.assertTrue(result.needs_review)
+
     def test_07_set_is_human_only(self):
         with contextlib.redirect_stdout(io.StringIO()):
             with helpers.clean_env(BR_HOME=str(paths.home()), BR_AGENT="1"):

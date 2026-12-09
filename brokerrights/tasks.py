@@ -110,11 +110,34 @@ def _case_closed(case) -> bool:
     return case is not None and str(case["stage"]).startswith("closed")
 
 
+_MARKED_RE = re.compile(r"\A(<<UNTRUSTED[^>]*>> )(.*)( <<END UNTRUSTED>>)\Z", re.S)
+
+
+def _cut(text: str) -> str:
+    """Cut *text* to the limit without ending inside a ``<<...>>`` marker."""
+    if len(text) <= _TEXT_LIMIT:
+        return text
+    cut = text[:_TEXT_LIMIT]
+    open_at = cut.rfind("<<")
+    if open_at != -1 and ">>" not in cut[open_at:]:
+        cut = cut[:open_at]
+    return cut + "..."
+
+
 def _defang(value):
-    """Show a payload for an agent: URLs defanged, long text cut, nothing else changed."""
+    """Show a payload for an agent: URLs defanged, long text cut, nothing else changed.
+
+    Text wrapped in the untrusted-text markers keeps both markers whole: the limit
+    applies to the payload between them, and marker text inside it is broken up.
+    """
     if isinstance(value, str):
         text = _URL_RE.sub(lambda m: "hxxp" + m.group(1) + "://", value)
-        return text if len(text) <= _TEXT_LIMIT else text[:_TEXT_LIMIT] + "..."
+        marked = _MARKED_RE.match(text)
+        if marked:
+            head, payload, tail = marked.groups()
+            payload = payload.replace("<<", "< <").replace(">>", "> >")
+            return head + _cut(payload) + tail
+        return _cut(text)
     if isinstance(value, list):
         return [_defang(item) for item in value]
     if isinstance(value, dict):
@@ -130,8 +153,11 @@ def _age_days(created_at, today: _dt.date) -> int:
 def done_command(task_id: int, kind: str) -> str:
     """The exact command a human runs to close a task (shown by the pages)."""
     outcomes = _OUTCOMES.get(kind)
-    suffix = f" --outcome {'|'.join(outcomes)}" if outcomes else ""
-    return f"python -m brokerrights tasks done {task_id}{suffix}"
+    suffix = f" --outcome {outcomes[0]}" if outcomes else ""
+    command = f"python -m brokerrights tasks done {task_id}{suffix}"
+    if outcomes and len(outcomes) > 1:
+        command += "  # other outcomes: " + ", ".join(outcomes[1:])
+    return command
 
 
 def _task_summary(conn, task, today: _dt.date) -> dict:

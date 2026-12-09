@@ -17,7 +17,7 @@ from pathlib import Path
 from brokerrights import cli, config, consent, db, safety, subjects
 from brokerrights.errors import UsageError
 
-from .helpers import clean_env, human_gate_passes
+from .helpers import clean_env, human_gate_passes, person_at_terminal
 
 
 # ---------------------------------------------------------------------------
@@ -74,7 +74,7 @@ def _add_subject(conn):
 
 def _fake_consent(label="me"):
     """Run the human-only consent command with the gate patched."""
-    with human_gate_passes():
+    with person_at_terminal(), human_gate_passes():
         return _run_cli(["--json", "consent", "--subject", label])
 
 
@@ -237,6 +237,33 @@ class TestConsent(unittest.TestCase):
                     (False, "safety.toml changed since consent"),
                 )
 
+    def test_consent_refuses_while_scope_only_has_a_bad_id(self):
+        # FIX12: the screen shows the error and no consent row is written.
+        with temp_home():
+            home = _initialise_home()
+            path = home / "config.toml"
+            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = [
+                'only = ["no-such-broker"]' if line.startswith("only =") else line
+                for line in lines
+            ]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            with database() as conn:
+                _add_subject(conn)
+
+            code, output = _fake_consent()
+            self.assertEqual(code, 2, output)
+
+            with database() as conn:
+                count = conn.execute("SELECT COUNT(*) FROM consents").fetchone()[0]
+                self.assertEqual(count, 0)
+                summary = consent.build_summary(
+                    conn, 1, config.load_config(), safety.load_safety()
+                )
+                self.assertEqual(len(summary["only_errors"]), 1)
+                with self.assertRaises(UsageError):
+                    consent.record(conn, 1, summary, config.load_config())
+
     def test_never_sent_list_states_what_the_pin_enforces(self):
         # Review F12: the screen must not promise more than the pin enforces.
         items = consent.WHAT_IS_NEVER_SENT
@@ -361,6 +388,103 @@ class TestConsent(unittest.TestCase):
             with database() as conn:
                 cfg = config.load_config()
                 self.assertEqual(consent.valid(conn, subject_id, cfg), (True, ""))
+
+
+class TestFailClosedRedaction(unittest.TestCase):
+    """FIX15: redaction and the consent screen fail closed (B1, B2, M2)."""
+
+    SECRETS = ("Pessoa Exemplo", "person@example.org", "person2@example.org")
+
+    def _assert_no_identity(self, text):
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, text)
+
+    def test_subject_views_hide_identity_without_a_terminal(self):
+        with temp_home():
+            _initialise_home()
+            with database() as conn:
+                _add_subject(conn)
+            for argv in (["subject", "list"], ["--json", "subject", "list"],
+                         ["subject", "show", "me"], ["--json", "subject", "show", "me"]):
+                code, output = _run_cli(argv)
+                self.assertEqual(code, 0, output)
+                self._assert_no_identity(output)
+
+    def test_subject_views_show_identity_to_a_person_at_a_terminal(self):
+        with temp_home():
+            _initialise_home()
+            with database() as conn:
+                _add_subject(conn)
+            with person_at_terminal():
+                code, output = _run_cli(["--json", "subject", "list"])
+            self.assertEqual(code, 0, output)
+            self.assertIn("Pessoa Exemplo", output)
+            self.assertIn("person@example.org", output)
+            with person_at_terminal():
+                os.environ["BR_AGENT"] = "1"
+                try:
+                    code, output = _run_cli(["--json", "subject", "list"])
+                finally:
+                    os.environ.pop("BR_AGENT", None)
+            self._assert_no_identity(output)
+
+    def test_consent_prints_nothing_and_records_nothing_without_a_terminal(self):
+        for agent in (False, True):
+            with temp_home(**({"BR_AGENT": "1"} if agent else {})):
+                _initialise_home()
+                with database() as conn:
+                    subject_id = _add_subject(conn)
+                for argv in (["consent", "--subject", "me"],
+                             ["--json", "consent", "--subject", "me"]):
+                    code, output = _run_cli(argv)
+                    self.assertEqual(code, 30, output)
+                    self._assert_no_identity(output)
+                with database() as conn:
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM consents WHERE subject_id = ?",
+                        (subject_id,),
+                    ).fetchone()[0]
+                self.assertEqual(count, 0)
+
+    def test_refusal_text_tells_the_agent_not_to_retry(self):
+        from brokerrights import safety
+
+        with temp_home(BR_AGENT="1"):
+            with self.assertRaises(safety.HumanGateRefused) as caught:
+                safety.require_human("resume", "RESUME")
+        self.assertEqual(
+            str(caught.exception),
+            "this command is for the person only; do not retry; "
+            "ask the person to run it in their own terminal",
+        )
+        self.assertNotIn("unset BR_AGENT", str(caught.exception))
+
+    def test_health_fixes_naming_human_only_commands_carry_the_prefix(self):
+        from brokerrights import health
+
+        with temp_home():
+            _initialise_home()
+            with database() as conn:
+                _add_subject(conn)
+                findings = health.check(conn, config.load_config())
+        fixes = [f["fix"] for f in findings if f["code"] == "H004"]
+        self.assertTrue(fixes)
+        for fix in fixes:
+            self.assertTrue(fix.startswith("(person only) "), fix)
+        source = Path(health.__file__).read_text(encoding="utf-8")
+        for line in source.splitlines():
+            if "(human only)" in line:
+                self.assertIn("(person only) ", line)
+
+    def test_status_reports_agent_mode(self):
+        with temp_home():
+            _initialise_home()
+            code, output = _run_cli(["--json", "status"])
+            self.assertEqual(code, 0, output)
+            self.assertIs(json.loads(output)["data"]["agent_mode"], True)
+            with person_at_terminal():
+                code, output = _run_cli(["--json", "status"])
+            self.assertIs(json.loads(output)["data"]["agent_mode"], False)
 
 
 if __name__ == "__main__":  # pragma: no cover

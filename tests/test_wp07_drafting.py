@@ -527,7 +527,8 @@ class TestDrafting(unittest.TestCase):
 
                 folder = Path(os.environ["BR_HOME"]) / "outbox" / "samples"
                 files = sorted(folder.glob("*.eml"))
-                self.assertEqual(len(files), 3)
+                kinds = drafting.kinds_with_templates("en")
+                self.assertEqual(len(files), 2 * len(kinds))
                 manifest = json.loads(
                     (folder / "manifest.json").read_text(encoding="utf-8")
                 )
@@ -543,7 +544,7 @@ class TestDrafting(unittest.TestCase):
                 self.assertEqual(code, 0)
 
                 files = sorted(folder.glob("*.eml"))
-                self.assertEqual(len(files), 4)
+                self.assertEqual(len(files), 2 * len(kinds) + 1)
                 self.assertTrue(
                     any(b"sample-xx.example" in path.read_bytes() for path in files)
                 )

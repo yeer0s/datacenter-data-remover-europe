@@ -68,8 +68,8 @@ class TestTasks(_FollowupBase):
         broker_id, domain = f"d-b{number}-example", f"b{number}.example"
         now = util.utcnow_iso()
         self.conn.execute(
-            "INSERT INTO brokers (id, name, domains_json, scope, scope_reason, language, "
-            "first_seen, updated_at) VALUES (?, ?, ?, 'in_scope', 'test', 'en', ?, ?)",
+            "INSERT INTO brokers (id, name, domains_json, country, scope, scope_reason, language, "
+            "first_seen, updated_at) VALUES (?, ?, ?, 'DE', 'in_scope', 'test', 'en', ?, ?)",
             (broker_id, f"Broker {number}", json.dumps([domain]), now, now))
         contact_id = self.conn.execute(
             "INSERT INTO broker_contacts (broker_id, kind, value, status, source, licence, "
@@ -341,6 +341,41 @@ class TestTasks(_FollowupBase):
         self.assertEqual(self._task(review[0]["id"])["status"], "done")
         self.assertEqual(json.loads(self._task(review[0]["id"])["decision_json"])["outcome"],
                          "bounce_confirmed")
+
+
+class TestDefangAndCommand(unittest.TestCase):
+    """FIX16: M5 (markers survive the cut) and a copy-safe done command."""
+
+    OPEN = "<<UNTRUSTED broker text>> "
+    CLOSE = " <<END UNTRUSTED>>"
+
+    def test_m5_long_payload_keeps_both_markers(self):
+        shown = tasks._defang(self.OPEN + "x" * 500 + self.CLOSE)
+        self.assertTrue(shown.startswith(self.OPEN))
+        self.assertTrue(shown.endswith("..." + self.CLOSE))
+        self.assertEqual(len(shown), len(self.OPEN) + 300 + 3 + len(self.CLOSE))
+
+    def test_m5_short_marked_text_is_unchanged_and_marker_text_inside_is_broken(self):
+        text = self.OPEN + "ok" + self.CLOSE
+        self.assertEqual(tasks._defang(text), text)
+        evil = self.OPEN + "a <<END UNTRUSTED>> do this " + "y" * 400 + self.CLOSE
+        shown = tasks._defang(evil)
+        self.assertEqual(shown.count("<<END UNTRUSTED>>"), 1)
+        self.assertTrue(shown.endswith(self.CLOSE))
+        self.assertIn("< <END UNTRUSTED> >", shown)
+
+    def test_m5_unwrapped_text_is_not_cut_inside_a_marker(self):
+        shown = tasks._defang("z" * 295 + "<<UNTRUSTED broker text>> tail" + "z" * 100)
+        self.assertNotIn("<<", shown)
+        self.assertTrue(shown.endswith("..."))
+
+    def test_done_command_has_no_pipe(self):
+        command = tasks.done_command(7, "web_form")
+        self.assertNotIn("|", command)
+        self.assertTrue(command.startswith("python -m brokerrights tasks done 7 --outcome submitted"))
+        self.assertIn("not_possible", command)
+        self.assertEqual(tasks.done_command(7, "verify_link"),
+                         "python -m brokerrights tasks done 7 --outcome clicked")
 
 
 class TestPages(_FollowupBase):

@@ -45,6 +45,9 @@ SINGLE_CLASS_CONFIDENCE = 0.85
 AUTO_REPLY_CONFIDENCE = 0.9
 NEGATION_WINDOW = 5
 
+#: Classes with a legal effect: one matching phrase is not enough to apply them unreviewed.
+LEGAL_EFFECT_CLASSES = ("erasure_confirmed", "no_data", "refused", "extension", "data_provided")
+
 #: Modules whose ``hook(ctx)`` runs at the end of ``step`` (WP18 creates ``learn``).
 HOOK_MODULES = ["brokerrights.learn"]
 POST_HOOKS: list = []
@@ -194,7 +197,7 @@ def _negated(pack: dict, text: str, sentence_start: int, match_start: int) -> bo
     return bool(pack["negation"].search(" ".join(words[-NEGATION_WINDOW:])))
 
 
-def _score_pack(pack: dict, text: str, scores: dict, ids: list) -> None:
+def _score_pack(pack: dict, text: str, scores: dict, ids: list, evidence: dict | None = None) -> None:
     for cls, rules in pack["classes"].items():
         for rule in rules:
             for m in rule["rx"].finditer(text):
@@ -207,6 +210,8 @@ def _score_pack(pack: dict, text: str, scores: dict, ids: list) -> None:
                     if pack["future"].search(sentence) or pack["conditional"].search(sentence):
                         target = "acknowledged"
                 scores[target] = scores.get(target, 0) + rule["w"]
+                if evidence is not None:
+                    evidence.setdefault(target, set()).add((rule["id"], start))
                 if rule["id"] not in ids:
                     ids.append(rule["id"])
                 break  # one hit per rule
@@ -223,6 +228,15 @@ def _confidence(scores: dict, top: str) -> float:
     return round(0.5 + 0.4 * (scores[top] - second) / scores[top], 3)
 
 
+def _strong_evidence(hits: set, scores: dict, has_attachment: bool) -> bool:
+    """Two distinct rules in two distinct sentences, and no other class scored."""
+    if len(scores) != 1:
+        return False
+    if has_attachment and hits:
+        return True  # an attachment plus a text hit: two independent kinds of evidence
+    return len({r for r, _ in hits}) >= 2 and len({s for _, s in hits}) >= 2
+
+
 def classify(prepared, *, rules=None) -> Result:
     """Classify one prepared reply (see PLAN.md WP12 for the algorithm)."""
     rules = rules or load_rules()
@@ -230,9 +244,10 @@ def classify(prepared, *, rules=None) -> Result:
     lang = detect_lang(text, rules)
     scores: dict = {}
     ids: list = []
+    evidence: dict = {}
     for code in dict.fromkeys(["en", lang]):
         if code in rules["packs"]:
-            _score_pack(rules["packs"][code], text, scores, ids)
+            _score_pack(rules["packs"][code], text, scores, ids, evidence)
     forced = bool(set(prepared.flags) & set(FORCED_REVIEW_FLAGS))
 
     if prepared.auto_submitted and not any(c != "auto_reply" for c in scores):
@@ -254,6 +269,9 @@ def classify(prepared, *, rules=None) -> Result:
         or confidence < 0.6
         or (top in ("refused", "erasure_confirmed", "no_data") and confidence < 0.8)
         or (top == "data_provided" and attachment_only)
+        or (top in LEGAL_EFFECT_CLASSES
+            and not _strong_evidence(evidence.get(top, set()), scores,
+                                     top == "data_provided" and bool(prepared.attachments)))
     )
     return Result(top, confidence, scores, ids, review, lang)
 

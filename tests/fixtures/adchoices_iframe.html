@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><title>adchoices controls frame (hand-written test fixture)</title></head>
+<body>
+<!-- Same ids as the real controls frame, a handful of invented companies. -->
+<div id="optall-buttons">
+  <input id="allOptInButton" value="Activar todas as empresas" type="button">
+  <input id="allOptOutButton" value="Desactivar todas as empresas" type="button">
+  <input id="retryAllButton" type="button" value="Retry all failed">
+</div>
+<div id="optout-partners">
+  <div id="partner_1" class="network partnerBox">
+    <h3 id="name">Alfa Ads Example </h3>
+    <form action="">
+      <input type="radio" id="rdio_in_1" name="opt_state" value="in" checked>
+      <input type="radio" id="rdio_out_1" name="opt_state" value="out">
+    </form>
+    <p><span class="status"><b>Activado</b> Nao desactivou a publicidade comportamental e tem um cookie activo desta empresa.</span></p>
+  </div>
+  <div id="partner_2" class="network partnerBox">
+    <h3 id="name">Beta Media Example</h3>
+    <form action="">
+      <input type="radio" id="rdio_in_2" name="opt_state" value="in">
+      <input type="radio" id="rdio_out_2" name="opt_state" value="out" checked>
+    </form>
+    <p><span class="status"><b>Desactivado</b>. Desactivou esta empresa.</span></p>
+  </div>
+  <div id="partner_3" class="network partnerBox">
+    <h3 id="name">Gama Network Example</h3>
+    <form action="">
+      <input type="radio" id="rdio_in_3" name="opt_state" value="in">
+      <input type="radio" id="rdio_out_3" name="opt_state" value="out">
+    </form>
+    <p><span class="status"><b>Nenhum cookie encontrado</b> Nao desactivou e nao tem um cookie desta empresa.</span></p>
+  </div>
+  <div id="partner_4" class="network partnerBox">
+    <h3 id="name">Delta Tech Example</h3>
+    <form action="">
+      <input type="radio" id="rdio_in_4" name="opt_state" value="in">
+      <input type="radio" id="rdio_out_4" name="opt_state" value="out">
+    </form>
+    <p><span class="status"><b>Impossível ligar</b></span></p>
+  </div>
+  <div id="partner_5" class="network partnerBox">
+    <h3 id="name">Epsilon Data Example</h3>
+    <form action="">
+      <input type="radio" id="rdio_in_5" name="opt_state" value="in">
+      <input type="radio" id="rdio_out_5" name="opt_state" value="out">
+    </form>
+    <p><span class="status">Loading...</span></p>
+  </div>
+</div>
+<script>
+// Fake behaviour for opening this file by hand: the all-off button flips the
+// statuses of companies 1 and 3 to "Desactivado". The tests never run it.
+document.getElementById("allOptOutButton").onclick = function () {
+  [1, 3].forEach(function (id) {
+    var box = document.getElementById("partner_" + id);
+    box.querySelector(".status").innerHTML = "<b>Desactivado</b>. Desactivou esta empresa.";
+    document.getElementById("rdio_out_" + id).checked = true;
+  });
+};
+</script>
+</body>
+</html>

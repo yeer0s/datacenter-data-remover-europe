@@ -19,7 +19,7 @@ from .errors import UsageError
 DEFAULTS_PATH = Path(__file__).resolve().parent / "defaults" / "config.toml"
 
 # Section -> key -> (kind, limits/enumeration).  ``kind`` is one of "string",
-# "integer", "boolean" or "enum".
+# "integer", "boolean", "string_list" or "enum".
 _SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     "mail": {
         "from_address": ("string", None),
@@ -40,10 +40,13 @@ _SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "dns_check_every_days": ("integer", (0, None)),
         "refresh_every_days": ("integer", (0, None)),
         "breach_source": ("enum", ("none", "hibp")),
+        "draft_erasure_on_silence": ("boolean", None),
     },
     "scope": {
         "include_unknown": ("boolean", None),
         "include_non_eu": ("boolean", None),
+        "international": ("boolean", None),
+        "only": ("string_list", None),
     },
 }
 
@@ -72,6 +75,10 @@ def _merge(defaults: dict, overrides: dict) -> dict:
         if not isinstance(table, dict):
             raise UsageError(f'config.toml: "{section}" must be a table')
         for key, value in table.items():
+            if section == "scope" and key == "eu":
+                raise UsageError(
+                    "config.toml: scope.eu: the eu group cannot be switched off"
+                )
             if key not in merged[section]:
                 raise UsageError(f"config.toml: unknown key {section}.{key}")
             merged[section][key] = value
@@ -108,6 +115,13 @@ def _validate(cfg: dict) -> None:
             elif kind == "boolean":
                 if not isinstance(value, bool):
                     raise UsageError(f"config.toml: key {name} must be true or false")
+            elif kind == "string_list":
+                if not isinstance(value, list) or not all(
+                    isinstance(item, str) for item in value
+                ):
+                    raise UsageError(
+                        f"config.toml: key {name} must be a list of strings"
+                    )
             elif kind == "enum":
                 if not isinstance(value, str) or value not in rule:
                     choices = ", ".join(repr(item) for item in rule)

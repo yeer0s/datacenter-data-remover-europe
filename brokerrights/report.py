@@ -101,6 +101,16 @@ def _receipts_block(conn) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _scope_block(ctx) -> dict:
+    """Per-group broker counts for the report (``brokers.scope_summary``)."""
+    from . import brokers
+
+    try:
+        return brokers.scope_summary(ctx.conn, ctx.cfg)
+    except Exception:
+        return {}
+
+
 def snapshot(ctx) -> dict:
     """Build the report JSON for *ctx* without writing anything.
 
@@ -147,6 +157,7 @@ def snapshot(ctx) -> dict:
 
     return {
         "run_id": getattr(ctx, "run_id", None),
+        "scope": _scope_block(ctx),
         "mode": _mode(ctx),
         "started_at": _stamp(started_at) or _stamp(util.utcnow_iso()),
         "finished_at": _stamp(util.utcnow_iso()),

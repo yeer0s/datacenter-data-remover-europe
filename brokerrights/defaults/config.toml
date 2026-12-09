@@ -16,6 +16,9 @@ rescan_after_months = 12
 dns_check_every_days = 7
 refresh_every_days = 7
 breach_source = "none"                # "none" | "hibp"
+draft_erasure_on_silence = false      # true: on silence, write the erasure letter to outbox/drafts/ and open a task; it is sent only after "cases release-erasure"
 [scope]
 include_unknown = false
 include_non_eu = false
+international = false                 # true adds the international group (brokers with a non-EU/EEA country, today GB and CH); the eu group is always on
+only = []                             # broker ids; when not empty, the run contacts only these (each must be eligible)

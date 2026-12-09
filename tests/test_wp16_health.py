@@ -501,6 +501,51 @@ class TestHealth(unittest.TestCase):
         self.assertEqual(code, 40)
         self.assertIn("H002", text)
 
+    def test_fix16_h010_and_refresh_wording(self):
+        os.environ["BR_TODAY"] = "2027-03-01"
+        helpers.enable_test_mode(self.home)
+        insert = ("INSERT INTO runs (started_at, finished_at, mode, exit_code) "
+                  "VALUES (?, ?, 'dry', ?)")
+        # A first failed run from today is not a scheduler fault.
+        self.conn.execute(insert, ("2027-03-01T08:00:00+00:00", "2027-03-01T08:01:00+00:00", 40))
+        _, found = self._health()
+        self.assertNotIn("H010", found)
+        # The first run, still failing, is older than the limit.
+        self.conn.execute("DELETE FROM runs")
+        self.conn.execute(insert, ("2027-01-01T08:00:00+00:00", "2027-01-01T08:01:00+00:00", 40))
+        _, found = self._health()
+        self.assertEqual(found["H010"]["level"], "warn")
+        self.assertIn("first run has not happened yet", found["H010"]["fix"])
+        # A success long ago, then a recent failure, still fires.
+        self.conn.execute("DELETE FROM runs")
+        self.conn.execute(insert, ("2027-01-01T08:00:00+00:00", "2027-01-01T08:01:00+00:00", 0))
+        self.conn.execute(insert, ("2027-03-01T08:00:00+00:00", "2027-03-01T08:01:00+00:00", 40))
+        _, found = self._health()
+        self.assertIn("H010", found)
+        # The refresh hint names a command that exists.
+        self.conn.execute("DELETE FROM meta WHERE key = 'last_refresh'")
+        self.conn.execute("INSERT INTO meta (key, value) VALUES ('last_refresh', '2020-01-01')")
+        _, found = self._health()
+        self.assertIn("run 'refresh'", found["H006"]["fix"])
+        self.assertNotIn("brokers refresh", json.dumps(found))
+
+    def test_fix16_no_subject_message_is_not_an_order(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with helpers.clean_env(BR_HOME=str(Path(tmp.name) / "h2")):
+            self._run(["init"])
+            for argv in (["samples"], ["consent"]):
+                err = io.StringIO()
+                out = io.StringIO()
+                with helpers.person_at_terminal(), helpers.human_gate_passes(), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(argv + ["--json"])
+                text = out.getvalue() + err.getvalue()
+                self.assertEqual(code, 2, argv)
+                self.assertIn("the person adds one with `subject add`", text)
+                self.assertIn("do not retry", text)
+                self.assertNotIn("run 'subject add' first", text)
+
     # -- test 8 -------------------------------------------------------------
     def test_only_three_modules_import_network_libraries(self):
         package = Path(cli.__file__).resolve().parent

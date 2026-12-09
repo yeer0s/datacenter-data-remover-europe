@@ -175,8 +175,16 @@ def check_skill(skill_path: Path) -> list[str]:
     text = skill_path.read_text(encoding="utf-8")
     fields, body, fm_problems = parse_frontmatter(text)
     problems += fm_problems
-    if set(fields) != {"name", "description"}:
-        problems.append(f"front matter keys must be name and description, got {sorted(fields)}")
+    if not {"name", "description"} <= set(fields) or not set(fields) <= {
+            "name", "description", "license", "homepage"}:
+        problems.append(
+            "front matter keys must be name and description, plus optional license and "
+            f"homepage, got {sorted(fields)}")
+    for key in ("license", "homepage"):
+        if key in fields and not fields[key].strip():
+            problems.append(f"front matter {key} must be a non-empty single-line string")
+    if fields.get("homepage") and not fields["homepage"].startswith("https://"):
+        problems.append("front matter homepage must start with https://")
     name = fields.get("name", "")
     if name != "eu-broker-rights":
         problems.append(f"skill name is {name!r}, expected 'eu-broker-rights'")

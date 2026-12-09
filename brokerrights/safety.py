@@ -170,6 +170,34 @@ def kill_active() -> bool:
     return True
 
 
+PERSON_ONLY_MESSAGE = (
+    "this command is for the person only; do not retry; "
+    "ask the person to run it in their own terminal"
+)
+
+
+def _is_terminal(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def person_possible(stdin=None, stdout=None) -> bool:
+    """True only when ``BR_AGENT`` is unset and stdin and stdout are terminals."""
+    if os.environ.get("BR_AGENT"):
+        return False
+    return _is_terminal(sys.stdin if stdin is None else stdin) and _is_terminal(
+        sys.stdout if stdout is None else stdout
+    )
+
+
+def refuse_unless_person_possible(action: str, *, stdin=None, stdout=None) -> None:
+    """Raise :class:`HumanGateRefused` before anything is printed; never prompts."""
+    if not person_possible(stdin, stdout):
+        raise HumanGateRefused(PERSON_ONLY_MESSAGE)
+
+
 def require_human(action: str, phrase: str, *, stdin=None, stdout=None) -> None:
     """Ask a human at a TTY to type *phrase* exactly, or raise.
 
@@ -180,9 +208,7 @@ def require_human(action: str, phrase: str, *, stdin=None, stdout=None) -> None:
     section 2.4).
     """
     if os.environ.get("BR_AGENT"):
-        raise HumanGateRefused(
-            "this command is human-only; unset BR_AGENT and run it in a terminal"
-        )
+        raise HumanGateRefused(PERSON_ONLY_MESSAGE)
 
     in_stream = sys.stdin if stdin is None else stdin
     out_stream = sys.stdout if stdout is None else stdout

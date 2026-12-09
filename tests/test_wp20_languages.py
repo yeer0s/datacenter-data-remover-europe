@@ -145,13 +145,20 @@ class TestTemplates(unittest.TestCase):
             self.assertEqual(code, 0)
             folder = home / "outbox" / "samples"
             files = sorted(folder.glob("*.eml"))
-            self.assertEqual(len(files), 8)
+            # M9: every letter kind of every language, not one letter per language.
+            kinds = drafting.kinds_with_templates("en")
+            self.assertEqual(len(kinds), 8)
+            self.assertEqual(len(files), len(kinds) * len(ALL_LANGS))
             names = sorted(path.name for path in files)
             for lang in ALL_LANGS:
-                self.assertIn(f"access-{lang}.eml", names)
-            self.assertIn("erasure_objection-en.eml", names)
+                self.assertEqual(drafting.kinds_with_templates(lang), kinds)
+                for kind in kinds:
+                    self.assertIn(f"{kind}-{lang}.eml", names)
             manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(sorted(manifest["languages"]), sorted(ALL_LANGS))
+            self.assertEqual(
+                sorted((s["kind"], s["lang"]) for s in manifest["samples"]),
+                sorted((k, lang) for k in kinds for lang in ALL_LANGS))
             self.assertEqual(manifest["templates_sha256"], drafting.templates_sha256())
 
             with human_gate_passes():
