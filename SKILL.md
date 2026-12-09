@@ -136,7 +136,7 @@ Windows Task Scheduler, with the password provided only in that task's environme
 schtasks /Create /SC DAILY /ST 09:00 /TN brokerrights /TR "cmd /c cd /d C:\path && python -m brokerrights auto --send --json >> %USERPROFILE%\.brokerrights\reports\cron.log 2>&1"
 ```
 
-Neither line sets the agent flag. You are told that this task exists and how to read its reports (`report last`), not how to start it.
+If the home folder is not the default, add the same `--home <path>` to the scheduler line and to every command you give the person. Neither line sets the agent flag. On Windows, `schtasks` cannot give one task its own environment variable: the person must supply the password to the task another way (for example a wrapper script readable only by the task's account). A system-wide `setx` would also reach the agent's shell and removes the separation. You are told that this task exists and how to read its reports (`report last`), not how to start it.
 
 ## Reference files
 

@@ -7,7 +7,7 @@
 
 ## 1. Health codes
 
-Run `python -m brokerrights health --json`. Each finding has a code, a severity and a fix.
+Run `python -m brokerrights health --json`. Each finding has a code, a severity and a fix. A fix that says set, restore, delete, run `consent`, run `samples approve` or edit a file is for the person to do; an agent reports it and does not apply it. (`brokers refresh` in some fix texts means the command `refresh`, which uses the network.)
 
 | Code | Severity | What it means | What to do |
 |---|---|---|---|

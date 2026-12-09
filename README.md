@@ -21,7 +21,13 @@ The repository name is the owner's wording. What it does is remove your personal
 
 ## Scope
 
-EU/EEA residents, one person per home folder. The packaged list has 1,258 broker records: 214 in scope (EU), 531 of unknown scope and 513 outside the EU. Unknown and non-EU brokers are left out by default and added one at a time (`reference/DECISIONS.md`). Letters exist in PT, EN, DE, ES, FR, IT and NL.
+EU/EEA residents, one person per home folder. The packaged list has 1,258 broker records: 214 in scope (EU), 531 of unknown scope and 513 outside the EU. Unknown and non-EU brokers are left out by default and added one at a time (`reference/DECISIONS.md`; the figures there, 936 and 521, are from the research list before filtering). Letters exist in PT, EN, DE, ES, FR, IT and NL.
+
+## For a local model or agent (read this first)
+
+Give it this repository and tell it to follow **`docs/PIPELINE.md`**: numbered steps, exact commands, which steps are handed to you, exit codes and hard limits. `SKILL.md` is the same skill in Anthropic skill format (put this folder in your skills directory).
+
+**A model must not run the Quick start block below**: it contains a human-only step. Follow `docs/PIPELINE.md` instead.
 
 ## Quick start
 
@@ -39,10 +45,6 @@ python -m brokerrights samples          # example letters to read
 ```
 
 Then follow `reference/OPERATIONS.md` (mailbox, review, consent, first send, scheduler).
-
-## For a local model or agent
-
-Give it this repository and tell it to follow **`docs/PIPELINE.md`**: numbered steps, exact commands, which steps are handed to you, exit codes and hard limits. `SKILL.md` is the same skill in Anthropic skill format (put this folder in your skills directory).
 
 ## Tests
 
