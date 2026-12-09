@@ -1,0 +1,935 @@
+"""Tests for WP04: broker seed build, import and contact choice.
+
+``TestNormalise`` covers the WP04a module; later build steps extend this file
+with ``TestSeedBuild`` and ``TestBrokers``.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from brokerrights import brokers, cli, config, db, normalise
+
+from .helpers import clean_env, human_gate_passes
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD_SEED = ROOT / "tools" / "build_seed.py"
+SEED = ROOT / "data" / "brokers.seed.jsonl"
+SEED_META = ROOT / "data" / "brokers.seed.meta.json"
+FIXTURE = ROOT / "tests" / "fixtures" / "brokers.fixture.jsonl"
+NOW = "2026-01-01T00:00:00Z"
+
+KEEP_REPOS = {
+    "delistd",
+    "f-ck_data_brokers",
+    "auto-identity-remove",
+    "glamrock-data-brokers",
+}
+DROP_REPOS = {"ydr-data-brokers", "remove-your-data"}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def temp_home(**env):
+    """A fresh temporary working folder and a clean Brokerrights environment."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp) / "home"
+        with clean_env(BR_HOME=str(home), **env):
+            yield Path(tmp)
+
+
+@contextlib.contextmanager
+def database():
+    """Open and migrate a database for the current ``$BR_HOME``."""
+    conn = db.connect()
+    try:
+        db.migrate(conn)
+        yield conn
+    finally:
+        conn.close()
+
+
+def _insert_broker(
+    conn,
+    broker_id,
+    *,
+    name=None,
+    domains=("example.net",),
+    country=None,
+    scope="in_scope",
+    enabled=1,
+):
+    conn.execute(
+        "INSERT INTO brokers (id, name, domains_json, country, scope, scope_reason, "
+        "categories_json, enabled, first_seen, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, 'test row', '[]', ?, ?, ?)",
+        (
+            broker_id,
+            name or broker_id,
+            json.dumps(list(domains)),
+            country,
+            scope,
+            enabled,
+            NOW,
+            NOW,
+        ),
+    )
+    return broker_id
+
+
+def _insert_contact(
+    conn,
+    broker_id,
+    kind,
+    value,
+    *,
+    status="active",
+    source="seed:delistd",
+    offdomain=0,
+):
+    cursor = conn.execute(
+        "INSERT INTO broker_contacts (broker_id, kind, value, status, source, "
+        "licence, offdomain, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, 'MIT', ?, ?, ?)",
+        (broker_id, kind, value, status, source, offdomain, NOW, NOW),
+    )
+    return int(cursor.lastrowid)
+
+
+def _source(repo, **extra):
+    licences = {
+        "delistd": "MIT",
+        "f-ck_data_brokers": "MIT",
+        "auto-identity-remove": "MIT",
+        "glamrock-data-brokers": "CC0-1.0",
+        "ydr-data-brokers": "CC-BY-SA-4.0",
+        "remove-your-data": "Apache-2.0",
+    }
+    source = {
+        "repo": repo,
+        "path": f"data/{repo}.md:1",
+        "licence": licences.get(repo, "MIT"),
+    }
+    source.update(extra)
+    return source
+
+
+def _record(
+    name,
+    sources,
+    *,
+    domains=(),
+    privacy_email=None,
+    dpo_email=None,
+    form_url=None,
+    postal_address=None,
+    country=None,
+    eu_value="unknown",
+    eu_reason="test",
+    categories=(),
+    conflicts=(),
+):
+    return {
+        "name": name,
+        "domains": list(domains),
+        "privacy_email": privacy_email,
+        "dpo_email": dpo_email,
+        "form_url": form_url,
+        "postal_address": postal_address,
+        "country": country,
+        "eu_relevant": {"value": eu_value, "reason": eu_reason},
+        "categories": list(categories),
+        "sources": list(sources),
+        "conflicts": list(conflicts),
+    }
+
+
+def _write_jsonl(path, records):
+    text = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    Path(path).write_text(text, encoding="utf-8")
+
+
+def _run_build(args):
+    return subprocess.run(
+        [sys.executable, str(BUILD_SEED), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+
+
+def _load_seed(path):
+    return [
+        json.loads(line)
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _six_records():
+    """The six-record licence fixture used by tests 1 and 4."""
+    return [
+        _record(
+            "Ydr Only",
+            [_source("ydr-data-brokers")],
+            domains=["ydr-only.example"],
+            privacy_email="privacy@ydr-only.example",
+        ),
+        _record(
+            "Ydr Delistd",
+            [_source("delistd", id="keep-1"), _source("ydr-data-brokers")],
+            domains=["kept.example", "ydr.example"],
+            privacy_email="privacy@kept.example",
+        ),
+        _record(
+            "Remove Auto",
+            [_source("remove-your-data"), _source("auto-identity-remove")],
+            domains=["remove-auto.example"],
+            privacy_email="privacy@remove-auto.example",
+        ),
+        _record(
+            "Remove Only",
+            [_source("remove-your-data")],
+            domains=["remove-only.example"],
+            privacy_email="privacy@remove-only.example",
+        ),
+        _record(
+            "Delistd Only",
+            [_source("delistd", id="keep-2")],
+            domains=["delistd-only.example"],
+            privacy_email="privacy@delistd-only.example",
+        ),
+        _record(
+            "Glamrock Only",
+            [_source("glamrock-data-brokers")],
+            domains=["glamrock-only.example"],
+            privacy_email="privacy@glamrock-only.example",
+        ),
+    ]
+
+
+class TestNormalise(unittest.TestCase):
+    """WP04a: the copied merge helpers and the two new normalisers."""
+
+    def test_norm_name_domain_and_personal_detection(self):
+        # PLAN.md WP04 test 15.
+        with clean_env():
+            self.assertEqual(normalise.norm_name("  Ácme  Data "), "acme data")
+            self.assertEqual(
+                normalise.domain_of_email("Privacy@Mail.PT-People.example"),
+                "pt-people.example",
+            )
+            self.assertTrue(normalise.looks_personal("joao.silva@x.example", False))
+            self.assertFalse(normalise.looks_personal("privacy@x.example", False))
+
+
+class TestSeedBuild(unittest.TestCase):
+    """WP04b: the licence filter, field attribution, scope and shared contacts."""
+
+    def test_licence_filter_drops_touched_fields_and_unknown_repo_stops(self):
+        # PLAN.md WP04 test 1.
+        with temp_home() as tmp:
+            source = tmp / "merged.jsonl"
+            output = tmp / "seed.jsonl"
+            _write_jsonl(source, _six_records())
+
+            result = _run_build(["--in", str(source), "--out", str(output)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            seed = _load_seed(output)
+            self.assertEqual(len(seed), 4)
+            by_name = {record["name"]: record for record in seed}
+            self.assertEqual(
+                set(by_name),
+                {"Ydr Delistd", "Remove Auto", "Delistd Only", "Glamrock Only"},
+            )
+
+            for name in ("Ydr Delistd", "Remove Auto"):
+                with self.subTest(name=name):
+                    record = by_name[name]
+                    self.assertTrue(record["dropped_touched"])
+                    self.assertEqual(
+                        [c for c in record["contacts"] if c["kind"] == "privacy_email"],
+                        [],
+                    )
+
+            for name in ("Delistd Only", "Glamrock Only"):
+                with self.subTest(name=name):
+                    record = by_name[name]
+                    self.assertFalse(record["dropped_touched"])
+                    self.assertEqual(
+                        [
+                            c["value"]
+                            for c in record["contacts"]
+                            if c["kind"] == "privacy_email"
+                        ],
+                        [f"privacy@{record['domains'][0]}"],
+                    )
+
+            unknown = tmp / "unknown.jsonl"
+            _write_jsonl(
+                unknown,
+                [_record("Optery Only", [_source("optery")], domains=["optery.example"])],
+            )
+            result = _run_build(
+                ["--in", str(unknown), "--out", str(tmp / "unknown-seed.jsonl")]
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("optery", result.stderr.lower())
+
+    def test_real_seed_has_only_keep_list_sources(self):
+        # PLAN.md WP04 test 2.
+        with temp_home():
+            seed = _load_seed(SEED)
+            self.assertGreater(len(seed), 0)
+            for record in seed:
+                for source in record["sources"]:
+                    self.assertIn(source["repo"], KEEP_REPOS, record["id"])
+                    self.assertNotIn(source["repo"], DROP_REPOS, record["id"])
+
+    def test_real_seed_has_no_personal_looking_email(self):
+        # PLAN.md WP04 test 3.
+        with temp_home():
+            for record in _load_seed(SEED):
+                for contact in record["contacts"]:
+                    if contact["kind"] in ("privacy_email", "dpo_email"):
+                        self.assertFalse(
+                            normalise.looks_personal(contact["value"], False),
+                            (record["id"], contact["value"]),
+                        )
+
+    def test_two_builds_are_byte_identical(self):
+        # PLAN.md WP04 test 4.
+        with temp_home() as tmp:
+            source = tmp / "merged.jsonl"
+            _write_jsonl(source, _six_records())
+            first = tmp / "first.jsonl"
+            second = tmp / "second.jsonl"
+
+            for output in (first, second):
+                result = _run_build(["--in", str(source), "--out", str(output)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            self.assertEqual(
+                json.loads((tmp / "first.meta.json").read_text(encoding="utf-8")),
+                json.loads((tmp / "second.meta.json").read_text(encoding="utf-8")),
+            )
+
+    def test_field_attribution_keeps_only_kept_repo_values(self):
+        # PLAN.md WP04 test 9 (M14, N18).
+        base_record = _record(
+            "Attribution",
+            [_source("delistd", id="attr-1"), _source("ydr-data-brokers")],
+            domains=["x.example", "y.example"],
+            privacy_email="a@x.example",
+            dpo_email="c@y.example",
+            conflicts=[
+                {
+                    "field": "privacy_email",
+                    "values": [
+                        {"value": "b@x.example", "sources": ["delistd"]}
+                    ],
+                }
+            ],
+        )
+        form_record = _record(
+            "Form Attribution",
+            [_source("delistd", id="attr-2"), _source("ydr-data-brokers")],
+            domains=["x.example"],
+            form_url="https://X.example/OptOut",
+            conflicts=[
+                {
+                    "field": "form_url",
+                    "values": [
+                        {
+                            "value": "https://x.example/optout",
+                            "sources": ["delistd"],
+                        }
+                    ],
+                }
+            ],
+        )
+        platform_record = _record(
+            "Platform Form",
+            [_source("delistd", id="attr-3"), _source("ydr-data-brokers")],
+            domains=["platform.example"],
+            form_url="https://forms.onetrust.com/abc",
+            conflicts=[
+                {
+                    "field": "form_url",
+                    "values": [
+                        {
+                            "value": "https://forms.onetrust.com/abc",
+                            "sources": ["delistd"],
+                        }
+                    ],
+                }
+            ],
+        )
+
+        with temp_home() as tmp:
+            source = tmp / "merged.jsonl"
+            output = tmp / "seed.jsonl"
+            _write_jsonl(source, [base_record, form_record, platform_record])
+            result = _run_build(["--in", str(source), "--out", str(output)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            seed = {record["id"]: record for record in _load_seed(output)}
+            record = seed["attr-1"]
+            contacts = {contact["kind"]: contact for contact in record["contacts"]}
+            self.assertEqual(contacts["privacy_email"]["value"], "b@x.example")
+            self.assertEqual(contacts["privacy_email"]["status"], "active")
+            self.assertNotIn("dpo_email", contacts)
+            self.assertEqual(record["domains"], ["x.example"])
+            self.assertNotIn(
+                "c@y.example", [contact["value"] for contact in record["contacts"]]
+            )
+
+            form = seed["attr-2"]
+            form_contacts = {
+                contact["kind"]: contact for contact in form["contacts"]
+            }
+            self.assertEqual(
+                form_contacts["form_url"]["value"], "https://X.example/OptOut"
+            )
+            self.assertEqual(form["domains"], ["x.example"])
+
+            platform = seed["attr-3"]
+            self.assertEqual(platform["domains"], [])
+
+            # The extra flat alternate-address entry and the note-only entry
+            # are both ignored; the output is the same record.
+            noisy_record = dict(base_record)
+            noisy_record["conflicts"] = [
+                {"field": "privacy_email", "note": "a note only"},
+                {
+                    "field": "privacy_email_alt",
+                    "value": "d@x.example",
+                    "sources": ["delistd"],
+                },
+                *base_record["conflicts"],
+            ]
+            noisy_source = tmp / "noisy.jsonl"
+            noisy_output = tmp / "noisy-seed.jsonl"
+            _write_jsonl(noisy_source, [noisy_record])
+            result = _run_build(
+                ["--in", str(noisy_source), "--out", str(noisy_output)]
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            noisy = _load_seed(noisy_output)[0]
+            self.assertEqual(noisy, record)
+
+    def test_real_seed_harte_hanks_uses_attributed_value(self):
+        # PLAN.md WP04 test 10 (M14).
+        with temp_home():
+            seed = _load_seed(SEED)
+            harte = [record for record in seed if record["name"] == "Harte Hanks"]
+            self.assertEqual(len(harte), 1)
+            values = [contact["value"] for contact in harte[0]["contacts"]]
+            self.assertIn("privacychoices@hartehanks.com", values)
+            self.assertNotIn("privacy@hartehanks.com", values)
+            self.assertTrue(harte[0]["dropped_touched"])
+
+            meta = json.loads(SEED_META.read_text(encoding="utf-8"))
+            self.assertEqual(meta["dropped_touched_records"], 410)
+
+    def test_scope_strings_and_excluded_categories(self):
+        # PLAN.md WP04 test 11 (m8, E10).
+        with temp_home() as tmp:
+            seed = _load_seed(SEED)
+            scopes = collections.Counter(record["scope"] for record in seed)
+            self.assertEqual(scopes["in_scope"], 214)
+            self.assertEqual(scopes["excluded"], 0)
+            self.assertTrue(
+                any(
+                    "financial-b2b" in record["categories"]
+                    for record in seed
+                    if record["scope"] == "in_scope"
+                )
+            )
+
+            boolean_source = tmp / "boolean.jsonl"
+            _write_jsonl(
+                boolean_source,
+                [
+                    _record(
+                        "Boolean Scope",
+                        [_source("delistd", id="bool-1")],
+                        domains=["bool.example"],
+                        eu_value=True,
+                    )
+                ],
+            )
+            result = _run_build(
+                ["--in", str(boolean_source), "--out", str(tmp / "boolean-seed.jsonl")]
+            )
+            self.assertEqual(result.returncode, 1)
+
+            excluded_source = tmp / "excluded.jsonl"
+            excluded_output = tmp / "excluded-seed.jsonl"
+            _write_jsonl(
+                excluded_source,
+                [
+                    _record(
+                        "Device Id Only",
+                        [_source("delistd", id="device-1")],
+                        domains=["device.example"],
+                        eu_value="true",
+                        eu_reason="EU device identifiers only",
+                        categories=["device-id-only"],
+                    )
+                ],
+            )
+            result = _run_build(
+                ["--in", str(excluded_source), "--out", str(excluded_output)]
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(_load_seed(excluded_output)[0]["scope"], "excluded")
+
+    def test_shared_email_addresses_are_flagged_on_every_record(self):
+        # PLAN.md WP04 test 12 (M12).
+        with temp_home() as tmp:
+            source = tmp / "merged.jsonl"
+            output = tmp / "seed.jsonl"
+            _write_jsonl(
+                source,
+                [
+                    _record(
+                        "Shared One",
+                        [_source("delistd", id="share-a")],
+                        domains=["shared.example"],
+                        dpo_email="DPO@Shared.example",
+                    ),
+                    _record(
+                        "Shared Two",
+                        [_source("delistd", id="share-b")],
+                        domains=["shared.example"],
+                        dpo_email="dpo@shared.example",
+                    ),
+                ],
+            )
+            result = _run_build(["--in", str(source), "--out", str(output)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            seed = {record["id"]: record for record in _load_seed(output)}
+            first = seed["share-a"]["contacts"][0]
+            second = seed["share-b"]["contacts"][0]
+            self.assertEqual(first["kind"], "dpo_email")
+            self.assertEqual(second["kind"], "dpo_email")
+            self.assertEqual(first["shared_with"], ["share-b"])
+            self.assertEqual(second["shared_with"], ["share-a"])
+
+            meta = json.loads((tmp / "seed.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["shared_contacts"], 2)
+
+
+class TestBrokers(unittest.TestCase):
+    """WP04c: import, contact choice, eligibility, plan order and the CLI."""
+
+    def test_pick_contact_prefers_dpo_and_skips_unusable(self):
+        # PLAN.md WP04 test 5.
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, FIXTURE)
+
+                pt = brokers.pick_contact(conn, "d-pt-people-example")
+                self.assertIsNotNone(pt)
+                self.assertEqual(pt["kind"], "dpo_email")
+                self.assertEqual(pt["value"], "dpo@pt-people.example")
+
+                de = brokers.pick_contact(conn, "d-de-adr-example")
+                self.assertIsNotNone(de)
+                self.assertEqual(de["kind"], "privacy_email")
+                self.assertEqual(de["value"], "privacy@de-adr.example")
+
+                # A DPO address marked off-domain is skipped in favour of an
+                # on-domain privacy address.
+                _insert_broker(
+                    conn, "pick-offdomain", domains=("offdomain.example",)
+                )
+                _insert_contact(
+                    conn,
+                    "pick-offdomain",
+                    "dpo_email",
+                    "dpo@elsewhere.example",
+                    offdomain=1,
+                )
+                _insert_contact(
+                    conn,
+                    "pick-offdomain",
+                    "privacy_email",
+                    "privacy@offdomain.example",
+                )
+                chosen = brokers.pick_contact(conn, "pick-offdomain")
+                self.assertEqual(chosen["kind"], "privacy_email")
+                self.assertEqual(chosen["value"], "privacy@offdomain.example")
+
+                self.assertIsNone(brokers.pick_contact(conn, "d-fr-mkt-example"))
+
+    def test_plan_order_puts_a_pt_broker_first_for_a_pt_subject(self):
+        # PLAN.md WP04 test 6.
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, FIXTURE)
+                rows = conn.execute("SELECT * FROM brokers").fetchall()
+
+        ordered = brokers.plan_order(rows, "PT")
+        ids = [row["id"] for row in ordered]
+        self.assertEqual(ids[0], "d-pt-people-example")
+        self.assertEqual(ordered[0]["country"], "PT")
+        self.assertLess(
+            ids.index("d-pt-people-example"), ids.index("d-pt-alias-example")
+        )
+        self.assertLess(
+            ids.index("d-pt-alias-example"), ids.index("d-es-lists-example")
+        )
+
+    def test_import_twice_is_idempotent_and_keeps_human_contacts(self):
+        # PLAN.md WP04 test 7.
+        with temp_home():
+            with database() as conn:
+                first = brokers.import_seed(conn, FIXTURE)
+                self.assertEqual(first["brokers_added"], 9)
+                contacts_before = conn.execute(
+                    "SELECT COUNT(*) FROM broker_contacts"
+                ).fetchone()[0]
+
+                _insert_contact(
+                    conn,
+                    "d-pt-people-example",
+                    "privacy_email",
+                    "privacy2@pt-people.example",
+                    source="human",
+                )
+                human_id = conn.execute(
+                    "SELECT id FROM broker_contacts WHERE value = ?",
+                    ("privacy2@pt-people.example",),
+                ).fetchone()[0]
+
+                second = brokers.import_seed(conn, FIXTURE)
+                self.assertEqual(second["brokers_added"], 0)
+                self.assertEqual(second["contacts_added"], 0)
+
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM brokers").fetchone()[0], 9
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM broker_contacts"
+                    ).fetchone()[0],
+                    contacts_before + 1,
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM broker_contacts WHERE value = ?",
+                        ("privacy2@pt-people.example",),
+                    ).fetchone()[0],
+                    1,
+                )
+                human = conn.execute(
+                    "SELECT status, source FROM broker_contacts WHERE id = ?",
+                    (human_id,),
+                ).fetchone()
+                self.assertEqual(human["status"], "active")
+                self.assertEqual(human["source"], "human")
+
+    def test_include_under_agent_exits_30(self):
+        # PLAN.md WP04 test 8.
+        with temp_home(BR_AGENT="1"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["--json", "brokers", "include", "d-pt-people-example"])
+        self.assertEqual(code, 30)
+
+    def test_add_broker_is_human_only_and_checks_domains(self):
+        # PLAN.md WP04 test 13.
+        add_args = [
+            "--json",
+            "brokers",
+            "add",
+            "--name",
+            "New Broker",
+            "--domain",
+            "new-broker.example",
+            "--email",
+            "privacy@new-broker.example",
+            "--evidence-url",
+            "https://new-broker.example/privacy",
+            "--country",
+            "PT",
+        ]
+        with temp_home(BR_AGENT="1"):
+            with database():
+                pass
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(add_args)
+            self.assertEqual(code, 30)
+            with database() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM brokers").fetchone()[0], 0
+                )
+
+        with temp_home():
+            with database():
+                pass
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(add_args)
+            self.assertEqual(code, 0)
+
+            with database() as conn:
+                row = conn.execute(
+                    "SELECT * FROM brokers WHERE id = 'h-new-broker-example'"
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["scope"], "in_scope")
+                self.assertEqual(row["enabled"], 1)
+                contact = conn.execute(
+                    "SELECT * FROM broker_contacts WHERE broker_id = ?",
+                    ("h-new-broker-example",),
+                ).fetchone()
+                self.assertEqual(contact["kind"], "privacy_email")
+                self.assertEqual(contact["status"], "active")
+                self.assertEqual(contact["source"], "human")
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM receipts WHERE kind = 'human_decision'"
+                    ).fetchone()[0],
+                    1,
+                )
+                cfg = config.load_config()
+                eligible = {
+                    item["id"] for item in brokers.eligible_brokers(conn, cfg)
+                }
+                self.assertIn("h-new-broker-example", eligible)
+
+            duplicate = [
+                "--json",
+                "brokers",
+                "add",
+                "--name",
+                "Duplicate Broker",
+                "--domain",
+                "new-broker.example",
+                "--email",
+                "privacy@new-broker.example",
+                "--evidence-url",
+                "https://new-broker.example/privacy",
+            ]
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(duplicate)
+            self.assertEqual(code, 2)
+
+            wrong_domain = [
+                "--json",
+                "brokers",
+                "add",
+                "--name",
+                "Wrong Domain",
+                "--domain",
+                "other.example",
+                "--email",
+                "privacy@new-broker.example",
+                "--evidence-url",
+                "https://other.example/privacy",
+            ]
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(wrong_domain)
+            self.assertEqual(code, 2)
+
+    def test_include_enables_and_releases_an_upstream_broker(self):
+        # PLAN.md WP04 test 14 (B5).
+        with temp_home():
+            with database() as conn:
+                _insert_broker(
+                    conn,
+                    "b-upstream",
+                    name="Upstream Broker",
+                    domains=("upstream.example",),
+                    scope="unknown_scope",
+                    enabled=0,
+                )
+                contact_id = _insert_contact(
+                    conn,
+                    "b-upstream",
+                    "privacy_email",
+                    "privacy@upstream.example",
+                    status="quarantined",
+                    source="upstream:delistd",
+                )
+                conn.execute(
+                    "INSERT INTO human_tasks (kind, broker_id, payload_json, status, "
+                    "created_at) VALUES ('new_broker', 'b-upstream', '{}', 'open', ?)",
+                    (NOW,),
+                )
+
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(["--json", "brokers", "include", "b-upstream"])
+            self.assertEqual(code, 0)
+
+            with database() as conn:
+                broker = conn.execute(
+                    "SELECT * FROM brokers WHERE id = 'b-upstream'"
+                ).fetchone()
+                self.assertEqual(broker["enabled"], 1)
+                self.assertEqual(broker["scope"], "in_scope")
+                self.assertEqual(broker["scope_reason"], "human include")
+
+                contact = conn.execute(
+                    "SELECT status FROM broker_contacts WHERE id = ?", (contact_id,)
+                ).fetchone()
+                self.assertEqual(contact["status"], "active")
+
+                released = conn.execute(
+                    "SELECT COUNT(*) FROM list_health_events "
+                    "WHERE broker_id = 'b-upstream' AND kind = 'released'"
+                ).fetchone()[0]
+                self.assertEqual(released, 1)
+
+                task = conn.execute(
+                    "SELECT status FROM human_tasks WHERE broker_id = 'b-upstream' "
+                    "AND kind = 'new_broker'"
+                ).fetchone()
+                self.assertEqual(task["status"], "done")
+
+                cfg = config.load_config()
+                eligible = {
+                    item["id"] for item in brokers.eligible_brokers(conn, cfg)
+                }
+                self.assertIn("b-upstream", eligible)
+
+    def test_import_is_human_only_and_keeps_human_decisions(self):
+        # PLAN.md WP04 test 16 (E2).
+        with temp_home(BR_AGENT="1"):
+            with database():
+                pass
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(
+                    ["--json", "brokers", "import", "--file", str(FIXTURE)]
+                )
+            self.assertEqual(code, 30)
+            with database() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM brokers").fetchone()[0], 0
+                )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["--json", "brokers", "import"])
+            self.assertEqual(code, 30)
+
+        with temp_home():
+            with database():
+                pass
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(
+                        ["--json", "brokers", "import", "--file", str(FIXTURE)]
+                    )
+            self.assertEqual(code, 0)
+            with database() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM brokers").fetchone()[0], 9
+                )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(
+                    ["--json", "brokers", "disable", "d-es-lists-example"]
+                )
+            self.assertEqual(code, 0)
+
+            with human_gate_passes():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = cli.main(
+                        ["--json", "brokers", "import", "--file", str(FIXTURE)]
+                    )
+            self.assertEqual(code, 0)
+
+            with database() as conn:
+                row = conn.execute(
+                    "SELECT enabled FROM brokers WHERE id = 'd-es-lists-example'"
+                ).fetchone()
+                self.assertEqual(row["enabled"], 0)
+                cfg = config.load_config()
+                eligible = {
+                    item["id"] for item in brokers.eligible_brokers(conn, cfg)
+                }
+                self.assertNotIn("d-es-lists-example", eligible)
+
+
+class TestSeedDisabledByDefault(unittest.TestCase):
+    """FIX8: the EDAA hub ships switched off; human choices survive a reload."""
+
+    HUB = "d-youronlinechoices-eu"
+
+    def test_hub_is_disabled_and_not_eligible_after_loading_the_seed(self):
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, SEED)
+                row = conn.execute(
+                    "SELECT enabled FROM brokers WHERE id = ?", (self.HUB,)
+                ).fetchone()
+                self.assertEqual(row["enabled"], 0)
+                eligible = {
+                    item["id"]
+                    for item in brokers.eligible_brokers(conn, config.load_config())
+                }
+                self.assertNotIn(self.HUB, eligible)
+
+    def test_other_seed_brokers_stay_enabled(self):
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, SEED)
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM brokers WHERE enabled = 0"
+                    ).fetchone()[0],
+                    1,
+                )
+                eligible = {
+                    item["id"]
+                    for item in brokers.eligible_brokers(conn, config.load_config())
+                }
+                self.assertTrue(eligible)
+
+    def test_reload_keeps_what_the_human_chose(self):
+        with temp_home():
+            with database() as conn:
+                brokers.import_seed(conn, SEED)
+                other = conn.execute(
+                    "SELECT id FROM brokers WHERE enabled = 1 AND scope = 'in_scope' "
+                    "ORDER BY id LIMIT 1"
+                ).fetchone()["id"]
+                conn.execute("UPDATE brokers SET enabled = 0 WHERE id = ?", (other,))
+                conn.execute("UPDATE brokers SET enabled = 1 WHERE id = ?", (self.HUB,))
+                conn.commit()
+
+                brokers.import_seed(conn, SEED)
+
+                def enabled(broker_id):
+                    return conn.execute(
+                        "SELECT enabled FROM brokers WHERE id = ?", (broker_id,)
+                    ).fetchone()["enabled"]
+
+                self.assertEqual(enabled(other), 0)
+                self.assertEqual(enabled(self.HUB), 1)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

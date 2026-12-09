@@ -1,0 +1,13 @@
+Subject: Recordatorio: mi solicitud $parent_ref del $parent_sent_date [$ref]
+
+Al equipo de protección de datos de $broker_name:
+
+El $parent_sent_date les envié la solicitud que figura más abajo (referencia $parent_ref) a $parent_to. No he recibido una respuesta de fondo. Según mi cálculo, el plazo del artículo 12, apartado 3, del RGPD terminó el $due_date.
+
+Este mensaje es un recordatorio de esa solicitud. No es una solicitud nueva.
+
+Atentamente,
+$full_name
+
+----- Mi solicitud del $parent_sent_date -----
+$original_text

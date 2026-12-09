@@ -1,0 +1,19 @@
+À $authority_name,
+
+Réclamation au titre de l'article 77, paragraphe 1, du RGPD
+
+Je m'appelle $full_name. Mon adresse électronique de contact est $contact_email. Je suis la personne concernée et j'introduis cette réclamation auprès de l'autorité de contrôle de l'État membre de ma résidence habituelle.
+
+L'entreprise visée par ma réclamation est $broker_name (domaines : $broker_domains). Je lui ai écrit à : $broker_address
+
+Les faits, par ordre chronologique :
+
+$facts
+
+Je demande à l'autorité d'examiner ces faits.
+
+Les courriels envoyés et reçus, ainsi qu'un relevé de leurs contrôles d'intégrité, sont joints.
+
+Cordialement,
+$full_name
+$today

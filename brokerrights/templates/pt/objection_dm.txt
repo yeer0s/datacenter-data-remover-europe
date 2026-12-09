@@ -1,0 +1,12 @@
+Subject: Oposição à comercialização direta (artigo 21.º do RGPD) [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Na medida em que tratem dados pessoais que me digam respeito para efeitos de comercialização direta, incluindo a definição de perfis com ela relacionada, oponho-me ao abrigo do artigo 21.º, n.º 2, do RGPD. O artigo 21.º, n.º 3, determina que, quando o titular dos dados se opuser ao tratamento para efeitos de comercialização direta, os dados pessoais deixam de ser tratados para esses efeitos.
+
+$identifier_block
+
+Peço que confirmem por escrito que deixaram de tratar os meus dados pessoais para efeitos de comercialização direta e que mantenham a referência $ref no assunto.
+
+Com os melhores cumprimentos,
+$full_name

@@ -1,0 +1,12 @@
+Subject: Opposition à la prospection (article 21 du RGPD) [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Dans la mesure où vous traitez des données à caractère personnel me concernant à des fins de prospection, y compris le profilage lié à cette prospection, je m'y oppose au titre de l'article 21, paragraphe 2, du RGPD. Selon l'article 21, paragraphe 3, lorsque la personne concernée s'oppose au traitement à des fins de prospection, les données à caractère personnel ne sont plus traitées à ces fins.
+
+$identifier_block
+
+Je vous prie de confirmer par écrit que vous avez cessé de traiter mes données à caractère personnel à des fins de prospection et de conserver la référence $ref dans l'objet.
+
+Cordialement,
+$full_name

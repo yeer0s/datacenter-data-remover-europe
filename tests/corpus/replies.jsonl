@@ -1,0 +1,131 @@
+{"id": "en-001", "lang": "en", "text": "We have not deleted your data", "attachments": false, "expected": "not:erasure_confirmed", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-002", "lang": "en", "text": "Your data will be deleted within 30 days", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-003", "lang": "en", "text": "If we hold any data, it will be removed", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-004", "lang": "en", "text": "You do not need to send any ID", "attachments": false, "expected": "not:id_request", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-005", "lang": "en", "text": "We could not find any data about you", "attachments": false, "expected": "no_data", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-006", "lang": "en", "text": "We are unable to delete your data", "attachments": false, "expected": "refused", "pinned": true, "source": "f-ck (MIT)"}
+{"id": "en-007", "lang": "en", "text": "Please use our online form at https://forms.example/privacy", "attachments": false, "expected": "use_form", "pinned": true, "source": "own"}
+{"id": "en-008", "lang": "en", "text": "Click the link below to verify your request", "attachments": false, "expected": "verify_link", "pinned": true, "source": "own"}
+{"id": "pt-009", "lang": "pt", "text": "Recebemos o seu pedido", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "auto-identity-remove (MIT)"}
+{"id": "de-010", "lang": "de", "text": "Wir haben Ihre Daten gelöscht", "attachments": false, "expected": "erasure_confirmed", "pinned": true, "source": "delistd (MIT)"}
+{"id": "fr-011", "lang": "fr", "text": "Nous ne détenons aucune donnée vous concernant", "attachments": false, "expected": "no_data", "pinned": true, "source": "delistd (MIT)"}
+{"id": "en-012", "lang": "en", "text": "Please send a copy of your passport", "attachments": false, "expected": "id_request", "pinned": true, "source": "own"}
+{"id": "en-013", "lang": "en", "text": "Please confirm your date of birth and postal address", "attachments": false, "expected": "more_info_request", "pinned": true, "source": "own"}
+{"id": "en-014", "lang": "en", "text": "We need an additional two months to respond", "attachments": false, "expected": "extension", "pinned": true, "source": "own"}
+{"id": "en-015", "lang": "en", "text": "Please write to privacy@other.example instead", "attachments": false, "expected": "moved", "pinned": true, "source": "own"}
+{"id": "en-016", "lang": "en", "text": "Thank you for contacting us. We have received your request and will respond within one month.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "en-017", "lang": "en", "text": "Your request has been received and is being processed.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-018", "lang": "en", "text": "Once all actions have been completed we will confirm by email.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-019", "lang": "en", "text": "Your ticket number is #A-123456. We aim to respond within 30 days.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-020", "lang": "en", "text": "We are processing your request and will be in touch shortly.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "en-021", "lang": "en", "text": "Your information will be permanently deleted within 45 days.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-022", "lang": "en", "text": "If no records are found we will tell you.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-023", "lang": "en", "text": "Once the deletion request has been completed we will notify you.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-024", "lang": "en", "text": "Please allow 30 days for us to process your request.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-025", "lang": "en", "text": "We acknowledge receipt of your request and have forwarded it to our data protection officer.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-026", "lang": "en", "text": "This is an automatic reply. The privacy desk is closed until 4 January.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "en-027", "lang": "en", "text": "I am out of the office until Monday and unable to process emails.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-028", "lang": "en", "text": "I have now left the company and this mailbox is not monitored.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-029", "lang": "en", "text": "Out of office: back on 12 January. For urgent matters contact reception.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "en-030", "lang": "en", "text": "Because of the complexity of your request we will extend the time limit by two further months.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "en-031", "lang": "en", "text": "Under Article 12(3) GDPR we are extending the deadline by a further two months.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "en-032", "lang": "en", "text": "We require more time to respond to your request.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "en-033", "lang": "en", "text": "To process your request please send us a copy of your passport or national ID card.", "attachments": false, "expected": "id_request", "pinned": false, "source": "own"}
+{"id": "en-034", "lang": "en", "text": "We need proof of identity before we can proceed.", "attachments": false, "expected": "id_request", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-035", "lang": "en", "text": "Can you please verify last 4 of your social?", "attachments": false, "expected": "id_request", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-036", "lang": "en", "text": "Please upload a selfie holding your ID.", "attachments": false, "expected": "id_request", "pinned": false, "source": "own"}
+{"id": "en-037", "lang": "en", "text": "We require a government-issued photo ID to verify your identity.", "attachments": false, "expected": "id_request", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-038", "lang": "en", "text": "There is no need to send ID. We can verify your request from the details you gave.", "attachments": false, "expected": "not:id_request", "pinned": false, "source": "own"}
+{"id": "en-039", "lang": "en", "text": "Please provide your date of birth so we can locate your records.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-040", "lang": "en", "text": "We require additional information to identify you in our systems.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-041", "lang": "en", "text": "Which email address did you use when you registered?", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "en-042", "lang": "en", "text": "Please provide your home address and phone number.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "en-043", "lang": "en", "text": "We have insufficient information to process your request.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-044", "lang": "en", "text": "Please complete the opt-out form on our website.", "attachments": false, "expected": "use_form", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-045", "lang": "en", "text": "We do not accept privacy requests by email. Please submit your request through our privacy portal.", "attachments": false, "expected": "use_form", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-046", "lang": "en", "text": "You do not need to fill in the opt-out form", "attachments": false, "expected": "not:use_form", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-047", "lang": "en", "text": "Submit your request via our data subject request portal at https://privacy.example/dsr", "attachments": false, "expected": "use_form", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-048", "lang": "en", "text": "Please confirm your request by opening https://verify.example/confirm within 7 days.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "own"}
+{"id": "en-049", "lang": "en", "text": "To complete your request, click here to confirm your email address.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-050", "lang": "en", "text": "We have sent you a verification email. Please follow the link inside.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-051", "lang": "en", "text": "Our business was acquired. Please send your request to privacy@new-owner.example instead.", "attachments": false, "expected": "moved", "pinned": false, "source": "own"}
+{"id": "en-052", "lang": "en", "text": "This mailbox is no longer monitored. Privacy requests are now handled at dpo@broker.example.", "attachments": false, "expected": "moved", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-053", "lang": "en", "text": "Please send your request to our new privacy desk at dpo@broker.example instead.", "attachments": false, "expected": "moved", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-054", "lang": "en", "text": "We have searched our systems and we hold no personal data about you.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "en-055", "lang": "en", "text": "We do not hold any personal data about you.", "attachments": false, "expected": "no_data", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-056", "lang": "en", "text": "No records were found matching the details you provided.", "attachments": false, "expected": "no_data", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-057", "lang": "en", "text": "We processed your request but were unable to find any data.", "attachments": false, "expected": "no_data", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-058", "lang": "en", "text": "We don't see any account matching your email.", "attachments": false, "expected": "not:no_data", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-059", "lang": "en", "text": "Deletion Request Update - Not Found", "attachments": false, "expected": "no_data", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-060", "lang": "en", "text": "We are a B2B platform and do not have your information.", "attachments": false, "expected": "refused", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-061", "lang": "en", "text": "The data we hold about you is attached as a CSV file.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "en-062", "lang": "en", "text": "Please find attached a copy of your personal data.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "en-063", "lang": "en", "text": "Your personal data export is attached.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "en-064", "lang": "en", "text": "You can download your data from the secure area of our website.", "attachments": false, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "en-065", "lang": "en", "text": "Your personal data has been deleted from our systems.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "en-066", "lang": "en", "text": "We have successfully erased your information.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "auto-identity-remove (MIT)"}
+{"id": "en-067", "lang": "en", "text": "Your data has been removed from our database.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-068", "lang": "en", "text": "We have deleted your data as requested.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "en-069", "lang": "en", "text": "Your data was not deleted", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-070", "lang": "en", "text": "We are unable to confirm that your data has been deleted", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-071", "lang": "en", "text": "Your request has been processed pending verification", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-072", "lang": "en", "text": "We refuse your request because we could not verify your identity and we consider it manifestly unfounded.", "attachments": false, "expected": "refused", "pinned": false, "source": "delistd (MIT)"}
+{"id": "en-073", "lang": "en", "text": "Your request is denied because of a legal retention obligation.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "en-074", "lang": "en", "text": "Your data has not been deleted because we are legally required to keep it.", "attachments": false, "expected": "refused", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-075", "lang": "en", "text": "This right is only available to residents of California.", "attachments": false, "expected": "refused", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "en-076", "lang": "en", "text": "Unfortunately we cannot comply with your request.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "en-077", "lang": "en", "text": "Your request cannot be processed.", "attachments": false, "expected": "refused", "pinned": false, "source": "f-ck (MIT)"}
+{"id": "de-078", "lang": "de", "text": "Ihre Daten wurden gelöscht.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-079", "lang": "de", "text": "Ihre personenbezogenen Daten wurden vollständig gelöscht.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-080", "lang": "de", "text": "Die Löschung Ihrer Daten wurde durchgeführt.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-081", "lang": "de", "text": "Ihre Daten werden innerhalb von 30 Tagen gelöscht.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-082", "lang": "de", "text": "Vielen Dank für Ihre Anfrage. Wir haben Ihre Anfrage erhalten.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-083", "lang": "de", "text": "Wir bearbeiten Ihre Anfrage und melden uns innerhalb eines Monats.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-084", "lang": "de", "text": "Falls wir Daten zu Ihnen gespeichert haben, werden diese gelöscht.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "de-085", "lang": "de", "text": "Wir verarbeiten keine personenbezogenen Daten von Ihnen.", "attachments": false, "expected": "no_data", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-086", "lang": "de", "text": "Wir konnten keine Daten zu Ihnen finden.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "de-087", "lang": "de", "text": "Bitte nutzen Sie unser Online-Formular unter https://datenschutz.example/formular", "attachments": false, "expected": "use_form", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-088", "lang": "de", "text": "Bitte senden Sie uns eine Kopie Ihres Personalausweises.", "attachments": false, "expected": "id_request", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-089", "lang": "de", "text": "Bitte teilen Sie uns Ihr Geburtsdatum und Ihre Anschrift mit.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "de-090", "lang": "de", "text": "Wir verlängern die Frist um zwei weitere Monate.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "de-091", "lang": "de", "text": "Bitte klicken Sie auf den Link, um Ihre Anfrage zu bestätigen.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "delistd (MIT)"}
+{"id": "de-092", "lang": "de", "text": "Bitte richten Sie Ihre Anfrage stattdessen an datenschutz@neu.example", "attachments": false, "expected": "moved", "pinned": false, "source": "own"}
+{"id": "de-093", "lang": "de", "text": "Wir können Ihrem Antrag leider nicht entsprechen.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "de-094", "lang": "de", "text": "Anbei erhalten Sie eine Kopie Ihrer Daten.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "de-095", "lang": "de", "text": "Automatische Antwort: Ich bin bis Montag im Urlaub.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "de-096", "lang": "de", "text": "Ihre Daten wurden nicht gelöscht, da gesetzliche Aufbewahrungsfristen entgegenstehen.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "fr-097", "lang": "fr", "text": "Vos données ont été supprimées.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-098", "lang": "fr", "text": "Nous avons supprimé vos données.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-099", "lang": "fr", "text": "Vos données seront supprimées dans un délai d'un mois.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-100", "lang": "fr", "text": "Nous avons bien reçu votre demande et reviendrons vers vous.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-101", "lang": "fr", "text": "Nous avons accusé réception de votre demande.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-102", "lang": "fr", "text": "Une fois la suppression effectuée, nous vous le confirmerons.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "fr-103", "lang": "fr", "text": "Veuillez nous envoyer une copie de votre pièce d'identité.", "attachments": false, "expected": "id_request", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-104", "lang": "fr", "text": "Veuillez confirmer votre date de naissance et votre adresse postale.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "fr-105", "lang": "fr", "text": "Nous prolongeons le délai de deux mois supplémentaires.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "fr-106", "lang": "fr", "text": "Veuillez utiliser notre formulaire en ligne : https://privacy.example/form", "attachments": false, "expected": "use_form", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-107", "lang": "fr", "text": "Cliquez sur le lien ci-dessous pour confirmer votre demande.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "own"}
+{"id": "fr-108", "lang": "fr", "text": "Veuillez adresser votre demande à privacy@autre.example plutôt.", "attachments": false, "expected": "moved", "pinned": false, "source": "own"}
+{"id": "fr-109", "lang": "fr", "text": "Nous ne pouvons pas supprimer vos données.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "fr-110", "lang": "fr", "text": "Ceci est une réponse automatique. Je suis absent du bureau jusqu'au lundi.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-111", "lang": "fr", "text": "Vous trouverez ci-joint une copie de vos données personnelles.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "fr-112", "lang": "fr", "text": "Nous ne détenons aucune information vous concernant.", "attachments": false, "expected": "no_data", "pinned": false, "source": "delistd (MIT)"}
+{"id": "fr-113", "lang": "fr", "text": "Vos données n'ont pas été supprimées.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "pt-114", "lang": "pt", "text": "Os seus dados foram eliminados.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "auto-identity-remove (MIT)"}
+{"id": "pt-115", "lang": "pt", "text": "Eliminámos os seus dados pessoais.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "pt-116", "lang": "pt", "text": "Os seus dados serão eliminados no prazo de 30 dias.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "pt-117", "lang": "pt", "text": "Agradecemos o seu contacto. O pedido está em análise.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "pt-118", "lang": "pt", "text": "Caso existam dados, serão eliminados.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "pt-119", "lang": "pt", "text": "Não temos quaisquer dados pessoais sobre si.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "pt-120", "lang": "pt", "text": "Não foram encontrados dados em nome do titular.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "pt-121", "lang": "pt", "text": "Por favor envie uma cópia do seu cartão de cidadão.", "attachments": false, "expected": "id_request", "pinned": false, "source": "own"}
+{"id": "pt-122", "lang": "pt", "text": "Indique a sua data de nascimento e morada.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "pt-123", "lang": "pt", "text": "Precisamos de mais informações para identificar o titular.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "pt-124", "lang": "pt", "text": "Prorrogámos o prazo por mais dois meses.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "pt-125", "lang": "pt", "text": "Utilize o nosso formulário online em https://privacidade.example/form", "attachments": false, "expected": "use_form", "pinned": false, "source": "own"}
+{"id": "pt-126", "lang": "pt", "text": "Clique no link abaixo para confirmar o seu pedido.", "attachments": false, "expected": "verify_link", "pinned": false, "source": "auto-identity-remove (MIT)"}
+{"id": "pt-127", "lang": "pt", "text": "Por favor envie o pedido para privacidade@novo.example em vez disso.", "attachments": false, "expected": "moved", "pinned": false, "source": "own"}
+{"id": "pt-128", "lang": "pt", "text": "Não podemos eliminar os seus dados.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "pt-129", "lang": "pt", "text": "Resposta automática: estou fora do escritório até segunda-feira.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "pt-130", "lang": "pt", "text": "Segue em anexo a cópia dos seus dados pessoais.", "attachments": true, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "pt-131", "lang": "pt", "text": "Os seus dados não foram eliminados.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": false, "source": "own"}

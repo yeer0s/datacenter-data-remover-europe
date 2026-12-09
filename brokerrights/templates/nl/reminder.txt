@@ -1,0 +1,13 @@
+Subject: Herinnering: mijn verzoek $parent_ref van $parent_sent_date [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Op $parent_sent_date heb ik u het onderstaande verzoek (kenmerk $parent_ref) gestuurd, naar $parent_to. Ik heb geen inhoudelijk antwoord ontvangen. Volgens mijn berekening is de termijn van artikel 12, lid 3, AVG verstreken op $due_date.
+
+Dit bericht is een herinnering aan dat verzoek. Het is geen nieuw verzoek.
+
+Met vriendelijke groet,
+$full_name
+
+----- Mijn verzoek van $parent_sent_date -----
+$original_text

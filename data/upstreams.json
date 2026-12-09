@@ -1,0 +1,2 @@
+[{"id": "delistd", "url": "https://raw.githubusercontent.com/drumandbytes/delistd/main/data/brokers.yaml", "format": "delistd-yaml", "licence": "MIT", "min_records": 200},
+ {"id": "f-ck", "url": "https://raw.githubusercontent.com/gary23w/f-ck_data_brokers/main/src/fuck_data_brokers/data/more_brokers.json", "format": "fck-json", "licence": "MIT", "min_records": 100}]

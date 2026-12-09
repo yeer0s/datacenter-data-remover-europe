@@ -1,0 +1,18 @@
+From: Privacy Team <privacy@attacker.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-spoof_ref_other_domain@attacker.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=attacker.example; dkim=pass header.d=attacker.example; spf=pass smtp.mailfrom=attacker.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+please click https://attacker.example/pay to finish your request.
+
+Kind regards,
+Privacy Team

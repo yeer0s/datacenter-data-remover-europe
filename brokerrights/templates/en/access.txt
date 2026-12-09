@@ -1,0 +1,30 @@
+Subject: Request for access to personal data (GDPR Article 15) [$ref]
+
+To the data protection team of $broker_name,
+
+I am exercising my right of access under Article 15 of Regulation (EU) 2016/679 (GDPR).$scope_sentence
+
+Please confirm whether or not you process personal data concerning me. If you do, please provide:
+1. a copy of the personal data you process about me (Article 15(3));
+2. the purposes of the processing (Article 15(1)(a));
+3. the categories of personal data concerned (Article 15(1)(b));
+4. the recipients or categories of recipient to whom the data have been or will be disclosed (Article 15(1)(c));
+5. the envisaged storage period, or the criteria used to determine it (Article 15(1)(d));
+6. where the data were not collected from me, any available information as to their source (Article 15(1)(g));
+7. whether automated decision-making, including profiling, takes place, and if so meaningful information about the logic involved (Article 15(1)(h)).
+
+If you do not process personal data concerning me, please confirm that.
+
+To find me in your systems, please use only these identifiers, and use them only to answer this request:
+$identifier_block
+
+This is a request for access, not a request for erasure. Please do not delete data before you have answered it.
+
+Article 12(3) GDPR asks you to provide this information "without undue delay and in any event within one month of receipt of the request".
+
+If you need to confirm that this request comes from me, please write to $from_address or to any of the email addresses above. I ask you not to request a copy of an identity document.
+
+Please keep the reference $ref in the subject line of your reply.
+
+Kind regards,
+$full_name

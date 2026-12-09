@@ -1,0 +1,21 @@
+Subject: Widerspruch und Antrag auf Löschung (Artikel 21 und 17 DSGVO) [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+dieses Schreiben bezieht sich auf meinen Antrag $parent_ref vom $parent_sent_date.$scope_sentence
+
+1. Widerspruch. Soweit Sie mich betreffende personenbezogene Daten zum Zweck der Direktwerbung verarbeiten, einschließlich des damit verbundenen Profilings, widerspreche ich nach Artikel 21 Absatz 2 DSGVO. Nach Artikel 21 Absatz 3 werden die personenbezogenen Daten nicht mehr für diese Zwecke verarbeitet, wenn die betroffene Person der Verarbeitung für Zwecke der Direktwerbung widerspricht.
+
+2. Löschung. Ich beantrage die Löschung aller mich betreffenden personenbezogenen Daten nach Artikel 17 Absatz 1 DSGVO, insbesondere nach Buchstabe c und, soweit Ihre Verarbeitung auf einer Einwilligung beruht, nach Buchstabe b: Ich widerrufe jede Einwilligung, die ich möglicherweise erteilt habe. Nach Artikel 7 Absatz 3 hat die betroffene Person das Recht, ihre Einwilligung jederzeit zu widerrufen.
+
+3. Empfänger. Bitte teilen Sie die Löschung jedem Empfänger mit, dem Sie die Daten offengelegt haben (Artikel 19 DSGVO), und nennen Sie mir diese Empfänger.
+
+4. Wenn Sie auf diesen Antrag hin nicht tätig werden, verlangt Artikel 12 Absatz 4 DSGVO, dass Sie mich unverzüglich, spätestens innerhalb eines Monats nach Eingang des Antrags, über die Gründe dafür unterrichten sowie über die Möglichkeit, bei einer Aufsichtsbehörde Beschwerde einzulegen und einen gerichtlichen Rechtsbehelf einzulegen.
+
+Die betroffenen Kennungen sind:
+$identifier_block
+
+Bitte bestätigen Sie schriftlich, wenn die Löschung abgeschlossen ist, und behalten Sie die Referenz $ref im Betreff bei.
+
+Mit freundlichen Grüßen
+$full_name

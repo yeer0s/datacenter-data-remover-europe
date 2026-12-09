@@ -1,0 +1,30 @@
+Subject: Solicitud de acceso a datos personales (artículo 15 del RGPD) [$ref]
+
+Al equipo de protección de datos de $broker_name:
+
+Ejerzo mi derecho de acceso conforme al artículo 15 del Reglamento (UE) 2016/679 (RGPD).$scope_sentence
+
+Les ruego que confirmen si tratan o no datos personales que me conciernen. En caso afirmativo, les ruego que faciliten:
+1. una copia de los datos personales que tratan sobre mí (artículo 15, apartado 3);
+2. los fines del tratamiento (artículo 15, apartado 1, letra a));
+3. las categorías de datos personales de que se trata (artículo 15, apartado 1, letra b));
+4. los destinatarios o las categorías de destinatarios a los que se han comunicado o se comunicarán los datos (artículo 15, apartado 1, letra c));
+5. el plazo previsto de conservación o, de no ser posible, los criterios utilizados para determinarlo (artículo 15, apartado 1, letra d));
+6. cuando los datos no se hayan obtenido de mí, toda la información disponible sobre su origen (artículo 15, apartado 1, letra g));
+7. si existen decisiones automatizadas, incluida la elaboración de perfiles, y, en tal caso, información significativa sobre la lógica aplicada (artículo 15, apartado 1, letra h)).
+
+Si no tratan datos personales que me conciernan, les ruego que lo confirmen.
+
+Para localizarme en sus sistemas, utilicen únicamente los siguientes identificadores, y utilícenlos solo para responder a esta solicitud:
+$identifier_block
+
+Esta es una solicitud de acceso, no una solicitud de supresión. Les ruego que no supriman datos antes de haberla respondido.
+
+El artículo 12, apartado 3, del RGPD les pide que faciliten esta información sin dilación indebida y, en cualquier caso, en el plazo de un mes a partir de la recepción de la solicitud.
+
+Si necesitan confirmar que esta solicitud procede de mí, escriban a $from_address o a cualquiera de las direcciones de correo electrónico indicadas arriba. Les ruego que no soliciten una copia de un documento de identidad.
+
+Les ruego que mantengan la referencia $ref en el asunto de su respuesta.
+
+Atentamente,
+$full_name

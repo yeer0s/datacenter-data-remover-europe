@@ -1,0 +1,30 @@
+Subject: Richiesta di accesso ai dati personali (articolo 15 del GDPR) [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+esercito il mio diritto di accesso ai sensi dell'articolo 15 del regolamento (UE) 2016/679 (GDPR).$scope_sentence
+
+Vi chiedo di confermare se trattate o meno dati personali che mi riguardano. In caso affermativo, vi chiedo di fornirmi:
+1. una copia dei dati personali che trattate su di me (articolo 15, paragrafo 3);
+2. le finalità del trattamento (articolo 15, paragrafo 1, lettera a));
+3. le categorie di dati personali in questione (articolo 15, paragrafo 1, lettera b));
+4. i destinatari o le categorie di destinatari a cui i dati sono stati o saranno comunicati (articolo 15, paragrafo 1, lettera c));
+5. il periodo di conservazione previsto oppure, se non è possibile, i criteri utilizzati per determinarlo (articolo 15, paragrafo 1, lettera d));
+6. se i dati non sono raccolti presso di me, tutte le informazioni disponibili sulla loro origine (articolo 15, paragrafo 1, lettera g));
+7. l'esistenza di un processo decisionale automatizzato, compresa la profilazione, e, in tal caso, informazioni significative sulla logica utilizzata (articolo 15, paragrafo 1, lettera h)).
+
+Se non trattate dati personali che mi riguardano, vi chiedo di confermarlo.
+
+Per individuarmi nei vostri sistemi, utilizzate soltanto i seguenti identificativi, e utilizzateli solo per rispondere a questa richiesta:
+$identifier_block
+
+Questa è una richiesta di accesso, non una richiesta di cancellazione. Vi chiedo di non cancellare dati prima di avervi risposto.
+
+L'articolo 12, paragrafo 3, del GDPR vi chiede di fornire queste informazioni senza ingiustificato ritardo e, comunque, entro un mese dal ricevimento della richiesta.
+
+Se avete bisogno di verificare che questa richiesta provenga da me, scrivete a $from_address o a uno qualsiasi degli indirizzi di posta elettronica indicati sopra. Vi chiedo di non domandare la copia di un documento di identità.
+
+Vi chiedo di mantenere il riferimento $ref nell'oggetto della vostra risposta.
+
+Cordiali saluti,
+$full_name

@@ -1,0 +1,21 @@
+Subject: Bezwaar en verzoek om gegevenswissing (artikelen 21 en 17 AVG) [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Dit bericht volgt op mijn verzoek $parent_ref van $parent_sent_date.$scope_sentence
+
+1. Bezwaar. Voor zover u persoonsgegevens over mij verwerkt voor direct marketing, met inbegrip van de daarmee verband houdende profilering, maak ik bezwaar op grond van artikel 21, lid 2, AVG. Volgens artikel 21, lid 3, worden de persoonsgegevens niet meer voor die doeleinden verwerkt wanneer de betrokkene bezwaar maakt tegen verwerking voor direct marketing.
+
+2. Wissing. Ik verzoek om wissing van alle persoonsgegevens over mij op grond van artikel 17, lid 1, AVG, in het bijzonder onder c en, waar uw verwerking op toestemming berust, onder b: ik trek elke toestemming in die ik mogelijk heb gegeven. Volgens artikel 7, lid 3, heeft de betrokkene het recht zijn toestemming te allen tijde in te trekken.
+
+3. Ontvangers. Wilt u de wissing meedelen aan elke ontvanger aan wie u de gegevens hebt verstrekt (artikel 19 AVG) en mij zeggen wie dat zijn?
+
+4. Als u geen gevolg geeft aan dit verzoek, vraagt artikel 12, lid 4, AVG u mij onverwijld en uiterlijk binnen een maand na ontvangst van het verzoek te informeren over de redenen daarvoor en over de mogelijkheid om een klacht in te dienen bij een toezichthoudende autoriteit en beroep in rechte in te stellen.
+
+De betrokken identificatiegegevens zijn:
+$identifier_block
+
+Wilt u schriftelijk bevestigen wanneer de wissing is voltooid, en het kenmerk $ref in de onderwerpregel laten staan?
+
+Met vriendelijke groet,
+$full_name

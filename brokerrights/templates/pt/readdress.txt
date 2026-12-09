@@ -1,0 +1,11 @@
+Subject: Pedido de acesso / apagamento, reenviado para o endereço que indicaram [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Em $parent_sent_date enviei o pedido abaixo para $parent_to. A vossa resposta indicou este endereço para este tipo de pedidos, pelo que o envio para aqui.
+
+Com os melhores cumprimentos,
+$full_name
+
+----- O meu pedido de $parent_sent_date -----
+$original_text

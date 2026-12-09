@@ -1,0 +1,12 @@
+# Safety rules. The program never rewrites this file. Edit by hand, then run
+# `python -m brokerrights consent` again: any change blocks sending until then.
+max_new_requests_per_day = 20
+max_messages_per_day = 40
+min_seconds_between_messages = 20
+max_messages_per_broker_per_week = 2
+max_identifiers_per_letter = 4
+stop_after_auth_failures = 3
+pause_if_bounce_rate_over = 0.2
+allow_attachments = false
+allow_identity_documents = false
+auto_click_links = false

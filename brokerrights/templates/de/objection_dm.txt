@@ -1,0 +1,12 @@
+Subject: Widerspruch gegen Direktwerbung (Artikel 21 DSGVO) [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+soweit Sie mich betreffende personenbezogene Daten zum Zweck der Direktwerbung verarbeiten, einschließlich des damit verbundenen Profilings, widerspreche ich nach Artikel 21 Absatz 2 DSGVO. Nach Artikel 21 Absatz 3 werden die personenbezogenen Daten nicht mehr für diese Zwecke verarbeitet, wenn die betroffene Person der Verarbeitung für Zwecke der Direktwerbung widerspricht.
+
+$identifier_block
+
+Bitte bestätigen Sie schriftlich, dass Sie die Verarbeitung meiner personenbezogenen Daten für Direktwerbung eingestellt haben, und behalten Sie die Referenz $ref im Betreff bei.
+
+Mit freundlichen Grüßen
+$full_name

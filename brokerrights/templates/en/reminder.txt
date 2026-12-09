@@ -1,0 +1,13 @@
+Subject: Reminder: my request $parent_ref of $parent_sent_date [$ref]
+
+To the data protection team of $broker_name,
+
+On $parent_sent_date I sent you the request below (reference $parent_ref) to $parent_to. I have not received a substantive reply. By my calculation, the time limit of Article 12(3) GDPR ended on $due_date.
+
+This message is a reminder of that request. It is not a new request.
+
+Kind regards,
+$full_name
+
+----- My request of $parent_sent_date -----
+$original_text

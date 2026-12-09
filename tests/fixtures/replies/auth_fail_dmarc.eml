@@ -1,0 +1,18 @@
+From: Privacy Team <privacy@pt-people.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-auth_fail_dmarc@pt-people.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=fail header.from=pt-people.example; dkim=fail header.d=pt-people.example; spf=fail smtp.mailfrom=pt-people.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+we have deleted all data we held about you.
+
+Kind regards,
+Privacy Team

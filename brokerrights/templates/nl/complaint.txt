@@ -1,0 +1,19 @@
+Aan $authority_name,
+
+Klacht op grond van artikel 77, lid 1, AVG
+
+Mijn naam is $full_name. Mijn e-mailadres voor contact is $contact_email. Ik ben de betrokkene en dien deze klacht in bij de toezichthoudende autoriteit van de lidstaat van mijn gewone verblijfplaats.
+
+Het bedrijf waarover ik klaag is $broker_name (domeinen: $broker_domains). Ik heb het geschreven op: $broker_address
+
+De feiten, in volgorde van datum:
+
+$facts
+
+Ik vraag de autoriteit deze feiten te onderzoeken.
+
+De verzonden en ontvangen e-mails en een overzicht van hun integriteitscontroles zijn bijgevoegd.
+
+Met vriendelijke groet,
+$full_name
+$today

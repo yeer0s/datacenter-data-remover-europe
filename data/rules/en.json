@@ -1,0 +1,127 @@
+{
+  "lang": "en",
+  "provenance": "adapted from delistd (MIT) and auto-identity-remove (MIT) and f-ck_data_brokers (MIT), plus own phrases; see NOTICE.md",
+  "stopwords": ["the", "and", "we", "your", "you", "our", "have", "this", "that", "with", "for", "not", "are", "is", "be", "to", "of", "in", "it", "on"],
+  "negations": ["not", "no", "never", "don't", "do not", "does not", "didn't", "cannot", "can't", "without", "no longer", "neither", "nor", "unable", "need not", "failed to"],
+  "future_cues": ["will", "shall", "going to", "within \\d+ (?:business |working )?days", "in the coming", "once", "as soon as", "going forward", "in due course"],
+  "conditional_cues": ["if", "unless", "provided that", "in case", "should you", "whether"],
+  "classes": {
+    "acknowledged": [
+      {"id": "en.acknowledged.1", "re": "\\b(?:we have |we['’]ve )?(?:received|acknowledge receipt of) your (?:request|e-?mail|message|enquiry|inquiry|letter|application)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.acknowledged.2", "re": "\\byour (?:request|e-?mail|message|enquiry|inquiry) (?:has been|was) (?:received|logged|registered|forwarded)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.acknowledged.3", "re": "\\bthank you for (?:contacting|your (?:request|e-?mail|message|enquiry|inquiry|letter)|reaching out)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.acknowledged.4", "re": "\\b(?:we )?(?:will|shall) (?:respond|reply|get back|be in touch|come back|review|look into|process|confirm|notify|inform|tell|write)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.acknowledged.5", "re": "\\bwill be (?:permanently |fully |completely )?(?:deleted|erased|removed)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.acknowledged.6", "re": "\\b(?:is|are) (?:being|currently being) (?:processed|reviewed|handled|looked into)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.acknowledged.7", "re": "\\b(?:ticket|case|reference) (?:number|no\\.?|id)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.acknowledged.8", "re": "\\b(?:aim|endeavou?r|intend) to (?:respond|reply)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.acknowledged.9", "re": "\\bplease allow \\d+ (?:business |working )?(?:days|weeks)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.acknowledged.10", "re": "\\bonce (?:all )?(?:actions|checks|steps) (?:have been |are )?complete", "w": 2, "negation_sensitive": false}
+    ],
+    "auto_reply": [
+      {"id": "en.auto_reply.1", "re": "\\bautomatic (?:reply|response|message)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.auto_reply.2", "re": "\\bauto-?(?:reply|response|responder)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.auto_reply.3", "re": "\\bout of (?:the )?office\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.auto_reply.4", "re": "\\bthis is an automated (?:message|response|reply|e-?mail)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.auto_reply.5", "re": "\\b(?:i am|i['’]m|we are|we['’]re|the \\w+ desk is) (?:currently |now )?(?:away|closed|on (?:annual )?(?:leave|holiday|vacation))\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.auto_reply.6", "re": "\\b(?:closed|away|out|unavailable) until\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.auto_reply.7", "re": "\\bi (?:have )?(?:now )?left (?:the )?(?:company|organi[sz]ation|\\w+)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.auto_reply.8", "re": "\\bdo not reply to this (?:automated )?(?:message|e-?mail)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "extension": [
+      {"id": "en.extension.1", "re": "\\b(?:extend|extending|extended|extension of) (?:the |this )?(?:time )?(?:limit|period|deadline)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.extension.2", "re": "\\b(?:two|2|three|3) (?:further|additional|more|extra) months\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.extension.3", "re": "\\b(?:need|require)s? (?:an? )?(?:additional|further|extra) (?:\\w+ ){0,2}(?:months?|weeks?)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.extension.4", "re": "\\b(?:more|additional|extra|further) time to (?:respond|reply|answer|process|deal)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.extension.5", "re": "\\bdue to the (?:complexity|number) of (?:your|the) requests?\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.extension.6", "re": "\\barticle 12\\(3\\)", "w": 1, "negation_sensitive": false},
+      {"id": "en.extension.7", "re": "\\bextend(?:ing)? the deadline\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "id_request": [
+      {"id": "en.id_request.1", "re": "\\b(?:send|provide|attach|upload|supply|submit|forward)\\b[^.]{0,40}?\\b(?:copy|scan|photo|picture|image)\\s+of\\s+(?:\\w+\\s+){0,4}?(?:passport|id card|identity card|identity document|driving licen[cs]e|driver['’]?s licen[cs]e|national id|id\\b)", "w": 3, "negation_sensitive": true},
+      {"id": "en.id_request.2", "re": "\\b(?:send|provide|attach|upload|supply|submit|show)\\b (?:us |me )?(?:with )?(?:your |a |an |the |any |some |valid |government[- ]issued |photo |proof of )*(?:id|passport|identity document|identity card|identification|proof of identity)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.id_request.3", "re": "\\b(?:government[- ]issued|photo) (?:id|identification|identity)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.id_request.4", "re": "\\bproof of (?:identity|id)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.id_request.5", "re": "\\b(?:selfie|photograph of yourself|photo of yourself)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.id_request.6", "re": "\\b(?:provide|send|give|confirm|supply)\\b[^.]{0,25}?\\b(?:id|passport|national id|social security|tax) number\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.id_request.7", "re": "\\blast (?:4|four) (?:digits )?of your (?:ssn|social)", "w": 3, "negation_sensitive": true},
+      {"id": "en.id_request.8", "re": "\\b(?:copy|scan) of (?:your )?(?:id|passport|identity|driving licen[cs]e|national id)", "w": 2, "negation_sensitive": true}
+    ],
+    "more_info_request": [
+      {"id": "en.more_info_request.1", "re": "\\b(?:provide|confirm|send|give|supply|tell|share)\\b (?:us |me )?(?:with )?(?:your |the )?(?:full )?(?:date of birth|dob|birth ?date|postal address|(?:home |current |full |billing |delivery )?address|(?:phone|telephone|mobile|contact) (?:number|details))\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.more_info_request.2", "re": "\\b(?:need|require|request)s? (?:more|further|additional|some more)\\s+(?:information|details|identifiers|data)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.more_info_request.3", "re": "\\b(?:insufficient|incomplete) (?:information|details)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.more_info_request.4", "re": "\\bplease (?:provide|supply|specify|clarify)\\b[^.]{0,40}?\\b(?:details|information|specifics)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.more_info_request.5", "re": "\\b(?:which|what) (?:email address|e-?mail|name|address|account) (?:did you|was) (?:use|used|register)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.more_info_request.6", "re": "\\b(?:previous|former|other|alternative) (?:addresses|names|e-?mail addresses|phone numbers)\\b", "w": 1, "negation_sensitive": true},
+      {"id": "en.more_info_request.7", "re": "\\bto (?:locate|find|identify) your (?:records?|data|account|profile)\\b[^.]{0,40}?\\b(?:need|require)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "use_form": [
+      {"id": "en.use_form.1", "re": "\\b(?:use|complete|fill (?:in|out)|submit(?: your request)? (?:via|through|using|on))\\b[^.]{0,30}?\\b(?:online|web|opt-out|privacy|request|dsar|data subject)[ -](?:\\w+ )?(?:form|portal|centre|center)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.use_form.2", "re": "\\b(?:through|via|using|on|at) (?:our|the) (?:privacy|data protection|gdpr|dsar|data subject|request)[ -](?:portal|centre|center|form|page)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.use_form.3", "re": "\\b(?:do not|don['’]t|does not|cannot|can['’]t|will not|unable to) (?:accept|process|handle|receive|consider)\\b[^.]{0,40}?\\b(?:by|via|through|over) e-?mail\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.use_form.4", "re": "\\bvisit (?:our|the) (?:privacy|opt-out|data protection)[ -](?:\\w+ )?(?:page|portal|center|centre|form)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.use_form.5", "re": "\\bsubmit (?:it |this |your request |your inquiry )?(?:online|via our website|through our website)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.use_form.6", "re": "\\b(?:request|opt-out) (?:form|portal) (?:is )?(?:available )?(?:at|on) https?://", "w": 2, "negation_sensitive": true}
+    ],
+    "verify_link": [
+      {"id": "en.verify_link.1", "re": "\\b(?:click|follow|open|tap)\\b (?:on )?(?:the |this |that |below |here |our |a )?(?:\\w+ )?(?:link|button|url)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.verify_link.2", "re": "\\b(?:please|kindly|to|must|need to|should|can you) (?:confirm|verify|validate) your (?:request|e-?mail(?: address)?)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.verify_link.3", "re": "\\bverification (?:link|e-?mail|code)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.verify_link.4", "re": "\\b(?:confirmation|validation) (?:link|e-?mail|code)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.verify_link.5", "re": "\\bby (?:clicking|following|opening|visiting) (?:the |this |on |our )?(?:link|button|url|https?://)", "w": 3, "negation_sensitive": true},
+      {"id": "en.verify_link.6", "re": "\\bcheck your (?:e-?mail|inbox)\\b[^.]{0,40}?\\b(?:confirm|verify|link)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "moved": [
+      {"id": "en.moved.1", "re": "\\b(?:write|send|direct|forward|submit|redirect|address|contact)\\b[^.@]{0,80}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\s+instead\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.moved.2", "re": "\\b(?:new|different|updated|correct) (?:e-?mail |privacy |contact )?(?:address|mailbox|contact)\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "en.moved.3", "re": "\\b(?:is|are) now (?:handled|managed|processed|received) (?:by|at|via)\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "en.moved.4", "re": "\\bno longer (?:monitored|in use|active|valid)\\b[^@]{0,100}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false},
+      {"id": "en.moved.5", "re": "\\bhas moved to\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "en.moved.6", "re": "\\bplease (?:write|send|direct|address|contact|e-?mail)\\b[^.@]{0,60}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 1, "negation_sensitive": true},
+      {"id": "en.moved.7", "re": "\\b(?:from now on|going forward|in future),? (?:please )?(?:send|direct|address)\\b[^.@]{0,60}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false}
+    ],
+    "no_data": [
+      {"id": "en.no_data.1", "re": "\\b(?:do not|don['’]t|does not|doesn['’]t) (?:currently )?(?:hold|have|process|store|keep|retain|maintain) any (?:personal )?(?:data|information|records?)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.2", "re": "\\b(?:hold|have|process|store|keep|maintain)s? no (?:\\w+ )?(?:data|information|records?|files?)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.3", "re": "\\b(?:could not|couldn['’]t|cannot|can['’]t|were unable to|was unable to|unable to) (?:find|locate|identify|trace)\\b[^.]{0,40}?\\b(?:data|information|records?|account|profile|entry|entries)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.4", "re": "\\bno (?:matching |personal )?(?:records?|data|information|entries|account) (?:are |is |was |were |has been |have been )?(?:found|located|held)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.5", "re": "\\b(?:you are|you['’]re) not (?:present |listed |registered )?(?:in|on) our (?:database|records|systems|files)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.6", "re": "\\bno personal data (?:concerning|relating to|about|of) you\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.no_data.7", "re": "\\b(?:deletion|removal|erasure|opt-?out)(?: request)?(?: update)?\\s*[-:–]\\s*not found\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.no_data.8", "re": "\\bnothing (?:was |has been )?(?:found|held|stored) (?:about|on|for|relating to) you\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "data_provided": [
+      {"id": "en.data_provided.1", "re": "\\b(?:please find|find|see)\\b[^.]{0,30}?\\b(?:attached|enclosed)\\b[^.]{0,40}?\\b(?:your (?:personal )?(?:data|information)|the (?:personal )?data)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.data_provided.2", "re": "\\b(?:the )?(?:personal )?(?:data|information) (?:that )?we (?:hold|have|process|store) (?:about|on|relating to|concerning) you (?:is|are) (?:attached|enclosed|included|below|as follows|set out)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.data_provided.3", "re": "\\b(?:attached|enclosed) (?:is|are|you will find) (?:a |the )?(?:copy|summary|export|overview)\\b[^.]{0,40}?\\b(?:your|the) (?:personal )?(?:data|information)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.data_provided.4", "re": "\\bcopy of (?:all )?(?:the |your )?(?:personal )?(?:data|information) (?:we hold|we have|held)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.data_provided.5", "re": "\\byour (?:personal )?data (?:export|file|archive|package) (?:is|has been) (?:attached|ready|enclosed|available|sent)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.data_provided.6", "re": "\\b(?:download|retrieve) your (?:personal )?data\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.data_provided.7", "re": "\\bin response to your (?:subject )?access request\\b[^.]{0,60}?\\b(?:attached|enclosed|below|provide)", "w": 2, "negation_sensitive": true}
+    ],
+    "erasure_confirmed": [
+      {"id": "en.erasure_confirmed.1", "re": "\\b(?:we have|we['’]ve|we had) (?:now |already |successfully |permanently |fully |completely )*(?:deleted|erased|removed|destroyed|purged)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.erasure_confirmed.2", "re": "\\b(?:your )?(?:personal )?(?:data|information|records?|account|profile)(?: \\w+){0,3}? (?:has|have|had|was|were) (?:now |already |been |successfully |permanently |fully |completely )*(?:deleted|erased|removed|destroyed|purged)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.erasure_confirmed.3", "re": "\\b(?:deletion|erasure|removal) (?:request )?(?:has been |was |is )?(?:completed|processed|fulfilled|carried out|actioned|done)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.erasure_confirmed.4", "re": "\\b(?:successfully|permanently) (?:deleted|erased|removed)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "en.erasure_confirmed.5", "re": "\\bno longer (?:hold|store|process|have|retain|keep) (?:any |your |all )?(?:of )?(?:your )?(?:personal )?(?:data|information)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.erasure_confirmed.6", "re": "\\b(?:has|have) been (?:removed|deleted|erased) from our (?:systems|database|databases|records|servers)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "en.erasure_confirmed.7", "re": "\\b(?:right to be forgotten|erasure)\\b[^.]{0,40}?\\b(?:honou?red|completed?|carried out)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "refused": [
+      {"id": "en.refused.1", "re": "\\b(?:are|am|is|were|was) (?:unfortunately |currently |regrettably )?(?:unable|not able) to (?:delete|erase|remove|comply|honou?r|fulfil+|action|accept|grant|satisfy)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.2", "re": "\\bunable to (?:process|action|complete) your (?:request|erasure)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.3", "re": "\\b(?:cannot|can['’]t|can not|will not|won['’]t|do not|don['’]t) (?:delete|erase|remove|comply with|honou?r|fulfil+|grant|accept)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.4", "re": "\\b(?:has|have|had|was|were) not (?:been )?(?:deleted|erased|removed)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.5", "re": "\\b(?:we )?(?:refuse|decline|reject|deny)(?:d)? (?:to|your|the|this)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.6", "re": "\\b(?:request|application) (?:is|has been|was|will be) (?:denied|rejected|declined|refused)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.7", "re": "\\bmanifestly (?:unfounded|excessive)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.8", "re": "\\b(?:cannot|can['’]t|can not) be (?:processed|accepted|fulfilled|actioned|granted)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.9", "re": "\\bonly (?:available |applies |applicable )?(?:to|for) (?:residents|citizens) of\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.10", "re": "\\bexempt (?:from|under)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "en.refused.11", "re": "\\b(?:we are|we['’]re) a b2b (?:platform|company|business)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "en.refused.12", "re": "\\b(?:legal|statutory|regulatory) (?:obligation|requirement|retention)s?\\b[^.]{0,60}?\\b(?:prevent|require|oblige|retain|keep)", "w": 2, "negation_sensitive": false}
+    ]
+  }
+}

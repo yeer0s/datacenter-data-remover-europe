@@ -1,0 +1,21 @@
+Subject: Objection and request for erasure (GDPR Articles 21 and 17) [$ref]
+
+To the data protection team of $broker_name,
+
+This follows my request $parent_ref of $parent_sent_date.$scope_sentence
+
+1. Objection. To the extent that you process personal data concerning me for direct marketing purposes, including profiling related to it, I object under Article 21(2) GDPR. Article 21(3) provides: "Where the data subject objects to processing for direct marketing purposes, the personal data shall no longer be processed for such purposes."
+
+2. Erasure. I request the erasure of all personal data concerning me under Article 17(1) GDPR, in particular point (c), and, where your processing is based on consent, point (b): I withdraw any consent I may have given. Article 7(3) provides that the data subject "shall have the right to withdraw his or her consent at any time".
+
+3. Recipients. Please communicate the erasure to each recipient to whom you disclosed the data (Article 19 GDPR) and tell me who those recipients are.
+
+4. If you do not take action on this request, Article 12(4) GDPR asks you to inform me "without delay and at the latest within one month of receipt of the request of the reasons for not taking action and on the possibility of lodging a complaint with a supervisory authority and seeking a judicial remedy."
+
+The identifiers concerned are:
+$identifier_block
+
+Please confirm in writing when the erasure is complete, and keep the reference $ref in the subject line.
+
+Kind regards,
+$full_name

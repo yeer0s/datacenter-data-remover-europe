@@ -1,0 +1,46 @@
+# Fixture in the shape of delistd data/brokers.yaml. All brokers are invented (.example domains).
+brokers:
+  - id: alpha-lists
+    name: Alpha Lists GmbH
+    email: privacy@alpha-lists.example
+    website: https://www.alpha-lists.example
+    opt_out_url: https://alpha-lists.example/optout
+    region: eu
+    category: marketing
+    notes: >-
+      Address broker in the fixture.
+    researched: 2026-11-20
+  - id: beta-search
+    name: Beta Search SA
+    email: dpo@beta-search.example
+    website: https://beta-search.example
+    region: eu
+    category: people-search
+    countries:
+      - PT
+    researched: 2026-12-01
+  - id: gamma-global
+    name: 'Gamma ''Global'' Ltd'
+    email: privacy@gamma-global.example
+    website: https://gamma-global.example
+    region: global
+    category: data-intermediary
+  - id: delta-us
+    name: Delta US Inc.
+    email: optout@delta-us.example
+    website: https://delta-us.example
+    region: us
+    category: people-search
+  - id: epsilon-form
+    name: Epsilon Form BV
+    website: https://epsilon-form.example
+    opt_out_url: https://epsilon-form.example/rights
+    region: eu
+    category: broker
+    countries: [NL]
+  - id: zeta-person
+    name: Zeta Person SARL
+    email: pessoa.exemplo@zeta-person.example
+    website: https://zeta-person.example
+    region: eu
+    category: broker

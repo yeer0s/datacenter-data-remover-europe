@@ -1,0 +1,12 @@
+Subject: Opposizione al marketing diretto (articolo 21 del GDPR) [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+nella misura in cui trattate dati personali che mi riguardano per finalità di marketing diretto, compresa la profilazione connessa a tale marketing, mi oppongo ai sensi dell'articolo 21, paragrafo 2, del GDPR. Secondo l'articolo 21, paragrafo 3, qualora l'interessato si opponga al trattamento per finalità di marketing diretto, i dati personali non sono più oggetto di trattamento per tali finalità.
+
+$identifier_block
+
+Vi chiedo di confermare per iscritto di avere cessato di trattare i miei dati personali per finalità di marketing diretto e di mantenere il riferimento $ref nell'oggetto.
+
+Cordiali saluti,
+$full_name

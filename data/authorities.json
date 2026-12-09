@@ -1,0 +1,18 @@
+[
+  {
+    "code": "PT",
+    "country": "Portugal",
+    "name": "Comissão Nacional de Proteção de Dados",
+    "acronym": "CNPD",
+    "website": "https://www.cnpd.pt/",
+    "complaint_url": "https://www.cnpd.pt/cidadaos/participacoes/",
+    "postal_address": "Av. D. Carlos I, 134, 1º, 1200-651 Lisboa, Portugal",
+    "email": "geral@cnpd.pt",
+    "languages": ["pt"],
+    "source_urls": [
+      "https://www.edpb.europa.eu/about-edpb/about-edpb/members_en",
+      "https://www.cnpd.pt/cidadaos/participacoes/"
+    ],
+    "checked_on": "2026-12-07"
+  }
+]

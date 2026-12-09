@@ -1,0 +1,12 @@
+Subject: Retrait du consentement (article 7, paragraphe 3, du RGPD) [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Je retire tout consentement que j'aurais pu donner au traitement de mes données à caractère personnel. Selon l'article 7, paragraphe 3, du RGPD, la personne concernée a le droit de retirer son consentement à tout moment.
+
+$identifier_block
+
+Je vous prie de confirmer par écrit que le retrait est enregistré et de conserver la référence $ref dans l'objet.
+
+Cordialement,
+$full_name

@@ -1,0 +1,18 @@
+From: Privacy Team <privacy@de-adr.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: AW: Auskunftsersuchen [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-use_form_de@de-adr.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=de-adr.example; dkim=pass header.d=de-adr.example; spf=pass smtp.mailfrom=de-adr.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Guten Tag,
+
+bitte nutzen Sie fuer Ihre Anfrage unser Online-Formular unter https://de-adr.example/anfrage und senden Sie keine E-Mail.
+
+Mit freundlichen Gruessen,
+Datenschutz

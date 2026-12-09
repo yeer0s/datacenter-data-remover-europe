@@ -1,0 +1,30 @@
+Subject: Pedido de acesso a dados pessoais (artigo 15.º do RGPD) [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Venho exercer o meu direito de acesso, nos termos do artigo 15.º do Regulamento (UE) 2016/679 (RGPD).$scope_sentence
+
+Peço que confirmem se tratam dados pessoais que me digam respeito. Em caso afirmativo, peço que forneçam:
+1. uma cópia dos dados pessoais que tratam sobre mim (artigo 15.º, n.º 3);
+2. as finalidades do tratamento (artigo 15.º, n.º 1, alínea a));
+3. as categorias de dados pessoais em causa (artigo 15.º, n.º 1, alínea b));
+4. os destinatários ou categorias de destinatários a quem os dados foram ou serão divulgados (artigo 15.º, n.º 1, alínea c));
+5. o período de conservação previsto ou, se não for possível, os critérios utilizados para o determinar (artigo 15.º, n.º 1, alínea d));
+6. quando os dados não forem recolhidos junto de mim, qualquer informação disponível sobre a sua origem (artigo 15.º, n.º 1, alínea g));
+7. se existe tomada de decisões automatizadas, incluindo a definição de perfis, e, em caso afirmativo, informações úteis sobre a lógica subjacente (artigo 15.º, n.º 1, alínea h)).
+
+Se não tratarem dados pessoais que me digam respeito, peço que o confirmem.
+
+Para me localizarem nos vossos sistemas, utilizem apenas os seguintes identificadores, e apenas para responder a este pedido:
+$identifier_block
+
+Este é um pedido de acesso e não um pedido de apagamento. Peço que não apaguem dados antes de terem respondido ao pedido.
+
+O artigo 12.º, n.º 3, do RGPD pede que forneçam estas informações sem demora injustificada e, o mais tardar, no prazo de um mês a contar da receção do pedido.
+
+Se precisarem de confirmar que este pedido vem de mim, escrevam para $from_address ou para qualquer dos endereços de correio eletrónico acima indicados. Peço que não solicitem uma cópia de um documento de identidade.
+
+Peço que mantenham a referência $ref no assunto da vossa resposta.
+
+Com os melhores cumprimentos,
+$full_name

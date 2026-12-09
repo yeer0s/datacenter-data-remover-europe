@@ -1,0 +1,11 @@
+Subject: Solicitud de acceso / supresión, reenviada a la dirección que indicaron [$ref]
+
+Al equipo de protección de datos de $broker_name:
+
+El $parent_sent_date envié la solicitud que figura más abajo a $parent_to. En su respuesta indicaron esta dirección para este tipo de solicitudes, por lo que la envío aquí.
+
+Atentamente,
+$full_name
+
+----- Mi solicitud del $parent_sent_date -----
+$original_text

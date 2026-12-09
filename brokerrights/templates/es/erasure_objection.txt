@@ -1,0 +1,21 @@
+Subject: Oposición y solicitud de supresión (artículos 21 y 17 del RGPD) [$ref]
+
+Al equipo de protección de datos de $broker_name:
+
+Esta comunicación se refiere a mi solicitud $parent_ref del $parent_sent_date.$scope_sentence
+
+1. Oposición. En la medida en que traten datos personales que me conciernen con fines de mercadotecnia directa, incluida la elaboración de perfiles relacionada con ella, me opongo conforme al artículo 21, apartado 2, del RGPD. Según el artículo 21, apartado 3, cuando el interesado se opone al tratamiento con fines de mercadotecnia directa, los datos personales dejarán de ser tratados para dichos fines.
+
+2. Supresión. Solicito la supresión de todos los datos personales que me conciernen conforme al artículo 17, apartado 1, del RGPD, en particular la letra c) y, cuando su tratamiento se base en el consentimiento, la letra b): retiro cualquier consentimiento que haya podido prestar. Según el artículo 7, apartado 3, el interesado tiene derecho a retirar su consentimiento en cualquier momento.
+
+3. Destinatarios. Les ruego que comuniquen la supresión a cada uno de los destinatarios a los que hayan comunicado los datos (artículo 19 del RGPD) y que me indiquen quiénes son.
+
+4. Si no dan curso a esta solicitud, el artículo 12, apartado 4, del RGPD les pide que me informen, sin dilación y a más tardar transcurrido un mes desde la recepción de la solicitud, de las razones de su no actuación y de la posibilidad de presentar una reclamación ante una autoridad de control y de ejercitar acciones judiciales.
+
+Los identificadores afectados son:
+$identifier_block
+
+Les ruego que confirmen por escrito cuándo se ha completado la supresión y que mantengan la referencia $ref en el asunto.
+
+Atentamente,
+$full_name

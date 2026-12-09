@@ -1,0 +1,274 @@
+{
+  "en/access": {
+    "status": "base",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "en/erasure_objection": {
+    "status": "base",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "en/reminder": {
+    "status": "base",
+    "legal_ids": ["L03", "E11"]
+  },
+  "en/id_wall_reply": {
+    "status": "base",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "en/readdress": {
+    "status": "base",
+    "legal_ids": ["L03"]
+  },
+  "en/objection_dm": {
+    "status": "base",
+    "legal_ids": ["L10"]
+  },
+  "en/withdraw_consent": {
+    "status": "base",
+    "legal_ids": ["L11"]
+  },
+  "pt/access": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "pt/erasure_objection": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "pt/reminder": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L03", "E11"]
+  },
+  "pt/id_wall_reply": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "pt/readdress": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L03"]
+  },
+  "pt/objection_dm": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L10"]
+  },
+  "pt/withdraw_consent": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval",
+    "status": "base",
+    "legal_ids": ["L11"]
+  },
+  "en/complaint": {
+    "status": "base",
+    "legal_ids": ["L16"]
+  },
+  "pt/complaint": {
+    "note": "B07: wording to be checked by a Portuguese speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "base",
+    "legal_ids": ["L16"]
+  },
+  "es/access": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "es/erasure_objection": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "es/reminder": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03", "E11"]
+  },
+  "es/id_wall_reply": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "es/readdress": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03"]
+  },
+  "es/objection_dm": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L10"]
+  },
+  "es/withdraw_consent": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L11"]
+  },
+  "es/complaint": {
+    "note": "B07: wording to be checked by a Spanish speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "draft",
+    "legal_ids": ["L16"]
+  },
+  "fr/access": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "fr/erasure_objection": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "fr/reminder": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03", "E11"]
+  },
+  "fr/id_wall_reply": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "fr/readdress": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03"]
+  },
+  "fr/objection_dm": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L10"]
+  },
+  "fr/withdraw_consent": {
+    "note": "B07: wording to be checked by a French speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L11"]
+  },
+  "fr/complaint": {
+    "note": "B07: wording to be checked by a French speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "draft",
+    "legal_ids": ["L16"]
+  },
+  "de/access": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "de/erasure_objection": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "de/reminder": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03", "E11"]
+  },
+  "de/id_wall_reply": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "de/readdress": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03"]
+  },
+  "de/objection_dm": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L10"]
+  },
+  "de/withdraw_consent": {
+    "note": "B07: wording to be checked by a German speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L11"]
+  },
+  "de/complaint": {
+    "note": "B07: wording to be checked by a German speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "draft",
+    "legal_ids": ["L16"]
+  },
+  "it/access": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "it/erasure_objection": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "it/reminder": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03", "E11"]
+  },
+  "it/id_wall_reply": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "it/readdress": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03"]
+  },
+  "it/objection_dm": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L10"]
+  },
+  "it/withdraw_consent": {
+    "note": "B07: wording to be checked by an Italian speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L11"]
+  },
+  "it/complaint": {
+    "note": "B07: wording to be checked by an Italian speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "draft",
+    "legal_ids": ["L16"]
+  },
+  "nl/access": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L01", "L02", "L03", "L06", "E07", "E18"]
+  },
+  "nl/erasure_objection": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L08", "L10", "L11", "L09", "L04"]
+  },
+  "nl/reminder": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03", "E11"]
+  },
+  "nl/id_wall_reply": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L06", "E07", "E09"]
+  },
+  "nl/readdress": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L03"]
+  },
+  "nl/objection_dm": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L10"]
+  },
+  "nl/withdraw_consent": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval",
+    "status": "draft",
+    "legal_ids": ["L11"]
+  },
+  "nl/complaint": {
+    "note": "B07: wording to be checked by a Dutch speaker before approval; cites Art. 77(1) without quoting it",
+    "status": "draft",
+    "legal_ids": ["L16"]
+  }
+}

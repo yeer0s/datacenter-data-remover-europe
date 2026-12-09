@@ -1,0 +1,18 @@
+From: Privacy Team <privacy@pt-people.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-verify_link_en@pt-people.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=pt-people.example; dkim=pass header.d=pt-people.example; spf=pass smtp.mailfrom=pt-people.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+please confirm your request by opening https://pt-people.example/verify?token=abc123 within 7 days.
+
+Kind regards,
+Privacy Team

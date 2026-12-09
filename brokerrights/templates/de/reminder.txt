@@ -1,0 +1,13 @@
+Subject: Erinnerung: mein Antrag $parent_ref vom $parent_sent_date [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+Am $parent_sent_date habe ich Ihnen den untenstehenden Antrag (Referenz $parent_ref) an $parent_to geschickt. Eine inhaltliche Antwort habe ich nicht erhalten. Nach meiner Berechnung ist die Frist nach Artikel 12 Absatz 3 DSGVO am $due_date abgelaufen.
+
+Diese Nachricht erinnert an jenen Antrag. Sie ist kein neuer Antrag.
+
+Mit freundlichen Grüßen
+$full_name
+
+----- Mein Antrag vom $parent_sent_date -----
+$original_text

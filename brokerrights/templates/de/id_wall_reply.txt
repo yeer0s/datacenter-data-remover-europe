@@ -1,0 +1,18 @@
+Subject: Re: Identitätsprüfung zu meinem Antrag $parent_ref [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+Sie haben im Zusammenhang mit meinem Antrag $parent_ref einen Identitätsnachweis verlangt.
+
+Artikel 12 Absatz 6 DSGVO erlaubt es dem Verantwortlichen, der begründete Zweifel an der Identität der Person hat, die den Antrag stellt, zusätzliche Informationen anzufordern, die zur Bestätigung der Identität der betroffenen Person erforderlich sind.
+
+Der Europäische Datenschutzausschuss weist in seinen Leitlinien 01/2022 zum Auskunftsrecht (Rn. 74) darauf hin, dass die Verwendung einer Kopie eines Ausweisdokuments im Authentifizierungsverfahren ein Risiko für die Sicherheit personenbezogener Daten schafft. Er weist ferner darauf hin, dass der Verantwortliche stattdessen eine schnelle und wirksame Sicherheitsmaßnahme einsetzen kann, etwa eine E-Mail oder SMS mit Bestätigungslinks, Sicherheitsfragen oder Bestätigungscodes (Rn. 75). Außerdem darf der Verantwortliche nach seinen Angaben nicht mehr personenbezogene Daten verlangen, als für diese Authentifizierung erforderlich sind (Rn. 65).
+
+Mein Antrag wurde von $from_address aus gesendet. Bitte prüfen Sie meine Identität, indem Sie an diese Adresse oder an eine der unten genannten Adressen schreiben; ich werde sie bestätigen. Eine Kopie eines Ausweisdokuments werde ich nicht senden.
+
+$identifier_block
+
+Bitte bearbeiten Sie meinen Antrag $parent_ref weiter.
+
+Mit freundlichen Grüßen
+$full_name

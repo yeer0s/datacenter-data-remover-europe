@@ -1,0 +1,12 @@
+Subject: Intrekking van toestemming (artikel 7, lid 3, AVG) [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Ik trek elke toestemming in die ik mogelijk heb gegeven voor de verwerking van mijn persoonsgegevens. Volgens artikel 7, lid 3, AVG heeft de betrokkene het recht zijn toestemming te allen tijde in te trekken.
+
+$identifier_block
+
+Wilt u schriftelijk bevestigen dat de intrekking is vastgelegd, en het kenmerk $ref in de onderwerpregel laten staan?
+
+Met vriendelijke groet,
+$full_name

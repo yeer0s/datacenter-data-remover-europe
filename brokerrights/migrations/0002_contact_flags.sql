@@ -1,0 +1,1 @@
+ALTER TABLE broker_contacts ADD COLUMN offdomain INTEGER NOT NULL DEFAULT 0;

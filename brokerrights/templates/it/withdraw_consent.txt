@@ -1,0 +1,12 @@
+Subject: Revoca del consenso (articolo 7, paragrafo 3, del GDPR) [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+revoco ogni consenso che possa avere prestato al trattamento dei miei dati personali. Secondo l'articolo 7, paragrafo 3, del GDPR, l'interessato ha il diritto di revocare il proprio consenso in qualsiasi momento.
+
+$identifier_block
+
+Vi chiedo di confermare per iscritto che la revoca è stata registrata e di mantenere il riferimento $ref nell'oggetto.
+
+Cordiali saluti,
+$full_name

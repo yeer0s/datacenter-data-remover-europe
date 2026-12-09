@@ -1,0 +1,12 @@
+Subject: Widerruf der Einwilligung (Artikel 7 Absatz 3 DSGVO) [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+ich widerrufe jede Einwilligung, die ich möglicherweise zur Verarbeitung meiner personenbezogenen Daten erteilt habe. Nach Artikel 7 Absatz 3 DSGVO hat die betroffene Person das Recht, ihre Einwilligung jederzeit zu widerrufen.
+
+$identifier_block
+
+Bitte bestätigen Sie schriftlich, dass der Widerruf erfasst ist, und behalten Sie die Referenz $ref im Betreff bei.
+
+Mit freundlichen Grüßen
+$full_name

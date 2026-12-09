@@ -1,0 +1,11 @@
+Subject: Richiesta di accesso / cancellazione, rinviata all'indirizzo da voi indicato [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+Il $parent_sent_date ho inviato la richiesta qui sotto all'indirizzo $parent_to. La vostra risposta indicava questo indirizzo per tali richieste, quindi la invio qui.
+
+Cordiali saluti,
+$full_name
+
+----- La mia richiesta del $parent_sent_date -----
+$original_text

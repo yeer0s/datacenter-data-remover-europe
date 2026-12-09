@@ -1,0 +1,11 @@
+Subject: Verzoek om inzage / wissing, opnieuw verstuurd naar het door u genoemde adres [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Op $parent_sent_date heb ik het onderstaande verzoek gestuurd naar $parent_to. In uw antwoord is dit adres genoemd voor dergelijke verzoeken, daarom stuur ik het hierheen.
+
+Met vriendelijke groet,
+$full_name
+
+----- Mijn verzoek van $parent_sent_date -----
+$original_text

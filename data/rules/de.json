@@ -1,0 +1,101 @@
+{
+  "lang": "de",
+  "provenance": "adapted from delistd (MIT) classifier_eu patterns and auto-identity-remove (MIT) locale patterns, plus own phrases; see NOTICE.md",
+  "stopwords": ["der", "die", "das", "und", "ist", "nicht", "wir", "sie", "ihre", "ihr", "ihnen", "ich", "bitte", "für", "fuer", "mit", "von", "zu", "den", "dem", "ein", "eine", "auf", "daten", "unser", "keine", "wurden", "wurde", "werden", "haben", "ihrer", "ihren", "ihrem", "um", "bin", "im", "bis", "uns", "sich"],
+  "negations": ["nicht", "kein", "keine", "keinen", "keiner", "nie", "niemals", "ohne", "nicht mehr", "weder"],
+  "future_cues": ["werden", "wird", "werde", "innerhalb (?:eines monats|von \\d+ tagen|\\d+ (?:werktagen|tagen))", "sobald", "in kürze", "demnächst"],
+  "conditional_cues": ["falls", "wenn", "sofern", "soweit", "sollten sie"],
+  "classes": {
+    "acknowledged": [
+      {"id": "de.acknowledged.1", "re": "\\b(?:wir haben )?ihre (?:anfrage|nachricht|e-?mail) (?:erhalten|bekommen)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.acknowledged.2", "re": "\\b(?:eingang|empfang)s? ihrer (?:anfrage|nachricht|e-?mail)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.acknowledged.3", "re": "\\bvielen dank f(?:ü|ue|u)r ihre (?:anfrage|nachricht|e-?mail)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "de.acknowledged.4", "re": "\\bwir werden ihre\\b[^.]{0,30}?\\b(?:bearbeiten|beantworten|pr(?:ü|ue|u)fen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.acknowledged.5", "re": "\\b(?:werden|wird) (?:\\w+ ){0,3}?(?:gel(?:ö|oe|o)scht|entfernt)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "de.acknowledged.6", "re": "\\binnerhalb (?:eines monats|von (?:30|drei(?:ß|ss)ig|dreissig) tagen)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "de.acknowledged.7", "re": "\\beingangsbest(?:ä|ae|a)tigung\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.acknowledged.8", "re": "\\b(?:aktenzeichen|vorgangsnummer|ticket-?nummer)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "auto_reply": [
+      {"id": "de.auto_reply.1", "re": "\\bautomatische antwort\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.auto_reply.2", "re": "\\babwesenheits(?:notiz|nachricht)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.auto_reply.3", "re": "\\bich bin (?:derzeit |zur zeit |bis \\w+ )?(?:nicht im b(?:ü|ue|u)ro|abwesend|im urlaub)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.auto_reply.4", "re": "\\bdies ist eine automatisch(?:e|generierte) (?:antwort|nachricht|e-?mail)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.auto_reply.5", "re": "\\bb(?:ü|ue|u)ro (?:ist )?geschlossen\\b", "w": 2, "negation_sensitive": false},
+      {"id": "de.auto_reply.6", "re": "\\bbitte antworten sie nicht auf diese (?:nachricht|e-?mail)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "extension": [
+      {"id": "de.extension.1", "re": "\\bverl(?:ä|ae|a)ngern\\b[^.]{0,30}?\\b(?:frist|bearbeitungszeit)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.extension.2", "re": "\\bfrist\\b[^.]{0,30}?\\bverl(?:ä|ae|a)ngert\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.extension.3", "re": "\\b(?:weitere|zus(?:ä|ae|a)tzliche)n? (?:zwei|2|drei|3) monate\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.extension.4", "re": "\\bben(?:ö|oe|o)tigen (?:wir )?(?:noch )?(?:mehr zeit|weitere zeit|zus(?:ä|ae|a)tzliche zeit)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.extension.5", "re": "\\bkomplexit(?:ä|ae|a)t ihrer anfrage\\b[^.]{0,60}?\\b(?:frist|monat)", "w": 2, "negation_sensitive": false}
+    ],
+    "id_request": [
+      {"id": "de.id_request.1", "re": "\\b(?:senden|schicken|(?:ü|ue|u)bermitteln|(?:ü|ue|u)bersenden)\\b[^.]{0,40}?\\b(?:kopie|scan|foto|ablichtung)\\s+(?:ihres|ihrer|von ihrem)\\s+(?:\\w+\\s+){0,2}?(?:personalausweis(?:es)?|reisepass(?:es)?|ausweis(?:es)?|f(?:ü|ue|u)hrerschein(?:s)?|identit(?:ä|ae|a)tsnachweis(?:es)?)", "w": 3, "negation_sensitive": true},
+      {"id": "de.id_request.2", "re": "\\b(?:personalausweis|reisepass|ausweiskopie|lichtbildausweis)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "de.id_request.3", "re": "\\bidentit(?:ä|ae|a)tsnachweis\\b", "w": 2, "negation_sensitive": true},
+      {"id": "de.id_request.4", "re": "\\b(?:ausweisnummer|personalausweisnummer)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.id_request.5", "re": "\\bselfie\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.id_request.6", "re": "\\bamtliche[nr]? lichtbildausweis\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "more_info_request": [
+      {"id": "de.more_info_request.1", "re": "\\b(?:teilen sie uns|nennen sie uns|geben sie)\\b[^.]{0,30}?\\b(?:geburtsdatum|anschrift|adresse|telefonnummer)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.more_info_request.2", "re": "\\bbitte (?:best(?:ä|ae|a)tigen|nennen|geben)\\b[^.]{0,30}?\\b(?:geburtsdatum|postanschrift|anschrift|telefonnummer)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.more_info_request.3", "re": "\\bweitere (?:informationen|angaben|daten) (?:ben(?:ö|oe|o)tigen|erforderlich|ben(?:ö|oe|o)tigt)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.more_info_request.4", "re": "\\bben(?:ö|oe|o)tigen (?:wir )?(?:noch )?(?:weitere|zus(?:ä|ae|a)tzliche) (?:informationen|angaben)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.more_info_request.5", "re": "\\b(?:unzureichende|nicht ausreichende) (?:angaben|informationen)\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "use_form": [
+      {"id": "de.use_form.1", "re": "\\b(?:nutzen|verwenden|f(?:ü|ue|u)llen)(?: sie)?\\b[^.]{0,40}?\\b(?:online-?)?formular\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.use_form.2", "re": "\\b(?:nutzen|verwenden) sie\\b[^.]{0,40}?\\bportal\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.use_form.3", "re": "\\bsenden sie (?:uns )?keine e-?mail\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.use_form.4", "re": "\\b(?:anfragen|antr(?:ä|ae|a)ge)\\b[^.]{0,30}?\\b(?:nur|ausschlie(?:ß|ss)lich) (?:(?:ü|ue|u)ber|per) (?:unser|das)\\b[^.]{0,20}?\\b(?:formular|portal)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.use_form.5", "re": "\\b(?:betroffenenrechte|datenschutz)-?(?:portal|formular)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "verify_link": [
+      {"id": "de.verify_link.1", "re": "\\bklicken sie (?:auf )?(?:den |die |diesen )?(?:link|schaltfl(?:ä|ae|a)che|best(?:ä|ae|a)tigungslink)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.verify_link.2", "re": "\\bbest(?:ä|ae|a)tigen sie (?:ihre|ihren|ihr)\\b[^.]{0,20}?\\b(?:anfrage|e-?mail|antrag)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.verify_link.3", "re": "\\bbest(?:ä|ae|a)tigungs(?:link|mail|e-?mail|code)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "de.verify_link.4", "re": "\\bfolgen sie dem link\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.verify_link.5", "re": "\\bverifizierungs(?:link|e-?mail)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "moved": [
+      {"id": "de.moved.1", "re": "\\b(?:senden|richten|schicken|wenden)\\b[^.@]{0,80}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\s+(?:statt dessen|stattdessen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.moved.2", "re": "\\bneue (?:e-?mail-?)?adresse\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "de.moved.3", "re": "\\bbitte (?:richten|senden|schreiben|wenden)\\b[^.@]{0,60}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": true},
+      {"id": "de.moved.4", "re": "\\bstattdessen\\b[^@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false},
+      {"id": "de.moved.5", "re": "\\bpostfach wird nicht mehr\\b[^@]{0,80}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "de.moved.6", "re": "\\bab sofort\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false}
+    ],
+    "no_data": [
+      {"id": "de.no_data.1", "re": "\\b(?:wir )?(?:verarbeiten|speichern|haben|halten|besitzen) keine (?:personenbezogenen )?(?:daten|informationen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.no_data.2", "re": "\\bkeine (?:personenbezogenen )?daten (?:zu|(?:ü|ue|u)ber|von) ihnen (?:gespeichert|vorhanden|gefunden)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.no_data.3", "re": "\\bsie sind nicht in unserer datenbank\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.no_data.4", "re": "\\bkonnten (?:wir )?keine (?:daten|eintr(?:ä|ae|a)ge|informationen)\\b[^.]{0,30}?\\bfinden\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.no_data.5", "re": "\\b(?:nichts|keine (?:daten|eintr(?:ä|ae|a)ge))\\b[^.]{0,30}?\\bgefunden\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "data_provided": [
+      {"id": "de.data_provided.1", "re": "\\b(?:anbei|im anhang|beigef(?:ü|ue|u)gt)\\b[^.]{0,50}?\\b(?:kopie|daten|auskunft|(?:ü|ue|u)bersicht)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.data_provided.2", "re": "\\bkopie (?:ihrer|der) (?:personenbezogenen )?daten\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.data_provided.3", "re": "\\bdie (?:von uns )?(?:ü|ue|u)ber sie gespeicherten daten\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.data_provided.4", "re": "\\b(?:hiermit|anbei) erteilen wir (?:ihnen )?auskunft\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.data_provided.5", "re": "\\bauskunft (?:(?:ü|ue|u)ber|zu) (?:ihre|die)\\b[^.]{0,30}?\\bdaten\\b[^.]{0,30}?\\b(?:anbei|anhang|beigef(?:ü|ue|u)gt)\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "erasure_confirmed": [
+      {"id": "de.erasure_confirmed.1", "re": "\\bhaben (?:alle )?(?:ihre|die)(?: \\w+){0,3} daten (?:vollst(?:ä|ae|a)ndig |bereits |nun |erfolgreich )*(?:gel(?:ö|oe|o)scht|entfernt)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.erasure_confirmed.2", "re": "\\bihre (?:\\w+ )?daten (?:wurden|sind) (?:vollst(?:ä|ae|a)ndig |bereits |nun |erfolgreich |endg(?:ü|ue|u)ltig )*(?:gel(?:ö|oe|o)scht|entfernt)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.erasure_confirmed.3", "re": "\\bl(?:ö|oe|o)schung\\b[^.]{0,30}?\\b(?:vorgenommen|durchgef(?:ü|ue|u)hrt|abgeschlossen|erfolgt)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "de.erasure_confirmed.4", "re": "\\b(?:vollst(?:ä|ae|a)ndig|erfolgreich|endg(?:ü|ue|u)ltig) gel(?:ö|oe|o)scht\\b", "w": 2, "negation_sensitive": true},
+      {"id": "de.erasure_confirmed.5", "re": "\\bwurden (?:aus unseren systemen )?(?:gel(?:ö|oe|o)scht|entfernt)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "refused": [
+      {"id": "de.refused.1", "re": "\\b(?:k(?:ö|oe|o)nnen|d(?:ü|ue|u)rfen) (?:wir )?(?:ihrem|ihren|ihre|dem)\\b[^.]{0,40}?\\bnicht (?:entsprechen|nachkommen|l(?:ö|oe|o)schen|erf(?:ü|ue|u)llen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.refused.2", "re": "\\blehnen (?:wir )?(?:ihre|ihren|diese|den)\\b[^.]{0,30}?\\bab\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.refused.3", "re": "\\bnicht gel(?:ö|oe|o)scht\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.refused.4", "re": "\\bgesetzliche aufbewahrungs(?:pflichten|fristen)\\b[^.]{0,60}?\\b(?:entgegen|verhindern|verpflichtet)", "w": 3, "negation_sensitive": false},
+      {"id": "de.refused.5", "re": "\\b(?:offenkundig unbegr(?:ü|ue|u)ndet|offensichtlich unbegr(?:ü|ue|u)ndet|exzessiv)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "de.refused.6", "re": "\\bihr (?:antrag|ersuchen|anfrage) (?:wurde |ist )?(?:abgelehnt|zur(?:ü|ue|u)ckgewiesen)\\b", "w": 3, "negation_sensitive": false}
+    ]
+  }
+}

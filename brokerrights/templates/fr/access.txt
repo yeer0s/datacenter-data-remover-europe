@@ -1,0 +1,30 @@
+Subject: Demande d'accès à des données personnelles (article 15 du RGPD) [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+J'exerce mon droit d'accès au titre de l'article 15 du règlement (UE) 2016/679 (RGPD).$scope_sentence
+
+Je vous prie de confirmer si vous traitez ou non des données à caractère personnel me concernant. Si c'est le cas, je vous prie de me fournir :
+1. une copie des données à caractère personnel que vous traitez à mon sujet (article 15, paragraphe 3) ;
+2. les finalités du traitement (article 15, paragraphe 1, point a)) ;
+3. les catégories de données à caractère personnel concernées (article 15, paragraphe 1, point b)) ;
+4. les destinataires ou les catégories de destinataires auxquels les données ont été ou seront communiquées (article 15, paragraphe 1, point c)) ;
+5. la durée de conservation envisagée ou, à défaut, les critères utilisés pour la déterminer (article 15, paragraphe 1, point d)) ;
+6. lorsque les données n'ont pas été collectées auprès de moi, toute information disponible quant à leur source (article 15, paragraphe 1, point g)) ;
+7. l'existence d'une prise de décision automatisée, y compris un profilage, et, le cas échéant, des informations utiles concernant la logique sous-jacente (article 15, paragraphe 1, point h)).
+
+Si vous ne traitez pas de données à caractère personnel me concernant, je vous prie de le confirmer.
+
+Pour me retrouver dans vos systèmes, veuillez utiliser uniquement les identifiants suivants, et ne les utiliser que pour répondre à cette demande :
+$identifier_block
+
+Il s'agit d'une demande d'accès, et non d'une demande d'effacement. Je vous prie de ne pas supprimer de données avant d'y avoir répondu.
+
+L'article 12, paragraphe 3, du RGPD vous demande de fournir ces informations dans les meilleurs délais et, en tout état de cause, dans un délai d'un mois à compter de la réception de la demande.
+
+Si vous devez vérifier que cette demande émane de moi, veuillez écrire à $from_address ou à l'une des adresses électroniques ci-dessus. Je vous prie de ne pas demander de copie d'une pièce d'identité.
+
+Je vous prie de conserver la référence $ref dans l'objet de votre réponse.
+
+Cordialement,
+$full_name

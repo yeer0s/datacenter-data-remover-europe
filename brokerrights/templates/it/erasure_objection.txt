@@ -1,0 +1,21 @@
+Subject: Opposizione e richiesta di cancellazione (articoli 21 e 17 del GDPR) [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+questo messaggio fa seguito alla mia richiesta $parent_ref del $parent_sent_date.$scope_sentence
+
+1. Opposizione. Nella misura in cui trattate dati personali che mi riguardano per finalità di marketing diretto, compresa la profilazione connessa a tale marketing, mi oppongo ai sensi dell'articolo 21, paragrafo 2, del GDPR. Secondo l'articolo 21, paragrafo 3, qualora l'interessato si opponga al trattamento per finalità di marketing diretto, i dati personali non sono più oggetto di trattamento per tali finalità.
+
+2. Cancellazione. Chiedo la cancellazione di tutti i dati personali che mi riguardano ai sensi dell'articolo 17, paragrafo 1, del GDPR, in particolare la lettera c) e, se il vostro trattamento si basa sul consenso, la lettera b): revoco ogni consenso che possa avere prestato. Secondo l'articolo 7, paragrafo 3, l'interessato ha il diritto di revocare il proprio consenso in qualsiasi momento.
+
+3. Destinatari. Vi chiedo di comunicare la cancellazione a ciascun destinatario a cui avete comunicato i dati (articolo 19 del GDPR) e di indicarmi chi sono.
+
+4. Se non darete seguito a questa richiesta, l'articolo 12, paragrafo 4, del GDPR vi chiede di informarmi senza ritardo, e al più tardi entro un mese dal ricevimento della richiesta, dei motivi dell'inottemperanza e della possibilità di proporre reclamo a un'autorità di controllo e di proporre ricorso giurisdizionale.
+
+Gli identificativi interessati sono:
+$identifier_block
+
+Vi chiedo di confermare per iscritto quando la cancellazione è completata e di mantenere il riferimento $ref nell'oggetto.
+
+Cordiali saluti,
+$full_name

@@ -1,0 +1,11 @@
+Subject: Request for access / erasure, re-sent to the address you gave [$ref]
+
+To the data protection team of $broker_name,
+
+On $parent_sent_date I sent the request below to $parent_to. Your reply named this address for such requests, so I am sending it here.
+
+Kind regards,
+$full_name
+
+----- My request of $parent_sent_date -----
+$original_text

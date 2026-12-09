@@ -1,0 +1,18 @@
+Subject: Re: verifica dell'identità per la mia richiesta $parent_ref [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+Mi avete chiesto una prova di identità in relazione alla mia richiesta $parent_ref.
+
+L'articolo 12, paragrafo 6, del GDPR consente al titolare del trattamento che nutra ragionevoli dubbi circa l'identità della persona fisica che presenta la richiesta di richiedere ulteriori informazioni necessarie per confermare l'identità dell'interessato.
+
+Il Comitato europeo per la protezione dei dati osserva nelle sue linee guida 01/2022 sul diritto di accesso (punto 74) che l'uso di una copia di un documento di identità nel processo di autenticazione crea un rischio per la sicurezza dei dati personali. Osserva inoltre che il titolare può invece adottare una misura di sicurezza rapida ed efficace, ad esempio un'email o un SMS con link di conferma, domande di sicurezza o codici di conferma (punto 75). Aggiunge che il titolare non può richiedere più dati personali di quelli necessari per consentire tale autenticazione (punto 65).
+
+La mia richiesta è stata inviata da $from_address. Vi chiedo di verificarmi scrivendo a quell'indirizzo o a uno degli indirizzi qui sotto, e io confermerò. Non invierò la copia di un documento di identità.
+
+$identifier_block
+
+Vi chiedo di continuare a trattare la mia richiesta $parent_ref.
+
+Cordiali saluti,
+$full_name

@@ -1,0 +1,18 @@
+Subject: Re: identity verification for my request $parent_ref [$ref]
+
+To the data protection team of $broker_name,
+
+You asked me for proof of identity in connection with my request $parent_ref.
+
+Article 12(6) GDPR allows a controller that "has reasonable doubts concerning the identity of the natural person making the request" to request "additional information necessary to confirm the identity of the data subject".
+
+The European Data Protection Board says that "using a copy of an identity document as a part of the authentication process creates a risk for the security of personal data" (Guidelines 01/2022 on the right of access, para. 74), and that a controller may instead implement "a quick and effective security measure", for example "via e-mail or text message containing confirmation links, security questions or confirmation codes" (para. 75). It also says that the controller "cannot request more personal data than is necessary to enable this authentication" (para. 65).
+
+My request was sent from $from_address. Please verify me by writing to that address or to one of the addresses below, and I will confirm. I will not send a copy of an identity document.
+
+$identifier_block
+
+Please continue to handle my request $parent_ref.
+
+Kind regards,
+$full_name

@@ -1,0 +1,30 @@
+Subject: Antrag auf Auskunft über personenbezogene Daten (Artikel 15 DSGVO) [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+ich mache mein Auskunftsrecht nach Artikel 15 der Verordnung (EU) 2016/679 (DSGVO) geltend.$scope_sentence
+
+Bitte bestätigen Sie, ob Sie mich betreffende personenbezogene Daten verarbeiten. Falls ja, bitte ich um:
+1. eine Kopie der personenbezogenen Daten, die Sie über mich verarbeiten (Artikel 15 Absatz 3);
+2. die Verarbeitungszwecke (Artikel 15 Absatz 1 Buchstabe a);
+3. die Kategorien personenbezogener Daten, die verarbeitet werden (Artikel 15 Absatz 1 Buchstabe b);
+4. die Empfänger oder Kategorien von Empfängern, gegenüber denen die Daten offengelegt worden sind oder noch offengelegt werden (Artikel 15 Absatz 1 Buchstabe c);
+5. die geplante Speicherdauer oder, falls dies nicht möglich ist, die Kriterien für die Festlegung dieser Dauer (Artikel 15 Absatz 1 Buchstabe d);
+6. wenn die Daten nicht bei mir erhoben wurden, alle verfügbaren Informationen über ihre Herkunft (Artikel 15 Absatz 1 Buchstabe g);
+7. ob es eine automatisierte Entscheidungsfindung einschließlich Profiling gibt und, falls ja, aussagekräftige Informationen über die involvierte Logik (Artikel 15 Absatz 1 Buchstabe h).
+
+Falls Sie keine mich betreffenden personenbezogenen Daten verarbeiten, bitte ich Sie, dies zu bestätigen.
+
+Um mich in Ihren Systemen zu finden, verwenden Sie bitte nur die folgenden Kennungen, und verwenden Sie sie nur, um diesen Antrag zu beantworten:
+$identifier_block
+
+Dies ist ein Auskunftsantrag, kein Löschungsantrag. Bitte löschen Sie keine Daten, bevor Sie ihn beantwortet haben.
+
+Artikel 12 Absatz 3 DSGVO verlangt, dass Sie diese Informationen unverzüglich, in jedem Fall aber innerhalb eines Monats nach Eingang des Antrags zur Verfügung stellen.
+
+Wenn Sie bestätigen müssen, dass dieser Antrag von mir stammt, schreiben Sie bitte an $from_address oder an eine der oben genannten E-Mail-Adressen. Ich bitte Sie, keine Kopie eines Ausweisdokuments zu verlangen.
+
+Bitte behalten Sie die Referenz $ref im Betreff Ihrer Antwort bei.
+
+Mit freundlichen Grüßen
+$full_name

@@ -1,0 +1,102 @@
+{
+  "lang": "nl",
+  "provenance": "own phrases written for this pack (no upstream Dutch source); structure follows the other rule packs; see NOTICE.md",
+  "stopwords": ["de", "het", "een", "en", "van", "dat", "die", "niet", "wij", "we", "uw", "u", "uw gegevens", "is", "zijn", "voor", "met", "op", "te", "in", "aan", "geen", "worden", "werd", "zijn", "hebben", "heeft", "verzoek", "gegevens", "ons", "onze", "bij", "als", "maar", "dit", "deze", "naar", "om", "ook", "wordt"],
+  "negations": ["niet", "geen", "nooit", "zonder", "niets", "noch", "evenmin", "nergens"],
+  "future_cues": ["zullen", "zal", "worden binnenkort", "binnen", "binnenkort", "zodra", "nadat", "op korte termijn", "gaan we", "gaan wij"],
+  "conditional_cues": ["als", "indien", "mocht", "mochten", "tenzij", "in het geval dat", "voor zover"],
+  "classes": {
+    "acknowledged": [
+      {"id": "nl.acknowledged.1", "re": "\\bwij hebben uw (?:verzoek|aanvraag|bericht|e-?mail|mail|vraag) (?:in goede orde )?ontvangen\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.acknowledged.2", "re": "\\bbevestigen (?:hierbij )?de ontvangst van uw (?:verzoek|aanvraag|bericht|e-?mail|mail)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.acknowledged.3", "re": "\\bbedankt voor (?:uw|het)\\b[^.]{0,30}?\\b(?:bericht|verzoek|contact|e-?mail|mail)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.acknowledged.4", "re": "\\b(?:wij )?(?:nemen|zullen) (?:contact met u op|uw verzoek in behandeling|u antwoorden|zo spoedig mogelijk reageren)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.acknowledged.5", "re": "\\bzullen (?:\\w+ )?(?:worden )?(?:verwijderd|gewist|vernietigd)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.acknowledged.6", "re": "\\bbinnen (?:een|1) maand\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.acknowledged.7", "re": "\\b(?:dossiernummer|ticketnummer|referentienummer|zaaknummer|kenmerk)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.acknowledged.8", "re": "\\bwij (?:zullen u )?(?:dit )?(?:laten weten|bevestigen)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "auto_reply": [
+      {"id": "nl.auto_reply.1", "re": "\\bautomatisch(?:e)? (?:antwoord|reactie|bericht)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.auto_reply.2", "re": "\\b(?:buiten kantoor|afwezigheidsmelding|out of office)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.auto_reply.3", "re": "\\bik ben (?:momenteel |tijdelijk )?(?:afwezig|met vakantie|met verlof|niet aanwezig)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.auto_reply.4", "re": "\\bdit is een automatisch (?:bericht|gegenereerd)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.auto_reply.5", "re": "\\bantwoord (?:niet )?op dit (?:bericht|e-?mailadres)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.auto_reply.6", "re": "\\bik ben (?:weer )?(?:terug|bereikbaar) (?:op|vanaf)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "extension": [
+      {"id": "nl.extension.1", "re": "\\bverlengen (?:wij )?(?:de|deze) (?:antwoord)?termijn\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.extension.2", "re": "\\b(?:de )?termijn (?:wordt|is|zal worden) (?:verlengd|opgeschort|uitgesteld)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.extension.3", "re": "\\b(?:twee|2|drie|3) (?:extra|aanvullende|additionele) maanden\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.extension.4", "re": "\\b(?:hebben|hebben wij) (?:extra|meer|aanvullende) (?:tijd|termijn) nodig\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.extension.5", "re": "\\bcomplexiteit van uw (?:verzoek|aanvraag)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "nl.extension.6", "re": "\\bverlenging van (?:de|deze) (?:antwoord)?termijn\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "id_request": [
+      {"id": "nl.id_request.1", "re": "\\b(?:kopie|scan|foto) van (?:uw |een )?(?:\\w+ ){0,2}?(?:identiteitsbewijs|paspoort|identiteitskaart|rijbewijs|id-?kaart|legitimatiebewijs)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.id_request.2", "re": "\\b(?:identiteitsbewijs|paspoort|identiteitskaart|legitimatiebewijs|id-?kaart)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "nl.id_request.3", "re": "\\b(?:burgerservicenummer|bsn|paspoortnummer|rijbewijsnummer)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.id_request.4", "re": "\\bselfie\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.id_request.5", "re": "\\buw identiteit (?:te )?(?:verifi[ëe]ren|controleren|bevestigen)\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "more_info_request": [
+      {"id": "nl.more_info_request.1", "re": "\\b(?:geef|vermeld|bevestig|verstrek|vul)\\b[^.]{0,30}?\\b(?:geboortedatum|postadres|adres|telefoonnummer)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.more_info_request.2", "re": "\\b(?:aanvullende|extra|nadere|meer) (?:informatie|gegevens)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.more_info_request.3", "re": "\\b(?:onvoldoende|onvolledige) (?:informatie|gegevens)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.more_info_request.4", "re": "\\bwij hebben (?:meer informatie|aanvullende gegevens|nadere toelichting|opheldering) nodig\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.more_info_request.5", "re": "\\bverzoeken wij u (?:om )?(?:te )?(?:specificeren|vermelden|aan te geven|door te geven)\\b", "w": 1, "negation_sensitive": true}
+    ],
+    "use_form": [
+      {"id": "nl.use_form.1", "re": "\\b(?:gebruik|vul|maak gebruik van)\\b[^.]{0,40}?\\b(?:formulier|portaal|webformulier)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.use_form.2", "re": "\\b(?:via|door middel van|met behulp van) (?:ons|het|onze) (?:portaal|formulier|webformulier)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.use_form.3", "re": "\\bwij accepteren geen\\b[^.]{0,40}?\\b(?:e-?mail|mail|e-?mails)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.use_form.4", "re": "\\b(?:online|digitaal|elektronisch) formulier\\b", "w": 2, "negation_sensitive": true},
+      {"id": "nl.use_form.5", "re": "\\b(?:privacyportaal|privacyformulier|privacy-?portal)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "verify_link": [
+      {"id": "nl.verify_link.1", "re": "\\bklik (?:op )?(?:de |deze |onderstaande )?(?:link|knop|koppeling)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.verify_link.2", "re": "\\bbevestig uw\\b[^.]{0,20}?\\b(?:verzoek|aanvraag|e-?mail|mailadres|e-?mailadres)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.verify_link.3", "re": "\\b(?:bevestigings|verificatie|validatie)link\\b", "w": 2, "negation_sensitive": true},
+      {"id": "nl.verify_link.4", "re": "\\bdoor (?:op )?(?:de|deze) link te klikken\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.verify_link.5", "re": "\\bom uw (?:verzoek|aanvraag|e-?mailadres|adres) te (?:bevestigen|valideren|verifi[ëe]ren)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "nl.verify_link.6", "re": "\\b(?:bevestigingscode|verificatiecode)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "moved": [
+      {"id": "nl.moved.1", "re": "\\b(?:stuur|verstuur|richt|mail|schrijf)\\b[^.@]{0,80}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\s+(?:in plaats daarvan|liever|i\\.p\\.v\\.)", "w": 3, "negation_sensitive": false},
+      {"id": "nl.moved.2", "re": "\\bnieuw (?:e-?mail)?adres\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "nl.moved.3", "re": "\\bstuur (?:uw verzoek|uw bericht|uw e-?mail) (?:alstublieft |a\\.u\\.b\\. )?(?:naar|aan)\\b[^.@]{0,60}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": true},
+      {"id": "nl.moved.4", "re": "\\bin plaats daarvan\\b,?[^@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false},
+      {"id": "nl.moved.5", "re": "\\bdeze (?:mailbox|inbox|e-?mailbox) wordt niet meer (?:gelezen|gebruikt|bijgehouden)\\b[^@]{0,80}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "nl.moved.6", "re": "\\bvanaf nu\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false}
+    ],
+    "no_data": [
+      {"id": "nl.no_data.1", "re": "\\bwij (?:verwerken|bewaren|hebben|beschikken over) geen (?:enkele )?(?:gegevens|persoonsgegevens|informatie)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.no_data.2", "re": "\\bgeen (?:enkel )?(?:gegeven|gegevens|dossier|record)\\b[^.]{0,30}?\\b(?:over u|van u|op uw naam|betreffende u)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.no_data.3", "re": "\\bwij (?:hebben|konden) (?:geen|niets|geen enkele)\\b[^.]{0,30}?\\b(?:gegevens|dossier|record|informatie)\\b[^.]{0,20}?\\b(?:gevonden|vinden|aantreffen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.no_data.4", "re": "\\bu (?:komt|staat) niet (?:voor )?in (?:onze|ons)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.no_data.5", "re": "\\bgeen (?:account|dossier|registratie|record)\\b[^.]{0,20}?\\b(?:gevonden|aangetroffen|bekend)\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "data_provided": [
+      {"id": "nl.data_provided.1", "re": "\\b(?:vindt u|treft u|ontvangt u)\\b[^.]{0,40}?\\b(?:bijgevoegd|in de bijlage|als bijlage|hieronder)\\b[^.]{0,50}?\\b(?:gegevens|kopie|informatie)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.data_provided.2", "re": "\\bkopie van uw (?:persoons)?gegevens\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.data_provided.3", "re": "\\bde gegevens (?:die wij )?(?:verwerken|bewaren|van u hebben)\\b[^.]{0,30}?\\b(?:bijgevoegd|in de bijlage|als bijlage)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.data_provided.4", "re": "\\b(?:bijgevoegd|in de bijlage|als bijlage)\\b[^.]{0,40}?\\b(?:uw gegevens|kopie)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.data_provided.5", "re": "\\bexport van uw (?:persoons)?gegevens\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "erasure_confirmed": [
+      {"id": "nl.erasure_confirmed.1", "re": "\\buw (?:persoons)?gegevens zijn (?:definitief |volledig |inmiddels )?(?:verwijderd|gewist|vernietigd)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.erasure_confirmed.2", "re": "\\bwij hebben (?:uw (?:persoons)?gegevens )?(?:reeds |definitief |volledig )?(?:verwijderd|gewist|vernietigd)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.erasure_confirmed.3", "re": "\\bde (?:verwijdering|wissing|vernietiging) (?:van uw gegevens )?is (?:voltooid|uitgevoerd|afgerond|bevestigd)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "nl.erasure_confirmed.4", "re": "\\b(?:definitief|met succes) (?:verwijderd|gewist)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "nl.erasure_confirmed.5", "re": "\\bwij bewaren (?:uw gegevens )?niet meer\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "refused": [
+      {"id": "nl.refused.1", "re": "\\bwij (?:kunnen|mogen|zijn niet in staat)\\b[^.]{0,5}?\\b(?:niet|om)\\b[^.]{0,20}?\\b(?:verwijderen|wissen|voldoen|behandelen|beantwoorden|inwilligen)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.refused.2", "re": "\\b(?:wij )?(?:weigeren|wijzen (?:uw verzoek )?af|honoreren (?:uw verzoek )?niet)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.refused.3", "re": "\\buw (?:verzoek|aanvraag) (?:is|wordt) (?:afgewezen|geweigerd|niet ingewilligd)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.refused.4", "re": "\\b(?:kennelijk )?(?:ongegrond|onredelijk)\\b[^.]{0,20}?\\b(?:verzoek|excessief)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.refused.5", "re": "\\bwettelijke (?:plicht|verplichting)\\b[^.]{0,60}?\\b(?:belet|verplicht ons|bewaren)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "nl.refused.6", "re": "\\bzijn niet (?:verwijderd|gewist)\\b", "w": 3, "negation_sensitive": false}
+    ]
+  }
+}

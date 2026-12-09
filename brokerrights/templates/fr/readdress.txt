@@ -1,0 +1,11 @@
+Subject: Demande d'accès / d'effacement, renvoyée à l'adresse que vous avez indiquée [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Le $parent_sent_date, j'ai envoyé la demande ci-dessous à l'adresse $parent_to. Votre réponse a indiqué cette adresse pour ce type de demandes ; je l'envoie donc ici.
+
+Cordialement,
+$full_name
+
+----- Ma demande du $parent_sent_date -----
+$original_text

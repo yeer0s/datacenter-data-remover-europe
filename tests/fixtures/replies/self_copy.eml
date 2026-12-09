@@ -1,0 +1,11 @@
+From: Pessoa Exemplo <person@example.org>
+To: dpo@pt-people.example
+Subject: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=example.org; dkim=pass header.d=example.org; spf=pass smtp.mailfrom=example.org
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Request text omitted.

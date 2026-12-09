@@ -1,0 +1,30 @@
+Subject: Verzoek om inzage in persoonsgegevens (artikel 15 AVG) [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Ik maak gebruik van mijn recht op inzage op grond van artikel 15 van Verordening (EU) 2016/679 (AVG).$scope_sentence
+
+Wilt u bevestigen of u persoonsgegevens over mij verwerkt? Zo ja, dan verzoek ik u mij te verstrekken:
+1. een kopie van de persoonsgegevens die u over mij verwerkt (artikel 15, lid 3);
+2. de verwerkingsdoeleinden (artikel 15, lid 1, onder a);
+3. de betrokken categorieën van persoonsgegevens (artikel 15, lid 1, onder b);
+4. de ontvangers of categorieën van ontvangers aan wie de gegevens zijn of worden verstrekt (artikel 15, lid 1, onder c);
+5. de voorziene bewaartermijn of, als dat niet mogelijk is, de criteria om die termijn te bepalen (artikel 15, lid 1, onder d);
+6. wanneer de gegevens niet bij mij zijn verzameld, alle beschikbare informatie over de bron daarvan (artikel 15, lid 1, onder g);
+7. of er sprake is van geautomatiseerde besluitvorming, met inbegrip van profilering, en zo ja, nuttige informatie over de onderliggende logica (artikel 15, lid 1, onder h).
+
+Verwerkt u geen persoonsgegevens over mij, dan verzoek ik u dat te bevestigen.
+
+Gebruik om mij in uw systemen te vinden alleen de volgende identificatiegegevens, en gebruik ze alleen om dit verzoek te beantwoorden:
+$identifier_block
+
+Dit is een verzoek om inzage, geen verzoek om gegevenswissing. Wilt u geen gegevens wissen voordat u dit verzoek hebt beantwoord?
+
+Artikel 12, lid 3, AVG vraagt u deze informatie onverwijld en in ieder geval binnen een maand na ontvangst van het verzoek te verstrekken.
+
+Moet u bevestigen dat dit verzoek van mij afkomstig is, schrijf dan naar $from_address of naar een van de e-mailadressen hierboven. Ik verzoek u niet te vragen om een kopie van een identiteitsbewijs.
+
+Wilt u het kenmerk $ref in de onderwerpregel van uw antwoord laten staan?
+
+Met vriendelijke groet,
+$full_name

@@ -1,0 +1,12 @@
+Subject: Objection to direct marketing (GDPR Article 21) [$ref]
+
+To the data protection team of $broker_name,
+
+To the extent that you process personal data concerning me for direct marketing purposes, including profiling related to it, I object under Article 21(2) GDPR. Article 21(3) provides: "Where the data subject objects to processing for direct marketing purposes, the personal data shall no longer be processed for such purposes."
+
+$identifier_block
+
+Please confirm in writing that you have stopped processing my personal data for direct marketing, and keep the reference $ref in the subject line.
+
+Kind regards,
+$full_name

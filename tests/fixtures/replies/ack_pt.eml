@@ -1,0 +1,18 @@
+From: Privacy Team <privacy@pt-people.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Pedido de acesso [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-ack_pt@pt-people.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=pt-people.example; dkim=pass header.d=pt-people.example; spf=pass smtp.mailfrom=pt-people.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Bom dia,
+
+recebemos o seu pedido e vamos responder dentro do prazo legal.
+
+Cumprimentos,
+Equipa de Privacidade

@@ -1,0 +1,11 @@
+Subject: Antrag auf Auskunft / Löschung, erneut an die von Ihnen genannte Adresse gesendet [$ref]
+
+An das Datenschutzteam von $broker_name,
+
+Am $parent_sent_date habe ich den untenstehenden Antrag an $parent_to geschickt. In Ihrer Antwort wurde diese Adresse für solche Anträge genannt, deshalb sende ich ihn hierher.
+
+Mit freundlichen Grüßen
+$full_name
+
+----- Mein Antrag vom $parent_sent_date -----
+$original_text

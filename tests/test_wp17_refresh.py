@@ -1,0 +1,345 @@
+"""Tests for WP17: upstream list refresh.
+
+``TestUpstreamParse`` covers the WP17a parsers; the refresh step (WP17b) adds
+``TestRefresh`` to this file.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as _dt
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from brokerrights import brokers, cli, config, db, normalise, paths, refresh, routine, safety, subjects, util
+from tests import helpers
+
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "upstream"
+SEED_KEYS = {
+    "id", "name", "domains", "country", "scope", "scope_reason", "categories",
+    "language", "contacts", "sources", "dropped_touched",
+}
+CONTACT_KEYS = {"kind", "value", "status", "source", "licence", "offdomain", "shared_with"}
+
+
+def _delistd():
+    return normalise.records_from_delistd((UPSTREAM / "delistd-brokers.yaml").read_text(encoding="utf-8"))
+
+
+def _fck():
+    return normalise.records_from_fck((UPSTREAM / "fck-more_brokers.json").read_text(encoding="utf-8"))
+
+
+class TestUpstreamParse(unittest.TestCase):
+    def test_delistd_count_and_seed_shape(self):
+        records = _delistd()
+        self.assertEqual(len(records), 6)
+        for record in records:
+            self.assertEqual(set(record), SEED_KEYS)
+            for contact in record["contacts"]:
+                self.assertEqual(set(contact), CONTACT_KEYS)
+        self.assertEqual(
+            [r["id"] for r in records],
+            ["alpha-lists", "beta-search", "gamma-global", "delta-us", "epsilon-form", "zeta-person"],
+        )
+
+    def test_delistd_scope_and_contacts(self):
+        by_id = {r["id"]: r for r in _delistd()}
+        alpha = by_id["alpha-lists"]
+        self.assertEqual(alpha["scope"], "in_scope")
+        self.assertEqual(alpha["domains"], ["alpha-lists.example"])
+        self.assertEqual(
+            [(c["kind"], c["value"]) for c in alpha["contacts"]],
+            [("privacy_email", "privacy@alpha-lists.example"), ("form_url", "https://alpha-lists.example/optout")],
+        )
+        self.assertEqual(alpha["sources"][0]["researched"], "2026-11-20")
+        self.assertEqual(by_id["beta-search"]["country"], "PT")
+        self.assertEqual(by_id["beta-search"]["language"], "pt")
+        self.assertEqual(by_id["beta-search"]["contacts"][0]["kind"], "dpo_email")
+        self.assertEqual(by_id["gamma-global"]["scope"], "unknown_scope")
+        self.assertEqual(by_id["gamma-global"]["name"], "Gamma 'Global' Ltd")
+        self.assertEqual(by_id["delta-us"]["scope"], "out_of_scope")
+        self.assertEqual(by_id["epsilon-form"]["scope"], "in_scope")
+        self.assertEqual([c["kind"] for c in by_id["epsilon-form"]["contacts"]], ["form_url"])
+
+    def test_delistd_personal_mailbox_dropped(self):
+        zeta = {r["id"]: r for r in _delistd()}["zeta-person"]
+        self.assertEqual(zeta["contacts"], [])
+
+    def test_contacts_are_never_active(self):
+        for record in _delistd() + _fck():
+            for contact in record["contacts"]:
+                self.assertIn(contact["status"], ("quarantined", "dead_candidate"))
+                self.assertTrue(contact["source"].startswith("upstream:"))
+                self.assertEqual(contact["licence"], "MIT")
+
+    def test_fck_count_and_seed_shape(self):
+        records = _fck()
+        self.assertEqual(len(records), 5)
+        for record in records:
+            self.assertEqual(set(record), SEED_KEYS)
+        self.assertEqual(
+            [r["id"] for r in records],
+            ["d-eta-data-example", "d-theta-lists-example", "d-iota-marketing-example",
+             "d-kappa-dead-example", "d-lambda-b2b-example"],
+        )
+        self.assertEqual(records[0]["sources"][0]["path"],
+                         "src/fuck_data_brokers/data/more_brokers.json#brokers[0]")
+
+    def test_fck_scope_country_and_categories(self):
+        by_id = {r["id"]: r for r in _fck()}
+        self.assertEqual(by_id["d-eta-data-example"]["scope"], "in_scope")
+        self.assertEqual(by_id["d-theta-lists-example"]["country"], "GB")
+        self.assertEqual(by_id["d-theta-lists-example"]["scope"], "in_scope")
+        self.assertEqual(by_id["d-iota-marketing-example"]["scope"], "unknown_scope")
+        lambda_ = by_id["d-lambda-b2b-example"]
+        self.assertEqual(lambda_["country"], "CH")
+        self.assertEqual(lambda_["language"], "de")
+        self.assertEqual(lambda_["categories"], ["business"])
+        self.assertEqual(by_id["d-eta-data-example"]["categories"], ["broker"])
+
+    def test_fck_dead_address_is_dead_candidate(self):
+        kappa = {r["id"]: r for r in _fck()}["d-kappa-dead-example"]
+        self.assertEqual([(c["value"], c["status"]) for c in kappa["contacts"]],
+                         [("old@kappa-dead.example", "dead_candidate")])
+
+    def test_same_domain_gets_distinct_ids(self):
+        text = (
+            "brokers:\n"
+            "  - name: One Co\n    email: privacy@same.example\n    website: https://same.example\n    region: eu\n"
+            "  - name: Two Co\n    email: privacy@same.example\n    website: https://same.example\n    region: eu\n"
+        )
+        self.assertEqual([r["id"] for r in normalise.records_from_delistd(text)],
+                         ["d-same-example", "d-same-example-2"])
+
+    def test_bad_input_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            normalise.records_from_fck("not json")
+        with self.assertRaises(ValueError):
+            normalise.records_from_fck('{"nothing": []}')
+        with self.assertRaises(ValueError):
+            normalise.records_from_delistd("brokers:\n  - name: X\n  ???\n")
+
+
+def _yaml(rows):
+    """A delistd-shaped file; each row is ``(id, email)`` for an invented ``.example`` broker."""
+    lines = ["brokers:"]
+    for broker_id, email in rows:
+        lines += [f"  - id: {broker_id}", f"    name: {broker_id.title()} Ltd"]
+        if email:
+            lines.append(f"    email: {email}")
+        lines += [f"    website: https://{broker_id}.example", "    region: eu", "    category: marketing"]
+    return "\n".join(lines) + "\n"
+
+
+ALPHA = "alpha-lists"
+BETA = "beta-search"
+BASE_ROWS = [(ALPHA, f"privacy@{ALPHA}.example"), (BETA, f"privacy@{BETA}.example")]
+
+
+class TestRefresh(unittest.TestCase):
+    """WP17b: ``refresh.run``, ``refresh diff`` and the held-for-a-human rules."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        env = helpers.clean_env(BR_HOME=str(self.home))
+        env.__enter__()
+        self.addCleanup(env.__exit__, None, None, None)
+        paths.ensure_home()
+        helpers.enable_test_mode(self.home)
+        safety.write_default_safety()
+        self.conn = db.connect()
+        self.addCleanup(self.conn.close)
+        db.migrate(self.conn)
+        self.cfg = config.load_config()
+
+    # -- builders -----------------------------------------------------------
+    def _broker(self, broker_id, domains, *, contacts=(), repo=None):
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO brokers (id, name, domains_json, scope, scope_reason, language, enabled, "
+            "first_seen, updated_at) VALUES (?, ?, ?, 'in_scope', 'test', 'en', 1, ?, ?)",
+            (broker_id, broker_id, util.canonical_json(domains), now, now))
+        for kind, value, status in contacts:
+            self.conn.execute(
+                "INSERT INTO broker_contacts (broker_id, kind, value, status, source, licence, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'seed:delistd', 'MIT', ?, ?)",
+                (broker_id, kind, value, status, now, now))
+        if repo:
+            self.conn.execute(
+                "INSERT INTO broker_sources (broker_id, repo, path, licence) VALUES (?, ?, 'x', 'MIT')",
+                (broker_id, repo))
+
+    def _refresh(self, rows, *, today=None, min_records=2):
+        upstreams = [{"id": "delistd", "url": "https://upstream.example/brokers.yaml",
+                      "format": "delistd-yaml", "licence": "MIT", "min_records": min_records}]
+        text = _yaml(rows).encode("utf-8")
+        return refresh.run(self.conn, fetch=lambda url: text, today=today or util.today_local(),
+                           upstreams=upstreams)
+
+    def _contacts(self, broker_id):
+        return {r["value"]: r for r in self.conn.execute(
+            "SELECT * FROM broker_contacts WHERE broker_id = ? ORDER BY id", (broker_id,))}
+
+    def _tasks(self, kind, broker_id=None):
+        sql, args = "SELECT * FROM human_tasks WHERE kind = ? AND status = 'open'", [kind]
+        if broker_id:
+            sql, args = sql + " AND broker_id = ?", args + [broker_id]
+        return self.conn.execute(sql + " ORDER BY id", args).fetchall()
+
+    def _eligible(self):
+        return [r["id"] for r in brokers.eligible_brokers(self.conn, self.cfg)]
+
+    def _count(self, table):
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    # -- 1 ------------------------------------------------------------------
+    def test_new_broker_is_held_until_a_human_includes_it(self):
+        result = self._refresh(BASE_ROWS)
+        self.assertEqual(result["upstreams"]["delistd"]["status"], "ok")
+        broker = self.conn.execute("SELECT * FROM brokers WHERE id = ?", (ALPHA,)).fetchone()
+        self.assertEqual((broker["enabled"], broker["scope"]), (0, "in_scope"))
+        self.assertIsNone(broker["quarantine_until"])
+        contacts = self._contacts(ALPHA)
+        self.assertEqual({c["status"] for c in contacts.values()}, {"quarantined"})
+        self.assertEqual({c["source"] for c in contacts.values()}, {"upstream:delistd"})
+        self.assertEqual(len(self._tasks("new_broker", ALPHA)), 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM receipts WHERE kind = 'upstream_snapshot'").fetchone()[0], 1)
+        self.assertEqual(self._eligible(), [])
+
+        later = util.today_local() + _dt.timedelta(days=30)
+        os.environ["BR_TODAY"] = later.isoformat()
+        self._refresh(BASE_ROWS, today=later)
+        self.assertEqual(self._eligible(), [])
+        self.assertEqual(len(self._tasks("new_broker", ALPHA)), 1)
+
+        subjects.add(self.conn, "me", "Pessoa Exemplo", "PT", ["person@example.org"])
+        ctx = routine.RunContext(
+            conn=self.conn, cfg=self.cfg, safety=safety.load_safety(), send=False,
+            today=later, run_id=0,
+            usable_subjects=self.conn.execute("SELECT * FROM subjects").fetchall())
+        self.assertEqual(routine.plan_new(ctx)["cases"], 0)
+        self.assertEqual(self._count("cases"), 0)
+
+        with helpers.human_gate_passes():
+            code = cli.main(["brokers", "include", ALPHA, "--json"])
+        self.assertEqual(code, 0)
+        self.assertIn(ALPHA, self._eligible())
+        self.assertEqual(self._contacts(ALPHA)[f"privacy@{ALPHA}.example"]["status"], "active")
+
+    # -- 2 ------------------------------------------------------------------
+    def test_changed_email_with_open_case_is_quarantined_and_tasked(self):
+        self._broker(ALPHA, [f"{ALPHA}.example"],
+                     contacts=[("privacy_email", f"old@{ALPHA}.example", "active")])
+        subject_id = subjects.add(self.conn, "me", "Pessoa Exemplo", "PT", ["person@example.org"])
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO cases (ref, subject_id, broker_id, round, stage, opened_at, updated_at) "
+            "VALUES ('BR-TESTCASE', ?, ?, 1, 'access_sent', ?, ?)", (subject_id, ALPHA, now, now))
+        self._refresh(BASE_ROWS)
+        contacts = self._contacts(ALPHA)
+        self.assertEqual(contacts[f"old@{ALPHA}.example"]["status"], "active")
+        self.assertEqual(contacts[f"privacy@{ALPHA}.example"]["status"], "quarantined")
+        (task,) = self._tasks("contact_change", ALPHA)
+        payload = json.loads(task["payload_json"])
+        self.assertEqual(payload["new_value"], f"privacy@{ALPHA}.example")
+        self.assertEqual(payload["old_values"], [f"old@{ALPHA}.example"])
+        self.assertEqual(payload["open_cases"], ["BR-TESTCASE"])
+
+    # -- 3 ------------------------------------------------------------------
+    def test_new_email_on_a_foreign_domain_is_quarantined_off_domain(self):
+        self._broker(ALPHA, [f"{ALPHA}.example"],
+                     contacts=[("privacy_email", f"privacy@{ALPHA}.example", "active")])
+        self._refresh([(ALPHA, "privacy@elsewhere.example"), BASE_ROWS[1]])
+        row = self._contacts(ALPHA)["privacy@elsewhere.example"]
+        self.assertEqual((row["status"], row["offdomain"]), ("quarantined", 1))
+        (task,) = self._tasks("contact_change", ALPHA)
+        self.assertEqual(json.loads(task["payload_json"])["note"], "off-domain")
+
+    # -- 4 ------------------------------------------------------------------
+    def test_too_few_records_abort_the_upstream(self):
+        rows = [(f"broker-{n}", f"privacy@broker-{n}.example") for n in range(10)]
+        result = self._refresh(rows, min_records=20)
+        self.assertEqual(result["upstreams"]["delistd"]["status"], "aborted")
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertEqual(self._count("brokers"), 0)
+        self.assertEqual(self._count("human_tasks"), 0)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM list_health_events WHERE kind = 'refresh_aborted'").fetchone()[0], 1)
+        self.assertIsNone(db.meta_get(self.conn, "last_refresh"))
+
+        db.meta_set(self.conn, "upstream_count:delistd", "100")  # a shrink to under half
+        result = self._refresh(rows, min_records=2)
+        self.assertEqual(result["upstreams"]["delistd"]["status"], "aborted")
+        self.assertEqual(self._count("brokers"), 0)
+
+    # -- 5 ------------------------------------------------------------------
+    def test_broker_missing_upstream_is_kept_and_enabled(self):
+        self._broker("gamma-global", ["gamma-global.example"], repo="delistd",
+                     contacts=[("privacy_email", "privacy@gamma-global.example", "active")])
+        self._refresh(BASE_ROWS)
+        self._refresh(BASE_ROWS)
+        row = self.conn.execute("SELECT enabled FROM brokers WHERE id = 'gamma-global'").fetchone()
+        self.assertEqual(row["enabled"], 1)
+        self.assertEqual(self._contacts("gamma-global")["privacy@gamma-global.example"]["status"], "active")
+        events = self.conn.execute(
+            "SELECT * FROM list_health_events WHERE kind = 'upstream_removed'").fetchall()
+        self.assertEqual([e["broker_id"] for e in events], ["gamma-global"])
+
+    # -- 6 ------------------------------------------------------------------
+    def test_refresh_diff_writes_nothing(self):
+        self._broker(ALPHA, [f"{ALPHA}.example"],
+                     contacts=[("privacy_email", f"old@{ALPHA}.example", "active")])
+        tables = ("brokers", "broker_contacts", "human_tasks", "list_health_events", "receipts", "meta")
+        before = {t: self._count(t) for t in tables}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["refresh", "diff", "--file", str(UPSTREAM / "delistd-brokers.yaml"),
+                             "--upstream", "delistd", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())["data"]
+        self.assertIn("beta-search", [b["id"] for b in data["new_brokers"]])
+        self.assertEqual([(c["broker_id"], c["value"]) for c in data["changed_contacts"]],
+                         [(ALPHA, "privacy@alpha-lists.example"),
+                          (ALPHA, "https://alpha-lists.example/optout")])
+        self.assertIn("min_records", data["would_abort"])
+        self.assertEqual({t: self._count(t) for t in tables}, before)
+
+    # -- 7 ------------------------------------------------------------------
+    def test_changed_email_without_a_case_never_replaces_the_old_one(self):
+        self._broker(ALPHA, [f"{ALPHA}.example"],
+                     contacts=[("privacy_email", f"old@{ALPHA}.example", "active")])
+        self._refresh(BASE_ROWS)
+        contacts = self._contacts(ALPHA)
+        self.assertEqual(contacts[f"old@{ALPHA}.example"]["status"], "active")
+        self.assertEqual(contacts[f"privacy@{ALPHA}.example"]["status"], "quarantined")
+        self.assertEqual(len(self._tasks("contact_change", ALPHA)), 1)
+        self.assertEqual(brokers.pick_contact(self.conn, ALPHA)["value"], f"old@{ALPHA}.example")
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM broker_contacts WHERE status = 'replaced'").fetchone()[0], 0)
+
+    # -- 8 ------------------------------------------------------------------
+    def test_domains_of_an_existing_broker_are_frozen(self):
+        self._broker(ALPHA, [f"{ALPHA}.example"],
+                     contacts=[("privacy_email", f"privacy@{ALPHA}.example", "active")])
+        self._refresh([(ALPHA, "privacy@evil.example"), BASE_ROWS[1]])
+        row = self.conn.execute("SELECT domains_json FROM brokers WHERE id = ?", (ALPHA,)).fetchone()
+        self.assertEqual(json.loads(row["domains_json"]), [f"{ALPHA}.example"])
+        contact = self._contacts(ALPHA)["privacy@evil.example"]
+        self.assertEqual((contact["status"], contact["offdomain"]), ("quarantined", 1))
+        (task,) = self._tasks("contact_change", ALPHA)
+        payload = json.loads(task["payload_json"])
+        self.assertEqual(payload["note"], "off-domain")
+        self.assertEqual(payload["new_domains"], ["evil.example"])
+        self.assertEqual(brokers.pick_contact(self.conn, ALPHA)["value"], f"privacy@{ALPHA}.example")
+
+
+if __name__ == "__main__":
+    unittest.main()

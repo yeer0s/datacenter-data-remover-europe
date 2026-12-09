@@ -1,0 +1,19 @@
+À $authority_name,
+
+Participação ao abrigo do artigo 77.º, n.º 1, do RGPD
+
+O meu nome é $full_name. O meu email de contacto é $contact_email. Sou o titular dos dados e apresento esta participação à autoridade de controlo do Estado-Membro da minha residência habitual.
+
+A empresa visada é $broker_name (domínios: $broker_domains). Escrevi-lhe para: $broker_address
+
+Os factos, por ordem cronológica:
+
+$facts
+
+Peço à autoridade que examine estes factos.
+
+Seguem em anexo os emails enviados e recebidos e o registo das respetivas verificações de integridade.
+
+Com os melhores cumprimentos,
+$full_name
+$today

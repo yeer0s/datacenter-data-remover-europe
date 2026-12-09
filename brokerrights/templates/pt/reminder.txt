@@ -1,0 +1,13 @@
+Subject: Lembrete: o meu pedido $parent_ref, de $parent_sent_date [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Em $parent_sent_date enviei-vos o pedido abaixo (referência $parent_ref) para $parent_to. Não recebi uma resposta substancial. Segundo os meus cálculos, o prazo do artigo 12.º, n.º 3, do RGPD terminou em $due_date.
+
+Esta mensagem é um lembrete desse pedido. Não é um novo pedido.
+
+Com os melhores cumprimentos,
+$full_name
+
+----- O meu pedido de $parent_sent_date -----
+$original_text

@@ -1,0 +1,12 @@
+Subject: Withdrawal of consent (GDPR Article 7(3)) [$ref]
+
+To the data protection team of $broker_name,
+
+I withdraw any consent I may have given to the processing of my personal data. Article 7(3) provides that the data subject "shall have the right to withdraw his or her consent at any time".
+
+$identifier_block
+
+Please confirm in writing that the withdrawal is recorded, and keep the reference $ref in the subject line.
+
+Kind regards,
+$full_name

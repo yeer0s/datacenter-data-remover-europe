@@ -1,0 +1,18 @@
+Subject: Re: verificación de identidad para mi solicitud $parent_ref [$ref]
+
+Al equipo de protección de datos de $broker_name:
+
+Me han pedido un justificante de identidad en relación con mi solicitud $parent_ref.
+
+El artículo 12, apartado 6, del RGPD permite que el responsable, cuando tenga dudas razonables en relación con la identidad de la persona que presenta la solicitud, pueda solicitar que se facilite la información adicional necesaria para confirmar la identidad del interesado.
+
+El Comité Europeo de Protección de Datos señala en sus Directrices 01/2022 sobre el derecho de acceso (apartado 74) que utilizar una copia de un documento de identidad como parte del proceso de autenticación crea un riesgo para la seguridad de los datos personales. Señala también que el responsable puede aplicar en su lugar una medida de seguridad rápida y eficaz, por ejemplo mediante un correo electrónico o un mensaje de texto con enlaces de confirmación, preguntas de seguridad o códigos de confirmación (apartado 75). Añade que el responsable no puede solicitar más datos personales de los necesarios para permitir esa autenticación (apartado 65).
+
+Mi solicitud se envió desde $from_address. Les ruego que me verifiquen escribiendo a esa dirección o a una de las direcciones indicadas abajo, y yo lo confirmaré. No enviaré una copia de un documento de identidad.
+
+$identifier_block
+
+Les ruego que sigan tramitando mi solicitud $parent_ref.
+
+Atentamente,
+$full_name

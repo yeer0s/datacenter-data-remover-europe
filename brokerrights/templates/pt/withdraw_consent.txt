@@ -1,0 +1,12 @@
+Subject: Retirada de consentimento (artigo 7.º, n.º 3, do RGPD) [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Retiro qualquer consentimento que possa ter dado para o tratamento dos meus dados pessoais. O artigo 7.º, n.º 3, prevê que o titular dos dados tem o direito de retirar o seu consentimento a qualquer momento.
+
+$identifier_block
+
+Peço que confirmem por escrito que a retirada ficou registada e que mantenham a referência $ref no assunto.
+
+Com os melhores cumprimentos,
+$full_name

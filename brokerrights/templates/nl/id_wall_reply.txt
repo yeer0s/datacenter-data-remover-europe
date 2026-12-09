@@ -1,0 +1,18 @@
+Subject: Re: identiteitscontrole bij mijn verzoek $parent_ref [$ref]
+
+Aan het privacyteam van $broker_name,
+
+U hebt mij om een identiteitsbewijs gevraagd in verband met mijn verzoek $parent_ref.
+
+Artikel 12, lid 6, AVG staat een verwerkingsverantwoordelijke die redelijke twijfel heeft over de identiteit van de natuurlijke persoon die het verzoek indient, toe om aanvullende informatie te vragen die nodig is om de identiteit van de betrokkene te bevestigen.
+
+Het Europees Comité voor gegevensbescherming stelt in zijn richtsnoeren 01/2022 over het recht op inzage (punt 74) dat het gebruik van een kopie van een identiteitsbewijs bij de authenticatie een risico voor de beveiliging van persoonsgegevens oplevert. Het stelt ook dat de verwerkingsverantwoordelijke in plaats daarvan een snelle en doeltreffende beveiligingsmaatregel kan nemen, bijvoorbeeld een e-mail of sms met bevestigingslinks, beveiligingsvragen of bevestigingscodes (punt 75). Daarbij voegt het toe dat de verwerkingsverantwoordelijke niet meer persoonsgegevens mag vragen dan nodig is voor die authenticatie (punt 65).
+
+Mijn verzoek is verstuurd vanaf $from_address. Controleer mij door te schrijven naar dat adres of naar een van de onderstaande adressen, dan bevestig ik het. Ik stuur geen kopie van een identiteitsbewijs.
+
+$identifier_block
+
+Wilt u mijn verzoek $parent_ref blijven behandelen?
+
+Met vriendelijke groet,
+$full_name

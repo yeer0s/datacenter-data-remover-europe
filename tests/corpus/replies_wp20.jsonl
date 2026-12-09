@@ -1,0 +1,60 @@
+{"id": "es-001", "lang": "es", "text": "Hemos recibido su solicitud y nos pondremos en contacto con usted.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "es-002", "lang": "es", "text": "Acusamos recibo de su solicitud de acceso a los datos. Número de expediente: 4471.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "es-003", "lang": "es", "text": "Sus datos serán eliminados en un plazo máximo de un mes.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "es-004", "lang": "es", "text": "Si tenemos datos suyos en nuestros sistemas, serán eliminados de acuerdo con su solicitud.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "es-005", "lang": "es", "text": "Sus datos han sido eliminados de nuestros sistemas.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "es-006", "lang": "es", "text": "Hemos eliminado definitivamente sus datos personales.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "es-007", "lang": "es", "text": "No hemos eliminado sus datos todavía.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": true, "source": "own"}
+{"id": "es-008", "lang": "es", "text": "No tenemos ningún dato sobre usted en nuestros sistemas.", "attachments": false, "expected": "no_data", "pinned": true, "source": "own"}
+{"id": "es-009", "lang": "es", "text": "No hemos encontrado ningún registro a su nombre.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "es-010", "lang": "es", "text": "Por favor, envíenos una copia de su pasaporte para acreditar su identidad.", "attachments": false, "expected": "id_request", "pinned": true, "source": "own"}
+{"id": "es-011", "lang": "es", "text": "No necesitamos su documento de identidad.", "attachments": false, "expected": "not:id_request", "pinned": true, "source": "own"}
+{"id": "es-012", "lang": "es", "text": "Necesitamos más información: indique su fecha de nacimiento y su dirección postal.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "es-013", "lang": "es", "text": "Por favor, utilice nuestro formulario en línea para presentar su solicitud.", "attachments": false, "expected": "use_form", "pinned": true, "source": "own"}
+{"id": "es-014", "lang": "es", "text": "Haga clic en el enlace siguiente para verificar su solicitud.", "attachments": false, "expected": "verify_link", "pinned": true, "source": "own"}
+{"id": "es-015", "lang": "es", "text": "Por favor, envíe su solicitud a privacy@other.example en su lugar.", "attachments": false, "expected": "moved", "pinned": true, "source": "own"}
+{"id": "es-016", "lang": "es", "text": "Debido a la complejidad de su solicitud, necesitamos dos meses adicionales para responder.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "es-017", "lang": "es", "text": "Estoy actualmente fuera de la oficina y regresaré el lunes. Respuesta automática.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "es-018", "lang": "es", "text": "Adjuntamos a continuación una copia de sus datos personales.", "attachments": false, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "es-019", "lang": "es", "text": "No podemos eliminar sus datos porque una obligación legal nos obliga a conservarlos.", "attachments": false, "expected": "refused", "pinned": true, "source": "own"}
+{"id": "es-020", "lang": "es", "text": "Su solicitud ha sido denegada por ser manifiestamente infundada.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "it-001", "lang": "it", "text": "Abbiamo ricevuto la sua richiesta e la contatteremo al più presto.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "it-002", "lang": "it", "text": "Confermiamo la ricezione della sua richiesta di accesso. Numero pratica: 4471.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "it-003", "lang": "it", "text": "I suoi dati saranno cancellati entro un mese.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "it-004", "lang": "it", "text": "Qualora la società detenga dati della sua persona, saranno rimossi con la sua richiesta di cancellazione.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "it-005", "lang": "it", "text": "I suoi dati sono stati cancellati dai nostri sistemi.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "it-006", "lang": "it", "text": "Abbiamo definitivamente eliminato i suoi dati personali.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "it-007", "lang": "it", "text": "Non abbiamo ancora cancellato i suoi dati.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": true, "source": "own"}
+{"id": "it-008", "lang": "it", "text": "Non conserviamo alcun dato che la riguardi nei nostri sistemi.", "attachments": false, "expected": "no_data", "pinned": true, "source": "own"}
+{"id": "it-009", "lang": "it", "text": "Non abbiamo trovato alcun record a suo nome.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "it-010", "lang": "it", "text": "Ci invii una copia del suo passaporto per verificare la sua identità.", "attachments": false, "expected": "id_request", "pinned": true, "source": "own"}
+{"id": "it-011", "lang": "it", "text": "Non abbiamo bisogno del suo documento d'identità.", "attachments": false, "expected": "not:id_request", "pinned": true, "source": "own"}
+{"id": "it-012", "lang": "it", "text": "Abbiamo bisogno di maggiori informazioni: indichi la sua data di nascita e il suo indirizzo postale.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "it-013", "lang": "it", "text": "La preghiamo di utilizzare il nostro modulo online per presentare la richiesta.", "attachments": false, "expected": "use_form", "pinned": true, "source": "own"}
+{"id": "it-014", "lang": "it", "text": "Clicchi sul link seguente per verificare la sua richiesta.", "attachments": false, "expected": "verify_link", "pinned": true, "source": "own"}
+{"id": "it-015", "lang": "it", "text": "La preghiamo di inviare la richiesta a privacy@other.example invece.", "attachments": false, "expected": "moved", "pinned": true, "source": "own"}
+{"id": "it-016", "lang": "it", "text": "A causa della complessità della sua richiesta abbiamo bisogno di due mesi aggiuntivi.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "it-017", "lang": "it", "text": "Sono attualmente fuori ufficio. Questa è una risposta automatica.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "it-018", "lang": "it", "text": "In allegato trova la copia dei suoi dati personali.", "attachments": false, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "it-019", "lang": "it", "text": "Non possiamo cancellare i suoi dati perché un obbligo di legge ci obbliga a conservarli.", "attachments": false, "expected": "refused", "pinned": true, "source": "own"}
+{"id": "it-020", "lang": "it", "text": "La sua richiesta è stata respinta perché manifestamente infondata.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}
+{"id": "nl-001", "lang": "nl", "text": "Wij hebben uw verzoek ontvangen en nemen zo spoedig mogelijk contact met u op.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "nl-002", "lang": "nl", "text": "Wij bevestigen de ontvangst van uw verzoek. Uw dossiernummer is 4471.", "attachments": false, "expected": "acknowledged", "pinned": false, "source": "own"}
+{"id": "nl-003", "lang": "nl", "text": "Uw gegevens zullen binnen een maand worden verwijderd.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "nl-004", "lang": "nl", "text": "Indien wij gegevens van u hebben, zullen deze worden verwijderd uit onze systemen.", "attachments": false, "expected": "acknowledged", "pinned": true, "source": "own"}
+{"id": "nl-005", "lang": "nl", "text": "Uw gegevens zijn verwijderd uit onze systemen.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "nl-006", "lang": "nl", "text": "Wij hebben uw persoonsgegevens definitief verwijderd.", "attachments": false, "expected": "erasure_confirmed", "pinned": false, "source": "own"}
+{"id": "nl-007", "lang": "nl", "text": "Wij hebben uw gegevens nog niet verwijderd.", "attachments": false, "expected": "not:erasure_confirmed", "pinned": true, "source": "own"}
+{"id": "nl-008", "lang": "nl", "text": "Wij verwerken geen gegevens over u in onze systemen.", "attachments": false, "expected": "no_data", "pinned": true, "source": "own"}
+{"id": "nl-009", "lang": "nl", "text": "Wij hebben geen dossier van u gevonden.", "attachments": false, "expected": "no_data", "pinned": false, "source": "own"}
+{"id": "nl-010", "lang": "nl", "text": "Stuur ons een kopie van uw paspoort om uw identiteit te verifiëren.", "attachments": false, "expected": "id_request", "pinned": true, "source": "own"}
+{"id": "nl-011", "lang": "nl", "text": "U hoeft ons geen identiteitsbewijs te sturen.", "attachments": false, "expected": "not:id_request", "pinned": true, "source": "own"}
+{"id": "nl-012", "lang": "nl", "text": "Wij hebben meer informatie nodig: geef uw geboortedatum en postadres door.", "attachments": false, "expected": "more_info_request", "pinned": false, "source": "own"}
+{"id": "nl-013", "lang": "nl", "text": "Gebruik ons online formulier om uw verzoek in te dienen.", "attachments": false, "expected": "use_form", "pinned": true, "source": "own"}
+{"id": "nl-014", "lang": "nl", "text": "Klik op de onderstaande link om uw verzoek te bevestigen.", "attachments": false, "expected": "verify_link", "pinned": true, "source": "own"}
+{"id": "nl-015", "lang": "nl", "text": "Stuur uw verzoek alstublieft naar privacy@other.example in plaats daarvan.", "attachments": false, "expected": "moved", "pinned": true, "source": "own"}
+{"id": "nl-016", "lang": "nl", "text": "Vanwege de complexiteit van uw verzoek hebben wij twee extra maanden nodig.", "attachments": false, "expected": "extension", "pinned": false, "source": "own"}
+{"id": "nl-017", "lang": "nl", "text": "Ik ben momenteel afwezig. Dit is een automatisch antwoord.", "attachments": false, "expected": "auto_reply", "pinned": false, "source": "own"}
+{"id": "nl-018", "lang": "nl", "text": "In de bijlage vindt u een kopie van uw gegevens.", "attachments": false, "expected": "data_provided", "pinned": false, "source": "own"}
+{"id": "nl-019", "lang": "nl", "text": "Wij kunnen uw gegevens niet verwijderen omdat een wettelijke verplichting ons verplicht ze te bewaren.", "attachments": false, "expected": "refused", "pinned": true, "source": "own"}
+{"id": "nl-020", "lang": "nl", "text": "Uw verzoek is afgewezen.", "attachments": false, "expected": "refused", "pinned": false, "source": "own"}

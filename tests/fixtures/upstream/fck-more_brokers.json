@@ -1,0 +1,15 @@
+{
+  "about": "Fixture in the shape of f-ck more_brokers.json. All brokers are invented (.example domains).",
+  "brokers": [
+    {"name": "Eta Data AB", "website": "https://eta-data.example", "evidence": "https://evidence.example/eta", "checked": "2026-12-02", "email": "privacy@eta-data.example", "rights_url": "https://eta-data.example/rights", "only": ["eu"]},
+    {"name": "Theta Lists Ltd", "website": "https://theta-lists.example", "evidence": "https://evidence.example/theta", "checked": "2026-12-02", "email": "dpo@theta-lists.example", "only": ["uk"]},
+    {"name": "Iota Marketing Inc", "website": "https://iota-marketing.example", "evidence": "https://evidence.example/iota", "checked": "2026-12-04", "email": "privacy@iota-marketing.example", "only": ["california", "us_other"]},
+    {"name": "Kappa Dead SRL", "website": "https://kappa-dead.example", "evidence": "https://evidence.example/kappa", "checked": "2026-12-05", "email": "old@kappa-dead.example", "only": ["eu"]},
+    {"name": "Lambda B2B AG", "website": "https://lambda-b2b.example", "evidence": "https://evidence.example/lambda", "checked": "2026-12-06", "rights_url": "https://lambda-b2b.example/rights", "only": ["switzerland"], "business": true}
+  ],
+  "looked_at": {},
+  "dead": {"old@kappa-dead.example": "bounces"},
+  "found": {},
+  "same": {},
+  "left_out": {}
+}

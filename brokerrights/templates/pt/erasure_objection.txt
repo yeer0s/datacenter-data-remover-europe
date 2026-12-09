@@ -1,0 +1,21 @@
+Subject: Oposição e pedido de apagamento (artigos 21.º e 17.º do RGPD) [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Na sequência do meu pedido $parent_ref, de $parent_sent_date.$scope_sentence
+
+1. Oposição. Na medida em que tratem dados pessoais que me digam respeito para efeitos de comercialização direta, incluindo a definição de perfis com ela relacionada, oponho-me ao abrigo do artigo 21.º, n.º 2, do RGPD. O artigo 21.º, n.º 3, determina que, quando o titular dos dados se opuser ao tratamento para efeitos de comercialização direta, os dados pessoais deixam de ser tratados para esses efeitos.
+
+2. Apagamento. Solicito o apagamento de todos os dados pessoais que me digam respeito ao abrigo do artigo 17.º, n.º 1, do RGPD, em especial da alínea c) e, quando o vosso tratamento se baseie no consentimento, da alínea b): retiro qualquer consentimento que possa ter dado. O artigo 7.º, n.º 3, prevê que o titular dos dados tem o direito de retirar o seu consentimento a qualquer momento.
+
+3. Destinatários. Peço que comuniquem o apagamento a cada destinatário a quem tenham divulgado os dados (artigo 19.º do RGPD) e que me informem quem são esses destinatários.
+
+4. Se não tomarem medidas quanto a este pedido, o artigo 12.º, n.º 4, do RGPD pede que me informem, sem demora e o mais tardar no prazo de um mês a contar da receção do pedido, dos motivos para não tomarem medidas e da possibilidade de apresentar reclamação a uma autoridade de controlo e de procurar tutela jurisdicional.
+
+Os identificadores em causa são:
+$identifier_block
+
+Peço que confirmem por escrito quando o apagamento estiver concluído e que mantenham a referência $ref no assunto.
+
+Com os melhores cumprimentos,
+$full_name

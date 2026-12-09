@@ -1,0 +1,13 @@
+Subject: Rappel : ma demande $parent_ref du $parent_sent_date [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Le $parent_sent_date, je vous ai envoyé la demande ci-dessous (référence $parent_ref) à l'adresse $parent_to. Je n'ai pas reçu de réponse sur le fond. Selon mon calcul, le délai de l'article 12, paragraphe 3, du RGPD a expiré le $due_date.
+
+Ce message est un rappel de cette demande. Ce n'est pas une nouvelle demande.
+
+Cordialement,
+$full_name
+
+----- Ma demande du $parent_sent_date -----
+$original_text

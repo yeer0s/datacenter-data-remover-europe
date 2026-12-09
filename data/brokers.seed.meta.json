@@ -1,0 +1,16 @@
+{
+  "built": "2026-12-08",
+  "by_scope": {
+    "excluded": 0,
+    "in_scope": 214,
+    "out_of_scope": 513,
+    "unknown_scope": 531
+  },
+  "dropped_fields": 569,
+  "dropped_no_source": 417,
+  "dropped_touched_records": 410,
+  "input_sha256": "fcc52af7d997c2b5ce82e351d07a0281eb24b1bf0ce04731b655f453982bc2ca",
+  "records_in": 1675,
+  "records_out": 1258,
+  "shared_contacts": 12
+}

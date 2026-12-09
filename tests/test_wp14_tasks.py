@@ -1,0 +1,379 @@
+"""Tests for WP14: the human task queue (WP14a: ``tasks.py``, ``TestTasks``)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from brokerrights import (
+    brokers,
+    cli,
+    config,
+    db,
+    drafting,
+    inbound,
+    mailer,
+    pages,
+    receipts,
+    routine,
+    safety,
+    tasks,
+    util,
+)
+from brokerrights.errors import SafetyRefusal
+from tests import helpers
+from tests.test_wp13_followup import _FollowupBase
+from tools.fakesmtp import FakeSMTP
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "brokers.fixture.jsonl"
+
+
+class TestTasks(_FollowupBase):
+    """WP14a: ``open_task`` and the ``tasks`` commands (tests 1, 2, 3, 5, 6, 7, 8, 9)."""
+
+    # -- helpers -----------------------------------------------------------
+    def _cli(self, *argv):
+        """Run the CLI in process; return ``(exit code, parsed JSON envelope or None)``."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--json", *argv])
+        text = out.getvalue().strip()
+        return code, (json.loads(text.splitlines()[-1]) if text else None)
+
+    def _done(self, task_id, *argv):
+        with helpers.human_gate_passes():
+            return self._cli("tasks", "done", str(task_id), *argv)
+
+    def _task(self, task_id):
+        return self.conn.execute("SELECT * FROM human_tasks WHERE id = ?", (task_id,)).fetchone()
+
+    def _count(self, sql, *args):
+        return int(self.conn.execute(sql, args).fetchone()[0])
+
+    def _request_row(self, ref):
+        return self.conn.execute("SELECT * FROM requests WHERE ref = ?", (ref,)).fetchone()
+
+    def _open(self, kind, payload, key="", case=True):
+        return tasks.open_task(
+            self.conn, kind, case_id=int(self.case["id"]) if case else None,
+            broker_id="d-pt-people-example", key=key, payload=payload)
+
+    def _access_request(self, number):
+        """A drafted ``access`` request to a new broker, with its own case."""
+        broker_id, domain = f"d-b{number}-example", f"b{number}.example"
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO brokers (id, name, domains_json, scope, scope_reason, language, "
+            "first_seen, updated_at) VALUES (?, ?, ?, 'in_scope', 'test', 'en', ?, ?)",
+            (broker_id, f"Broker {number}", json.dumps([domain]), now, now))
+        contact_id = self.conn.execute(
+            "INSERT INTO broker_contacts (broker_id, kind, value, status, source, licence, "
+            "created_at, updated_at) VALUES (?, 'privacy_email', ?, 'active', 'test', 'own', ?, ?)",
+            (broker_id, f"privacy@{domain}", now, now)).lastrowid
+        case = routine._insert_case(self.conn, self.subject_id, broker_id, stage="new")
+        broker = self.conn.execute("SELECT * FROM brokers WHERE id = ?", (broker_id,)).fetchone()
+        with db.transaction(self.conn):
+            request_id = routine.insert_planned(
+                self.conn, case_row=case, broker_row=broker, kind="access", parent_ref="",
+                contact_id=contact_id, dry=False)
+        return case, self.conn.execute(
+            "SELECT * FROM requests WHERE id = ?", (request_id,)).fetchone()
+
+    def _interrupted(self, request):
+        """Leave *request* as a crash would (claimed action, ``sending``) and recover it."""
+        now = util.utcnow_iso()
+        body_sha = self._request_row(request["ref"])["body_sha256"]
+        key = util.sha256_hex(f"send|{request['ref']}|{body_sha}".encode("utf-8"))
+        self.conn.execute("UPDATE requests SET state = 'sending' WHERE id = ?", (request["id"],))
+        self.conn.execute(
+            "INSERT INTO actions (action_key, kind, request_id, state, created_at, updated_at) "
+            "VALUES (?, 'send', ?, 'claimed', ?, ?)", (key, request["id"], now, now))
+        self.assertEqual(mailer.recover_interrupted(self.conn), 1)
+        task = self.conn.execute(
+            "SELECT * FROM human_tasks WHERE kind = 'unknown_outcome' AND task_key = ?",
+            (request["ref"],)).fetchone()
+        self.assertIsNotNone(task)
+        return key, task
+
+    # -- test 1 ------------------------------------------------------------
+    def test_01_open_task_twice_with_the_same_key_gives_one_row(self):
+        payload = {"request_ref": "BR-ABCDEFGH-01"}
+        first = self._open("new_address", payload, key="BR-ABCDEFGH-01")
+        second = self._open("new_address", payload, key="BR-ABCDEFGH-01")
+        self.assertIsNotNone(first)
+        self.assertEqual(first, second)
+        self.assertEqual(self._count("SELECT COUNT(*) FROM human_tasks WHERE kind = 'new_address'"), 1)
+        other = self._open("new_address", payload, key="BR-ABCDEFGH-02")
+        self.assertNotEqual(other, first)
+        self.assertEqual(self._count("SELECT COUNT(*) FROM human_tasks WHERE kind = 'new_address'"), 2)
+        # A task without a case or broker is idempotent too (NULLs are compared as -1 and '').
+        bare = tasks.open_task(self.conn, "new_broker", payload={"n": 1})
+        self.assertEqual(bare, tasks.open_task(self.conn, "new_broker", payload={"n": 1}))
+
+    # -- test 2 ------------------------------------------------------------
+    def test_02_first_contact_form_marks_the_pending_request_sent(self):
+        for table in ("messages", "deadlines", "actions", "human_tasks", "requests", "incidents",
+                      "cases", "list_health_events", "broker_sources", "broker_contacts",
+                      "brokers"):
+            self.conn.execute(f"DELETE FROM {table}")
+        brokers.import_seed(self.conn, path=FIXTURE)
+        self.assertEqual(routine.run(send=False), 10)
+
+        task = self.conn.execute(
+            "SELECT * FROM human_tasks WHERE kind = 'web_form' AND status = 'open'").fetchone()
+        self.assertEqual(task["broker_id"], "d-fr-mkt-example")
+        payload = json.loads(task["payload_json"])
+        before = self._request_row(payload["request_ref"])
+        self.assertEqual(before["state"], "form_pending")
+        requests_before = self._count("SELECT COUNT(*) FROM requests")
+
+        proof = Path(self.home).parent / "proof.png"
+        proof.write_bytes(b"\x89PNG not really a picture")
+        code, envelope = self._done(
+            task["id"], "--proof", str(proof), "--outcome", "submitted",
+            "--confirmation", "Reference 42")
+        self.assertEqual(code, 0, envelope)
+
+        after = self._request_row(payload["request_ref"])
+        self.assertEqual(after["id"], before["id"])
+        self.assertEqual(self._count("SELECT COUNT(*) FROM requests"), requests_before)
+        self.assertEqual(after["state"], "sent")
+        self.assertEqual(after["receipt_date"], util.today_local().isoformat())
+        self.assertEqual(after["state_reason"], f"human:{task['id']}")
+        deadline = self.conn.execute(
+            "SELECT * FROM deadlines WHERE request_id = ? AND status = 'open'",
+            (after["id"],)).fetchone()
+        self.assertEqual(deadline["kind"], "statutory_response")
+        self.assertEqual(deadline["start_date"], util.today_local().isoformat())
+        case = self.conn.execute("SELECT * FROM cases WHERE id = ?", (after["case_id"],)).fetchone()
+        self.assertEqual(case["stage"], "access_sent")
+
+        proof_row = self.conn.execute("SELECT * FROM receipts WHERE kind = 'form_proof'").fetchone()
+        self.assertTrue(proof_row["content_path"].endswith(".png"))
+        self.assertEqual((self.home / proof_row["content_path"]).read_bytes(), proof.read_bytes())
+        self.assertEqual(json.loads(proof_row["meta_json"])["confirmation"], "Reference 42")
+        self.assertEqual(self._task(task["id"])["status"], "done")
+        self.assertTrue(receipts.verify(self.conn)["ok"])
+
+    # -- test 3 ------------------------------------------------------------
+    def test_03_done_under_an_agent_is_refused(self):
+        task_id = self._open("verify_link", {"note": "x"})
+        os.environ["BR_AGENT"] = "1"
+        code, _ = self._cli("tasks", "done", str(task_id))
+        self.assertEqual(code, 30)
+        self.assertEqual(self._task(task_id)["status"], "open")
+        code, _ = self._cli("tasks", "dismiss", str(task_id), "--reason", "x")
+        self.assertEqual(code, 30)
+        code, _ = self._cli("tasks", "letter", str(task_id), "--kind", "objection_dm")
+        self.assertEqual(code, 30)
+        code, listing = self._cli("tasks", "list")  # listing is allowed for an agent
+        self.assertEqual(code, 0)
+        self.assertEqual([t["id"] for t in listing["data"]["tasks"]], [task_id])
+
+    # -- test 5 ------------------------------------------------------------
+    def test_05_letter_plans_a_human_only_kind_that_draft_pending_accepts(self):
+        task_id = self._open("id_request", {"request_ref": self.request["ref"]})
+        with helpers.human_gate_passes():
+            code, envelope = self._cli("tasks", "letter", str(task_id), "--kind", "objection_dm")
+        self.assertEqual(code, 0, envelope)
+        letter = self.conn.execute("SELECT * FROM requests WHERE kind = 'objection_dm'").fetchone()
+        self.assertEqual(letter["state"], "planned")
+        self.assertEqual(letter["state_reason"], f"human:{task_id}")
+        self.assertEqual(letter["parent_ref"], self.request["ref"])
+        self.assertEqual(letter["ref"], envelope["data"]["request_ref"])
+        self.assertEqual(
+            drafting.draft_pending(self.conn, config.load_config(), safety.load_safety(), dry=True), 1)
+        self.assertEqual(self._request_row(letter["ref"])["state"], "drafted")
+
+        # The same kind without the human reason is refused by the drafting step.
+        broker = self.conn.execute("SELECT * FROM brokers WHERE id = 'd-pt-people-example'").fetchone()
+        with db.transaction(self.conn):
+            routine.insert_planned(
+                self.conn, case_row=self.case, broker_row=broker, kind="withdraw_consent",
+                parent_ref=self.request["ref"], contact_id=self.old_contact, dry=False)
+        with self.assertRaises(SafetyRefusal):
+            drafting.draft_pending(self.conn, config.load_config(), safety.load_safety(), dry=True)
+
+        # A letter kind outside the two allowed ones never gets that far.
+        code, _ = self._cli("tasks", "letter", str(task_id), "--kind", "access")
+        self.assertEqual(code, 2)
+
+    # -- test 6 ------------------------------------------------------------
+    def test_06_unknown_outcome_not_sent_then_sent_and_was_sent(self):
+        server = FakeSMTP()
+        server.start()
+        self.addCleanup(server.stop)
+        self.addCleanup(helpers.make_send_ready(self.conn, self.home, server.port))
+
+        # (a) not_sent: back to drafted / failed, and the next send sends it.
+        case_a, request_a = self._access_request(2)
+        self.assertEqual(drafting.draft_pending(
+            self.conn, config.load_config(), safety.load_safety(), dry=False), 1)
+        key_a, task_a = self._interrupted(request_a)
+        self.assertEqual(self._request_row(request_a["ref"])["state"], "send_unknown")
+
+        code, envelope = self._done(task_a["id"], "--outcome", "not_sent")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self._request_row(request_a["ref"])["state"], "drafted")
+        self.assertEqual(self.conn.execute(
+            "SELECT state FROM actions WHERE action_key = ?", (key_a,)).fetchone()[0], "failed")
+        result = mailer.send_drafted(
+            self.conn, config.load_config(), safety.load_safety(), dry=False)
+        self.assertEqual(result["sent"], 1, result)
+        self.assertEqual(len(server.messages), 1)
+        self.assertEqual(self._request_row(request_a["ref"])["state"], "sent")
+
+        # (b) was_sent: the request is sent, the action done, the clock and stage as for a send.
+        case_b, request_b = self._access_request(3)
+        self.assertEqual(drafting.draft_pending(
+            self.conn, config.load_config(), safety.load_safety(), dry=False), 1)
+        key_b, task_b = self._interrupted(request_b)
+        code, envelope = self._done(task_b["id"], "--outcome", "was_sent")
+        self.assertEqual(code, 0, envelope)
+        sent = self._request_row(request_b["ref"])
+        self.assertEqual(sent["state"], "sent")
+        self.assertEqual(sent["receipt_date"], "2027-04-10")
+        self.assertEqual(self.conn.execute(
+            "SELECT state FROM actions WHERE action_key = ?", (key_b,)).fetchone()[0], "done")
+        deadline = self.conn.execute(
+            "SELECT * FROM deadlines WHERE request_id = ? AND status = 'open'",
+            (sent["id"],)).fetchone()
+        self.assertEqual(deadline["kind"], "statutory_response")
+        self.assertEqual(deadline["start_date"], "2027-04-10")
+        self.assertEqual(self.conn.execute(
+            "SELECT stage FROM cases WHERE id = ?", (case_b["id"],)).fetchone()[0], "access_sent")
+        self.assertEqual(len(server.messages), 1)  # confirming a send never sends
+
+        # A task whose request is no longer send_unknown is refused.
+        code, _ = self._done(self._open("unknown_outcome", {"request_ref": request_b["ref"]},
+                                        key=request_b["ref"]), "--outcome", "was_sent")
+        self.assertEqual(code, 2)
+
+    # -- test 7 ------------------------------------------------------------
+    def test_07_reply_redirect_restarts_the_deadline_without_a_new_request(self):
+        os.environ["BR_TODAY"] = "2027-03-20"
+        task_id = self._open("web_form", {
+            "broker_id": "d-pt-people-example", "request_id": int(self.request["id"]),
+            "request_ref": self.request["ref"], "kind": "access", "origin": "reply_redirect"},
+            key=self.request["ref"])
+        requests_before = self._count("SELECT COUNT(*) FROM requests")
+
+        code, envelope = self._done(task_id, "--outcome", "submitted")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self._count("SELECT COUNT(*) FROM requests"), requests_before)
+        self.assertEqual(self._request_row(self.request["ref"])["state"], "sent")
+        self.assertIn(f"; resubmitted by form, human:{task_id}",
+                      self._request_row(self.request["ref"])["state_reason"])
+        self.assertEqual(self.conn.execute(
+            "SELECT status FROM deadlines WHERE id = ?", (self.deadline,)).fetchone()[0], "cancelled")
+        new = self.conn.execute(
+            "SELECT * FROM deadlines WHERE request_id = ? AND status = 'open'",
+            (self.request["id"],)).fetchall()
+        self.assertEqual(len(new), 1)
+        self.assertEqual((new[0]["kind"], new[0]["start_date"], new[0]["due_date"]),
+                         ("statutory_response", "2027-03-20", "2027-04-20"))
+
+        # not_possible on a redirect is a note only: the deadline and the request stay as they are.
+        second = self._open("web_form", {
+            "broker_id": "d-pt-people-example", "request_id": int(self.request["id"]),
+            "request_ref": self.request["ref"], "kind": "access", "origin": "reply_redirect"},
+            key="second")
+        code, envelope = self._done(second, "--outcome", "not_possible")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self._task(second)["status"], "done")
+        self.assertEqual(self._count(
+            "SELECT COUNT(*) FROM deadlines WHERE request_id = ? AND status = 'open'",
+            self.request["id"]), 1)
+
+    # -- test 8 ------------------------------------------------------------
+    def test_08_web_form_without_a_request_id_is_a_usage_error_and_changes_nothing(self):
+        task_id = self._open("web_form", {"broker_id": "d-pt-people-example", "kind": "access",
+                                          "origin": "first_contact"}, key="x")
+        proof = Path(self.home).parent / "proof.txt"
+        proof.write_bytes(b"proof")
+        snapshot = (self._count("SELECT COUNT(*) FROM requests"),
+                    self._count("SELECT COUNT(*) FROM deadlines"),
+                    self._count("SELECT COUNT(*) FROM receipts"))
+        code, _ = self._done(task_id, "--outcome", "submitted", "--proof", str(proof))
+        self.assertEqual(code, 2)
+        self.assertEqual(self._task(task_id)["status"], "open")
+        self.assertIsNone(self._task(task_id)["decision_json"])
+        self.assertEqual((self._count("SELECT COUNT(*) FROM requests"),
+                          self._count("SELECT COUNT(*) FROM deadlines"),
+                          self._count("SELECT COUNT(*) FROM receipts")), snapshot)
+
+    # -- test 9 ------------------------------------------------------------
+    def test_09_a_human_confirms_an_unauthenticated_bounce(self):
+        inbound.ingest_raw(self.conn, self.cfg, self._reply_fixture("bounce_dsn_unauth"), "test")
+        review = self._tasks("review_reply")
+        self.assertEqual(len(review), 1)
+        payload = json.loads(review[0]["payload_json"])
+        self.assertEqual(payload["note"], "unauthenticated bounce")
+        self.assertEqual(payload["request_id"], int(self.request["id"]))
+        self.assertEqual(self._request_row(self.request["ref"])["state"], "sent")
+        contact = lambda: self.conn.execute(  # noqa: E731
+            "SELECT hard_bounces FROM broker_contacts WHERE id = ?",
+            (self.old_contact,)).fetchone()[0]
+        self.assertEqual(contact(), 0)
+
+        # The same outcome on a review task that is not an unauthenticated bounce is refused.
+        other = self._open("review_reply", {"message_id": 1, "excerpt": "x"}, key="99")
+        events = self._count("SELECT COUNT(*) FROM list_health_events WHERE kind = 'hard_bounce'")
+        code, _ = self._done(other, "--outcome", "bounce_confirmed")
+        self.assertEqual(code, 2)
+        self.assertEqual(self._task(other)["status"], "open")
+        self.assertEqual(self._count(
+            "SELECT COUNT(*) FROM list_health_events WHERE kind = 'hard_bounce'"), events)
+
+        code, envelope = self._done(review[0]["id"], "--outcome", "bounce_confirmed")
+        self.assertEqual(code, 0, envelope)
+        self.assertEqual(self._request_row(self.request["ref"])["state"], "bounced")
+        self.assertEqual(contact(), 1)
+        event = self.conn.execute(
+            "SELECT * FROM list_health_events WHERE kind = 'hard_bounce' AND source = 'human'"
+        ).fetchall()
+        self.assertEqual(len(event), 1)
+        self.assertEqual(self._task(review[0]["id"])["status"], "done")
+        self.assertEqual(json.loads(self._task(review[0]["id"])["decision_json"])["outcome"],
+                         "bounce_confirmed")
+
+
+class TestPages(_FollowupBase):
+    """WP14b: the static pages (test 4)."""
+
+    def test_04_forms_page_has_the_banner_escapes_names_and_never_links_unsafe_urls(self):
+        self.conn.execute(
+            "UPDATE brokers SET name = ? WHERE id = 'd-pt-people-example'",
+            ("<script>alert(1)</script> Ltd",))
+        payload = {"request_id": int(self.request["id"]), "request_ref": self.request["ref"],
+                   "kind": "access", "origin": "first_contact"}
+        for key, url in (("k-unsafe", "https://evil.example/optout"),
+                         ("k-safe", "https://pt-people.example/optout")):
+            tasks.open_task(self.conn, "web_form", case_id=int(self.case["id"]),
+                            broker_id="d-pt-people-example", key=key,
+                            payload=dict(payload, form_url=url))
+        written = pages.render(self.conn)
+        self.assertEqual([p.name for p in written], ["tasks.html", "forms.html"])
+        text = (self.home / "pages" / "forms.html").read_text(encoding="utf-8")
+        self.assertIn("Never upload an identity document. Never enter more than the identifiers below.",
+                      text)
+        self.assertNotIn("<script>", text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; Ltd", text)
+        self.assertNotIn("evil.example/optout\"", text)
+        self.assertNotIn('href="https://evil.example', text)
+        self.assertIn("hxxps://evil[.]example", text)
+        self.assertIn('href="https://pt-people.example/optout"', text)
+        self.assertIn("python -m brokerrights tasks done", text)
+        self.assertIn("Pessoa Exemplo", text)
+        listing = (self.home / "pages" / "tasks.html").read_text(encoding="utf-8")
+        self.assertEqual(listing.count("<td>web_form</td>"), 2)
+        self.assertNotIn("<script", listing)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

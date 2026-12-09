@@ -1,0 +1,18 @@
+Subject: Re: verificação de identidade para o meu pedido $parent_ref [$ref]
+
+À equipa de proteção de dados de $broker_name,
+
+Pediram-me prova de identidade no âmbito do meu pedido $parent_ref.
+
+O artigo 12.º, n.º 6, do RGPD permite que um responsável pelo tratamento que tenha dúvidas razoáveis quanto à identidade da pessoa singular que apresenta o pedido solicite informações adicionais necessárias para confirmar a identidade do titular dos dados.
+
+O Comité Europeu para a Proteção de Dados considera que a utilização de uma cópia de um documento de identidade como parte do processo de autenticação cria um risco para a segurança dos dados pessoais (Orientações 01/2022 sobre o direito de acesso, n.º 74) e que o responsável pelo tratamento pode, em alternativa, aplicar uma medida de segurança rápida e eficaz, por exemplo através de correio eletrónico ou de mensagem de texto com ligações de confirmação, perguntas de segurança ou códigos de confirmação (n.º 75). Refere também que o responsável pelo tratamento não pode solicitar mais dados pessoais do que os necessários para essa autenticação (n.º 65).
+
+O meu pedido foi enviado a partir de $from_address. Peço que me verifiquem escrevendo para esse endereço ou para um dos endereços abaixo indicados, e eu confirmarei. Não enviarei uma cópia de um documento de identidade.
+
+$identifier_block
+
+Peço que continuem a tratar o meu pedido $parent_ref.
+
+Com os melhores cumprimentos,
+$full_name

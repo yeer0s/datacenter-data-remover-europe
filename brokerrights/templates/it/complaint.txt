@@ -1,0 +1,19 @@
+A $authority_name,
+
+Reclamo ai sensi dell'articolo 77, paragrafo 1, del GDPR
+
+Mi chiamo $full_name. Il mio indirizzo email di contatto è $contact_email. Sono l'interessato e presento questo reclamo all'autorità di controllo dello Stato membro in cui risiedo abitualmente.
+
+La società oggetto del reclamo è $broker_name (domini: $broker_domains). Le ho scritto a: $broker_address
+
+I fatti, in ordine cronologico:
+
+$facts
+
+Chiedo all'autorità di esaminare questi fatti.
+
+Sono allegate le email inviate e ricevute e un registro dei relativi controlli di integrità.
+
+Cordiali saluti,
+$full_name
+$today

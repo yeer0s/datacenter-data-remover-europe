@@ -1,0 +1,18 @@
+Subject: Re : vérification d'identité pour ma demande $parent_ref [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Vous m'avez demandé un justificatif d'identité au sujet de ma demande $parent_ref.
+
+L'article 12, paragraphe 6, du RGPD permet au responsable du traitement qui a des doutes raisonnables quant à l'identité de la personne physique présentant la demande de demander que lui soient fournies des informations supplémentaires nécessaires pour confirmer l'identité de la personne concernée.
+
+Le Comité européen de la protection des données indique dans ses lignes directrices 01/2022 sur le droit d'accès (point 74) que l'utilisation d'une copie d'une pièce d'identité dans le processus d'authentification crée un risque pour la sécurité des données à caractère personnel. Il indique aussi que le responsable du traitement peut mettre en œuvre à la place une mesure de sécurité rapide et efficace, par exemple un courriel ou un SMS contenant des liens de confirmation, des questions de sécurité ou des codes de confirmation (point 75). Il ajoute que le responsable du traitement ne peut pas demander plus de données à caractère personnel que ce qui est nécessaire pour permettre cette authentification (point 65).
+
+Ma demande a été envoyée depuis $from_address. Je vous prie de me vérifier en écrivant à cette adresse ou à l'une des adresses ci-dessous, et je le confirmerai. Je n'enverrai pas de copie d'une pièce d'identité.
+
+$identifier_block
+
+Je vous prie de poursuivre le traitement de ma demande $parent_ref.
+
+Cordialement,
+$full_name

@@ -1,0 +1,27 @@
+From: Privacy Team <privacy@pt-people.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-policy_pdf_en@pt-people.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=pt-people.example; dkim=pass header.d=pt-people.example; spf=pass smtp.mailfrom=pt-people.example
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_fx_pdf_boundary"
+
+--=_fx_pdf_boundary
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Please find attached our privacy policy.
+
+--=_fx_pdf_boundary
+Content-Type: application/pdf; name="policy.pdf"
+Content-Disposition: attachment; filename="policy.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjEKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBv
+Ymo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlw
+ZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMjAwIDIwMF0+PmVuZG9iagp0cmFpbGVy
+PDwvUm9vdCAxIDAgUj4+CiUlRU9GCg==
+--=_fx_pdf_boundary--

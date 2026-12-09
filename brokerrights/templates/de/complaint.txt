@@ -1,0 +1,19 @@
+An $authority_name,
+
+Beschwerde nach Artikel 77 Absatz 1 DSGVO
+
+Mein Name ist $full_name. Meine Kontakt-E-Mail-Adresse ist $contact_email. Ich bin die betroffene Person und reiche diese Beschwerde bei der Aufsichtsbehörde des Mitgliedstaats meines gewöhnlichen Aufenthaltsorts ein.
+
+Das Unternehmen, über das ich mich beschwere, ist $broker_name (Domains: $broker_domains). Ich habe ihm geschrieben an: $broker_address
+
+Der Sachverhalt in zeitlicher Reihenfolge:
+
+$facts
+
+Ich bitte die Behörde, diesen Sachverhalt zu prüfen.
+
+Die gesendeten und empfangenen E-Mails und ein Protokoll ihrer Integritätsprüfungen sind beigefügt.
+
+Mit freundlichen Grüßen
+$full_name
+$today

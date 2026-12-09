@@ -1,0 +1,102 @@
+{
+  "lang": "fr",
+  "provenance": "adapted from delistd (MIT) classifier_eu patterns and auto-identity-remove (MIT) locale patterns, plus own phrases; see NOTICE.md",
+  "stopwords": ["le", "la", "les", "de", "des", "du", "et", "vous", "nous", "votre", "vos", "nos", "est", "pas", "que", "pour", "dans", "une", "un", "ont", "avons", "aucune", "été", "ete", "notre", "en", "veuillez", "à", "sont", "ce", "ceci"],
+  "negations": ["pas", "aucun", "aucune", "jamais", "sans", "ne", "n'", "plus"],
+  "future_cues": ["sera", "seront", "va", "vont", "allons", "dans un délai", "d'ici", "dès que", "une fois", "prochainement"],
+  "conditional_cues": ["si", "sauf si", "dans le cas où", "au cas où", "à condition que"],
+  "classes": {
+    "acknowledged": [
+      {"id": "fr.acknowledged.1", "re": "\\bnous (?:avons bien )?re[çc]u votre (?:demande|message|courriel|e-?mail|courrier)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.acknowledged.2", "re": "\\b(?:accusons|avons accus[ée]) r[ée]ception de votre (?:demande|message|courrier)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.acknowledged.3", "re": "\\bmerci (?:de|pour) (?:votre|avoir)\\b[^.]{0,30}?\\b(?:contact|demande|message)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.acknowledged.4", "re": "\\bnous (?:allons|reviendrons|traiterons|vous r[ée]pondrons)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.acknowledged.5", "re": "\\bseront (?:supprim[ée]|effac[ée])e?s\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.acknowledged.6", "re": "\\bdans un d[ée]lai d['’]un mois\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.acknowledged.7", "re": "\\bnum[ée]ro de (?:dossier|ticket|demande)\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.acknowledged.8", "re": "\\bnous vous (?:le )?confirmerons\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "auto_reply": [
+      {"id": "fr.auto_reply.1", "re": "\\br[ée]ponse automatique\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.auto_reply.2", "re": "\\babsent(?:e)? du bureau\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.auto_reply.3", "re": "\\bje suis (?:actuellement )?(?:absent|en cong[ée]s?|en vacances)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.auto_reply.4", "re": "\\bceci est un message automatique\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.auto_reply.5", "re": "\\bne (?:r[ée]pondez|pas r[ée]pondre) pas (?:[àa]|a) ce message\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.auto_reply.6", "re": "\\bde retour le\\b", "w": 2, "negation_sensitive": false}
+    ],
+    "extension": [
+      {"id": "fr.extension.1", "re": "\\bprolong(?:eons|er|ation)\\b[^.]{0,30}?\\bd[ée]lai\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.extension.2", "re": "\\bd[ée]lai (?:est |sera )?(?:prolong[ée]|prorog[ée]|report[ée])\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.extension.3", "re": "\\b(?:deux|2|trois|3) mois (?:suppl[ée]mentaires|de plus|additionnels)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.extension.4", "re": "\\b(?:besoin|n[ée]cessit[ée])\\b[^.]{0,20}?\\b(?:temps|d[ée]lai) suppl[ée]mentaire\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.extension.5", "re": "\\bcomplexit[ée] de votre demande\\b", "w": 2, "negation_sensitive": false},
+      {"id": "fr.extension.6", "re": "\\b(?:prolongation|extension) (?:du|de) (?:ce )?d[ée]lai\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "id_request": [
+      {"id": "fr.id_request.1", "re": "\\b(?:copie|scan|photo) de (?:votre |une |un |vos )?(?:\\w+ ){0,2}?(?:pi[èe]ce d['’]identit[ée]|passeport|carte (?:nationale )?d['’]identit[ée]|permis de conduire|document d['’]identit[ée])\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.id_request.2", "re": "\\b(?:pi[èe]ce d['’]identit[ée]|passeport|carte (?:nationale )?d['’]identit[ée]|justificatif d['’]identit[ée])\\b", "w": 2, "negation_sensitive": true},
+      {"id": "fr.id_request.3", "re": "\\bnum[ée]ro de (?:s[ée]curit[ée] sociale|passeport|carte d['’]identit[ée])\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.id_request.4", "re": "\\bselfie\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.id_request.5", "re": "\\bjustificatif d['’]identit[ée]\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "more_info_request": [
+      {"id": "fr.more_info_request.1", "re": "\\b(?:indiquez|indiquer|confirmez|confirmer|communiquez|communiquer|pr[ée]cisez|pr[ée]ciser|fournissez|fournir)\\b[^.]{0,30}?\\b(?:date de naissance|adresse postale|adresse|num[ée]ro de t[ée]l[ée]phone)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.more_info_request.2", "re": "\\binformations compl[ée]mentaires\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.more_info_request.3", "re": "\\b(?:informations|renseignements) (?:suppl[ée]mentaires|insuffisants?)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.more_info_request.4", "re": "\\bnous avons besoin de (?:plus d['’]informations|renseignements|pr[ée]cisions)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.more_info_request.5", "re": "\\bveuillez (?:nous )?(?:pr[ée]ciser|indiquer|communiquer)\\b", "w": 1, "negation_sensitive": true}
+    ],
+    "use_form": [
+      {"id": "fr.use_form.1", "re": "\\b(?:utilisez|utiliser|remplissez|remplir|compl[ée]tez|compl[ée]ter)\\b[^.]{0,40}?\\b(?:formulaire|portail)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.use_form.2", "re": "\\b(?:via|par l['’]interm[ée]diaire de|[àa] travers) (?:notre|le) (?:portail|formulaire)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.use_form.3", "re": "\\bnous n['’]acceptons pas\\b[^.]{0,40}?\\b(?:e-?mail|courriel|mail)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.use_form.4", "re": "\\bformulaire (?:en ligne|web|[ée]lectronique)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "fr.use_form.5", "re": "\\bportail (?:de confidentialit[ée]|rgpd|donn[ée]es personnelles)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "verify_link": [
+      {"id": "fr.verify_link.1", "re": "\\bcliquez (?:sur )?(?:le |ce |ci-dessous )?(?:lien|bouton)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.verify_link.2", "re": "\\bconfirmez votre\\b[^.]{0,20}?\\b(?:demande|e-?mail|courriel)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.verify_link.3", "re": "\\blien de (?:confirmation|v[ée]rification|validation)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "fr.verify_link.4", "re": "\\b(?:en )?cliquant sur (?:le |ce )?lien\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.verify_link.5", "re": "\\bpour (?:confirmer|valider|v[ée]rifier) votre (?:demande|adresse)\\b", "w": 2, "negation_sensitive": true},
+      {"id": "fr.verify_link.6", "re": "\\bcode de (?:confirmation|v[ée]rification)\\b", "w": 2, "negation_sensitive": true}
+    ],
+    "moved": [
+      {"id": "fr.moved.1", "re": "\\b(?:envoyez|adressez|transmettez|[ée]crivez)\\b[^.@]{0,80}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\s+(?:plut[ôo]t|[àa] la place)", "w": 3, "negation_sensitive": false},
+      {"id": "fr.moved.2", "re": "\\bnouvelle adresse\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "fr.moved.3", "re": "\\bveuillez (?:envoyer|adresser|[ée]crire|contacter)\\b[^.@]{0,60}?\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": true},
+      {"id": "fr.moved.4", "re": "\\bplut[ôo]t\\b,?[^@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false},
+      {"id": "fr.moved.5", "re": "\\bcette bo[îi]te (?:mail |aux lettres )?n['’]est plus (?:surveill[ée]e|utilis[ée]e)\\b[^@]{0,80}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 3, "negation_sensitive": false},
+      {"id": "fr.moved.6", "re": "\\bd[ée]sormais\\b[^.@]{0,40}?[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "w": 2, "negation_sensitive": false}
+    ],
+    "no_data": [
+      {"id": "fr.no_data.1", "re": "\\b(?:nous )?ne (?:d[ée]tenons|traitons|poss[ée]dons|conservons) (?:aucune|pas de) (?:donn[ée]e|information)s?\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.no_data.2", "re": "\\baucune (?:donn[ée]e|information|trace)\\b[^.]{0,30}?\\b(?:vous concernant|vous concerne|n['’]a [ée]t[ée] trouv[ée])", "w": 3, "negation_sensitive": false},
+      {"id": "fr.no_data.3", "re": "\\bnous n['’]avons (?:trouv[ée]|pu (?:trouver|localiser|identifier))\\b[^.]{0,30}?\\b(?:aucune|donn[ée]es|dossier|enregistrement)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.no_data.4", "re": "\\bvous ne figurez pas dans (?:nos|notre)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.no_data.5", "re": "\\b(?:aucun|aucune) (?:enregistrement|dossier|compte)\\b[^.]{0,20}?\\b(?:trouv[ée]|existant)", "w": 2, "negation_sensitive": false}
+    ],
+    "data_provided": [
+      {"id": "fr.data_provided.1", "re": "\\b(?:vous trouverez|veuillez trouver)\\b[^.]{0,40}?\\b(?:ci-joint|en pi[èe]ce jointe|ci-dessous)\\b[^.]{0,50}?\\b(?:donn[ée]es|copie|informations)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.data_provided.2", "re": "\\bcopie de vos donn[ée]es(?: personnelles)?\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.data_provided.3", "re": "\\bles donn[ée]es (?:que nous )?(?:d[ée]tenons|traitons|conservons)\\b[^.]{0,30}?\\b(?:jointes?|ci-joint|en pi[èe]ce jointe)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.data_provided.4", "re": "\\b(?:ci-joint|en pi[èe]ce jointe)\\b[^.]{0,40}?\\b(?:vos donn[ée]es|copie)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.data_provided.5", "re": "\\bexport de vos donn[ée]es\\b", "w": 3, "negation_sensitive": true}
+    ],
+    "erasure_confirmed": [
+      {"id": "fr.erasure_confirmed.1", "re": "\\bvos donn[ée]es(?: personnelles)? ont (?:[ée]t[ée] )?(?:d[ée]finitivement |bien |bien [ée]t[ée] )?(?:supprim[ée]|effac[ée]|d[ée]truit)e?s\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.erasure_confirmed.2", "re": "\\bnous avons (?:bien |d[ée]finitivement |d[ée]j[àa] )?(?:supprim[ée]|effac[ée]|d[ée]truit)(?:e?s)?\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.erasure_confirmed.3", "re": "\\bla suppression (?:de vos donn[ée]es )?(?:a [ée]t[ée]|est) (?:effectu[ée]e|termin[ée]e|r[ée]alis[ée]e|confirm[ée]e)\\b", "w": 3, "negation_sensitive": true},
+      {"id": "fr.erasure_confirmed.4", "re": "\\b(?:d[ée]finitivement|avec succ[èe]s) (?:supprim[ée]|effac[ée])e?s?\\b", "w": 2, "negation_sensitive": true},
+      {"id": "fr.erasure_confirmed.5", "re": "\\bne conservons plus (?:vos|aucune) donn[ée]es\\b", "w": 3, "negation_sensitive": false}
+    ],
+    "refused": [
+      {"id": "fr.refused.1", "re": "\\bnous (?:ne )?(?:pouvons|sommes) (?:pas|dans l['’]impossibilit[ée] de)\\b[^.]{0,20}?\\b(?:supprimer|effacer|donner suite|traiter|r[ée]pondre|satisfaire)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.refused.2", "re": "\\b(?:refusons|rejetons|d[ée]clinons)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.refused.3", "re": "\\bvotre demande (?:a [ée]t[ée] |est )?(?:refus[ée]e|rejet[ée]e|d[ée]clin[ée]e)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.refused.4", "re": "\\bmanifestement (?:infond[ée]e|excessive)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.refused.5", "re": "\\bobligation l[ée]gale\\b[^.]{0,60}?\\b(?:emp[êe]che|nous oblige|conserver)\\b", "w": 3, "negation_sensitive": false},
+      {"id": "fr.refused.6", "re": "\\bn['’]ont pas [ée]t[ée] (?:supprim[ée]|effac[ée])\\w*", "w": 3, "negation_sensitive": false}
+    ]
+  }
+}

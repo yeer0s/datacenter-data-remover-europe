@@ -1,0 +1,29 @@
+From: Privacy Team <privacy@pt-people.example>
+To: Pessoa Exemplo <person@example.org>
+Subject: Re: Data access request [BR-AAAAAAAA]
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <fx-signature_image_en@pt-people.example>
+In-Reply-To: <BR-AAAAAAAA-01.placeholder@example.org>
+References: <BR-AAAAAAAA-01.placeholder@example.org>
+Authentication-Results: mx.example.org; dmarc=pass header.from=pt-people.example; dkim=pass header.d=pt-people.example; spf=pass smtp.mailfrom=pt-people.example
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="=_fx_sig_boundary"
+
+--=_fx_sig_boundary
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+We have received your request and will respond in due course.
+
+Kind regards,
+Privacy Team
+
+--=_fx_sig_boundary
+Content-Type: image/png; name="logo.png"
+Content-Disposition: inline; filename="logo.png"
+Content-ID: <logo@pt-people.example>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmM
+IQAAAABJRU5ErkJggg==
+--=_fx_sig_boundary--

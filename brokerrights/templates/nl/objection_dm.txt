@@ -1,0 +1,12 @@
+Subject: Bezwaar tegen direct marketing (artikel 21 AVG) [$ref]
+
+Aan het privacyteam van $broker_name,
+
+Voor zover u persoonsgegevens over mij verwerkt voor direct marketing, met inbegrip van de daarmee verband houdende profilering, maak ik bezwaar op grond van artikel 21, lid 2, AVG. Volgens artikel 21, lid 3, worden de persoonsgegevens niet meer voor die doeleinden verwerkt wanneer de betrokkene bezwaar maakt tegen verwerking voor direct marketing.
+
+$identifier_block
+
+Wilt u schriftelijk bevestigen dat u de verwerking van mijn persoonsgegevens voor direct marketing hebt stopgezet, en het kenmerk $ref in de onderwerpregel laten staan?
+
+Met vriendelijke groet,
+$full_name

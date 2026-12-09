@@ -1,0 +1,13 @@
+Subject: Sollecito: la mia richiesta $parent_ref del $parent_sent_date [$ref]
+
+Al team per la protezione dei dati di $broker_name,
+
+Il $parent_sent_date vi ho inviato la richiesta qui sotto (riferimento $parent_ref) all'indirizzo $parent_to. Non ho ricevuto una risposta nel merito. Secondo il mio calcolo, il termine dell'articolo 12, paragrafo 3, del GDPR è scaduto il $due_date.
+
+Questo messaggio è un sollecito di quella richiesta. Non è una nuova richiesta.
+
+Cordiali saluti,
+$full_name
+
+----- La mia richiesta del $parent_sent_date -----
+$original_text

@@ -1,0 +1,21 @@
+[mail]
+from_address = "person@example.org"   # MUST be changed by the human; init leaves it, preflight refuses example.org in --send
+smtp_host = "smtp.example.org"
+smtp_port = 587
+smtp_security = "starttls"            # "starttls" | "ssl" | "plain-localhost"
+smtp_user = "person@example.org"
+imap_host = "imap.example.org"
+imap_port = 993
+imap_user = "person@example.org"
+imap_folder = "INBOX"
+imap_sent_folder = ""                 # optional; enables self_copy receipts (WP10)
+trusted_authserv_id = ""              # the authserv-id of the user's provider in Authentication-Results (WP10)
+[routine]
+inbound = "maildrop"                  # "maildrop" | "imap"
+rescan_after_months = 12
+dns_check_every_days = 7
+refresh_every_days = 7
+breach_source = "none"                # "none" | "hibp"
+[scope]
+include_unknown = false
+include_non_eu = false

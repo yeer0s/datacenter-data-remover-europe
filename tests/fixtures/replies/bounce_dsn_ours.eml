@@ -1,0 +1,37 @@
+From: MAILER-DAEMON@mx.example.org
+To: person@example.org
+Subject: Undelivered Mail Returned to Sender
+Date: Mon, 07 Dec 2026 09:05:00 +0000
+Message-ID: <fx-bounce_dsn_ours@mx.example.org>
+Auto-Submitted: auto-replied
+Authentication-Results: mx.example.org; dmarc=pass header.from=mx.example.org; dkim=pass header.d=mx.example.org; spf=pass smtp.mailfrom=mx.example.org
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status; boundary="=_fx_dsn_boundary"
+
+--=_fx_dsn_boundary
+Content-Type: text/plain; charset=utf-8
+
+This is the mail system. Your message could not be delivered to dpo@pt-people.example.
+
+--=_fx_dsn_boundary
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.org
+
+Final-Recipient: rfc822; dpo@pt-people.example
+Action: failed
+Status: 5.1.1
+Diagnostic-Code: smtp; 550 5.1.1 User unknown
+
+--=_fx_dsn_boundary
+Content-Type: message/rfc822
+
+From: Pessoa Exemplo <person@example.org>
+To: dpo@pt-people.example
+Subject: Data access request [BR-AAAAAAAA]
+Message-ID: <BR-AAAAAAAA-01.placeholder@example.org>
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+
+Request text omitted.
+
+--=_fx_dsn_boundary--

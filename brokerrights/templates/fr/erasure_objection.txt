@@ -1,0 +1,21 @@
+Subject: Opposition et demande d'effacement (articles 21 et 17 du RGPD) [$ref]
+
+À l'équipe de protection des données de $broker_name,
+
+Ce message fait suite à ma demande $parent_ref du $parent_sent_date.$scope_sentence
+
+1. Opposition. Dans la mesure où vous traitez des données à caractère personnel me concernant à des fins de prospection, y compris le profilage lié à cette prospection, je m'y oppose au titre de l'article 21, paragraphe 2, du RGPD. Selon l'article 21, paragraphe 3, lorsque la personne concernée s'oppose au traitement à des fins de prospection, les données à caractère personnel ne sont plus traitées à ces fins.
+
+2. Effacement. Je demande l'effacement de toutes les données à caractère personnel me concernant au titre de l'article 17, paragraphe 1, du RGPD, en particulier le point c) et, lorsque votre traitement est fondé sur le consentement, le point b) : je retire tout consentement que j'aurais pu donner. Selon l'article 7, paragraphe 3, la personne concernée a le droit de retirer son consentement à tout moment.
+
+3. Destinataires. Je vous prie de notifier l'effacement à chaque destinataire auquel vous avez communiqué les données (article 19 du RGPD) et de m'indiquer de qui il s'agit.
+
+4. Si vous ne donnez pas suite à cette demande, l'article 12, paragraphe 4, du RGPD vous demande de m'informer sans tarder et au plus tard dans un délai d'un mois à compter de la réception de la demande des motifs de votre inaction et de la possibilité d'introduire une réclamation auprès d'une autorité de contrôle et de former un recours juridictionnel.
+
+Les identifiants concernés sont :
+$identifier_block
+
+Je vous prie de confirmer par écrit que l'effacement est terminé et de conserver la référence $ref dans l'objet.
+
+Cordialement,
+$full_name
