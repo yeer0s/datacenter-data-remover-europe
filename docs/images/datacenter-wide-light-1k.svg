@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 260" width="1000" height="260" role="img" aria-label="Datacenter Data remover Europe">
+  <rect width="1000" height="260" fill="none"/>
+  <g font-family="ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+    <text x="500" y="104" text-anchor="middle" font-size="64" font-weight="700" fill="#12211d" letter-spacing="-1.5">Datacenter Data <tspan fill="#0f9b7a">remover</tspan></text>
+    <text x="500" y="164" text-anchor="middle" font-size="64" font-weight="700" fill="#12211d" letter-spacing="-1.5">Europe</text>
+    <text x="500" y="204" text-anchor="middle" font-size="24" font-weight="500" fill="#5c6b66" letter-spacing="5">GDPR · DATA BROKERS · OFFLINE</text>
+    <g stroke="#0f9b7a" stroke-width="3" stroke-linecap="round">
+      <line x1="238" y1="236" x2="418" y2="236"/><line x1="582" y1="236" x2="762" y2="236"/>
+    </g>
+    <text x="500" y="244" text-anchor="middle" font-size="22" font-weight="600" fill="#0f9b7a" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">Art. 15 · 17 · 21</text>
+  </g>
+</svg>

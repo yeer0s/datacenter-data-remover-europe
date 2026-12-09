@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: ⚠️ I need actual legal advice
+    url: https://www.edpb.europa.eu/about-edpb/about-edpb/members_en
+    about: "This project cannot advise you. For a complaint, use your national data-protection authority (CNPD in Portugal)."
+  - name: 🇵🇹 Free tools & guides (energy, telecoms, insurance, banking, credit, grants)
+    url: https://mowei.pt
+    about: "Mowei — the site this project came from."

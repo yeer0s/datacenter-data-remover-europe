@@ -1,0 +1,99 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/yeer0s/datacenter-data-remover-europe/main/docs/images/datacenter-wide-dark-1k.svg">
+    <img alt="Datacenter Data remover Europe" src="https://raw.githubusercontent.com/yeer0s/datacenter-data-remover-europe/main/docs/images/datacenter-wide-light-1k.svg" width=55%>
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yeer0s/datacenter-data-remover-europe/actions/workflows/tests.yml"><img src="https://github.com/yeer0s/datacenter-data-remover-europe/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT"></a>
+  <img src="https://img.shields.io/badge/deps-stdlib%20only-00a8a8" alt="no dependencies">
+  <img src="https://img.shields.io/badge/GDPR-art.%2015%20%C2%B7%2017%20%C2%B7%2021-orange" alt="GDPR">
+  <a href="https://mowei.pt"><img src="https://img.shields.io/badge/by-mowei.pt-111111" alt="mowei.pt"></a>
+  <a href="https://buymeacoffee.com/letsmoweis"><img src="https://img.shields.io/badge/%E2%98%95-buy%20me%20a%20coffee-FFDD00" alt="Buy me a coffee"></a>
+  <a href="https://ko-fi.com/letsmowei"><img src="https://img.shields.io/badge/ko--fi-support-FF5E5B" alt="Ko-fi"></a>
+</p>
+
+<h3 align="center">
+  Os seus dados estão em corretores que nunca conheceu.<br>
+  Pergunte-lhes o que guardam. Peça-lhes que parem.<br>
+  A partir do seu próprio email, com cada decisão nas suas mãos.
+</h3>
+
+<p align="center">
+  <b>Uma rotina RGPD local para remover os seus dados de corretores de dados na UE/EEE, para agentes de IA e modelos locais.</b><br>
+  Cartas de acesso, apagamento e oposição · prazos · recibos encadeados por hash ·<br>
+  pacotes de queixa que é você a apresentar · só biblioteca padrão.<br>
+  <sub><a href="README.md">🇬🇧 Read in English</a></sub>
+</p>
+
+---
+
+## Os seus dados pessoais não são da conta de um corretor
+
+Empresas de pesquisa de pessoas e de listas de marketing guardam o seu nome, moradas e hábitos. O RGPD dá-lhe o direito de perguntar o que guardam (art. 15.º), de pedir o apagamento (art. 17.º) e de se opor (art. 21.º). Fazê-lo à mão para centenas de empresas é a razão por que quase ninguém o faz.
+
+**Esta ferramenta trata da papelada e deixa todas as decisões consigo.** O nome do repositório é a formulação do autor; o que remove são dados em poder de **corretores de dados**, não de centros de dados.
+
+- **Uma pessoa, uma caixa de correio.** As cartas saem do seu próprio email dedicado. A resposta de um corretor volta para si.
+- **Acesso primeiro.** A primeira carta é um pedido de acesso (art. 15.º): a "análise de exposição" lícita. Apagamento e oposição seguem do que vier de volta.
+- **Atenta aos prazos.** Controla o prazo de um mês do art. 12.º, n.º 3, envia um lembrete e prepara um pacote de queixa para a sua autoridade (a CNPD em Portugal e as restantes em `data/authorities.json`). **É você** que a apresenta.
+- **Recibos.** Cada mensagem fica numa base SQLite local encadeada por hash.
+
+## Instalar
+
+```bash
+git clone https://github.com/yeer0s/datacenter-data-remover-europe.git
+cp -r datacenter-data-remover-europe ~/.claude/skills/eu-broker-rights     # Claude Code / Claude Desktop
+cd datacenter-data-remover-europe
+python -m brokerrights init
+```
+
+Sem `pip install`. Python 3.11+ e biblioteca padrão, nada mais. **Usa um modelo local?** Dê-lhe `docs/PIPELINE.md` (em inglês). **Um modelo não deve correr os comandos reservados a humanos.**
+
+## Verifique tudo você mesmo
+
+```bash
+python -m unittest discover -s tests -t .
+python tools/e2e_dryrun.py
+python tools/leakcheck.py
+python tools/skill_lint.py
+```
+
+## Porquê confiar
+
+- **Nunca envia sem o seu consentimento escrito.** `subject add`, `consent` e `samples approve` só correm num terminal, por uma pessoa.
+- **Nunca resolve CAPTCHAs, nunca submete formulários, nunca faz scraping.** Um formulário passa a ser uma tarefa para si.
+- **Nunca envia documento de identificação, data de nascimento, morada ou telefone.**
+- **Nunca abre ligações de respostas de corretores.** O texto do corretor é tratado como não fiável.
+- **Nunca apresenta uma queixa por si.**
+- **Dito com rigor:** os controlos travam erros e texto injetado, não um processo hostil a correr com o seu utilizador. Ver [SECURITY.md](SECURITY.md).
+
+Âmbito: residentes na UE/EEE, uma pessoa por pasta. 1 258 registos de corretores na lista (214 na UE). Cartas em PT, EN, DE, ES, FR, IT e NL.
+
+## ⚠️ Não é aconselhamento jurídico, e ainda não foi testado no terreno
+
+**Nunca foi executado contra um corretor real. As citações legais não foram comparadas com os textos oficiais (20 de 39 estão marcadas UNVERIFIED). O texto em português, e o de todas as outras línguas, não foi lido por um falante nativo. O código foi escrito e revisto por modelos de IA, não por um jurista nem por um auditor de segurança.** Leia cada carta antes de aprovar a língua. Termos completos: **[DISCLAIMER.md](DISCLAIMER.md)**.
+
+## Gratuito, e assim continua
+
+Licença MIT. Sem versão paga, sem telemetria. Feito por **[mowei.pt](https://mowei.pt)**.
+
+<p align="center">
+  <a href="https://mowei.pt"><img src="docs/images/mowei-banner.svg" alt="mowei.pt — ferramentas gratuitas" width=80%></a>
+</p>
+
+<p align="center">
+  <a href="https://mowei.pt"><b>&#127477;&#127481; mowei.pt &mdash; ferramentas gratuitas</b></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://buymeacoffee.com/letsmoweis"><img src="https://img.shields.io/badge/%E2%98%95-Buy%20me%20a%20coffee-FFDD00?style=for-the-badge" alt="Buy me a coffee"></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://ko-fi.com/letsmowei"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi"></a>
+</p>
+
+O apoio é totalmente opcional.
+
+## Licença
+
+[MIT](LICENSE). Fontes de terceiros e respetivas licenças: [NOTICE.md](NOTICE.md).

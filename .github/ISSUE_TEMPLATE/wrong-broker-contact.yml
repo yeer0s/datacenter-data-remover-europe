@@ -1,0 +1,23 @@
+name: "📮 A wrong broker contact or letter wording"
+description: "A broker address that is dead or belongs to someone else, a wrong legal citation, or a letter sentence that is wrong in its language."
+title: "[wrong contact] "
+labels: ["data", "priority"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Please do not paste any personal data about yourself, and do not paste
+        a broker's reply that contains your data. A broker name, a domain and what is wrong
+        is enough.
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: "A broker id in data/brokers.seed.jsonl, a template in brokerrights/templates/<lang>/, or a row in reference/LEGAL.md"
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong, and what should it say
+      description: "Cite the source (official page, the Regulation text, the authority's site)."
+    validations: {required: true}
