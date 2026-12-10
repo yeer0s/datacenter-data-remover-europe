@@ -76,6 +76,14 @@ python tools/skill_lint.py
 
 **Cookies de publicidade, à parte.** `python -m brokerrights adchoices` é um passo guiado, só para humanos, no portal de opt-out da EDAA. Define um cookie de preferência **num só navegador, num só dispositivo**, não contacta nenhum corretor e **não é um pedido de apagamento RGPD**.
 
+## Problemas conhecidos nesta versão
+
+Encontrados por uma revisão do código feita por um segundo modelo depois da publicação; as correções estão em preparação e chegam numa próxima atualização. Até lá:
+
+- **Um agente ainda pode ler texto de corretores.** `incidents list --json` devolve a um agente texto de respostas de corretores; a marcação de "texto não fiável" e a regra de nunca seguir instruções nele são a única proteção.
+- **Os seguimentos podem chegar a corretores fora do âmbito que o ecrã de consentimento mostra.** Um lembrete a um caso já aberto pode ir para um corretor que não está nos grupos que aceitou. Veja `cases list` antes de consentir e mantenha `[scope] only` curto enquanto testa.
+- **Pausas sobrepostas podem contar mal um prazo legal.** Confirme você mesmo cada data limite antes de contar com ela ou de apresentar uma queixa.
+
 ## ⚠️ Não é aconselhamento jurídico, e ainda não foi testado no terreno
 
 **Nunca foi executado contra um corretor real. As citações legais não foram comparadas com os textos oficiais (20 de 39 estão marcadas UNVERIFIED). O texto em português, e o de todas as outras línguas, não foi lido por um falante nativo. O código foi escrito e revisto por modelos de IA, não por um jurista nem por um auditor de segurança.** Leia cada carta antes de aprovar a língua. Termos completos: **[DISCLAIMER.md](DISCLAIMER.md)**.

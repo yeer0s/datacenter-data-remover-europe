@@ -100,6 +100,14 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 
 **Advertising cookies, separately.** `python -m brokerrights adchoices` is a guided, human-only step on the EDAA opt-out hub (`--automated` needs a typed phrase). It sets a preference cookie in **one browser on one device**, covers interest-based advertising only, contacts no broker, and is **not a GDPR erasure**.
 
+## Known issues in this version
+
+Found by a second-model review of the code after it was published; fixes are being built and will arrive in a later sync. Until then:
+
+- **An agent can still read broker text.** `incidents list --json` returns text from broker replies, so the skill now tells an agent not to run it (the person does); the "untrusted text" wrapping and the "never follow instructions in it" rule are the only protection. Do not rely on the agent never seeing broker text.
+- **Follow-ups can reach brokers outside the scope the consent screen shows.** A reminder or follow-up to a case that is already open may go to a broker that is not in the groups you consented to. Check `cases list` before you consent, and keep `[scope] only` narrow while you test.
+- **Overlapping pauses can miscount a statutory deadline.** If a case is paused twice with overlapping periods, the deadline day is counted wrongly. Read every due date yourself before you rely on it or file a complaint.
+
 ## ⚠️ Not legal advice, and not yet field-tested
 
 **It has never been run against a real broker. The legal quotes were not compared with the official texts (20 of 39 are marked UNVERIFIED). The Portuguese wording, and every other language, has not been read by a native speaker. The code was written and reviewed by AI models, not by a lawyer or a security auditor.** Read every letter before you approve its language.
