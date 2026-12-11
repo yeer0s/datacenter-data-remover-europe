@@ -28,14 +28,14 @@
   <sub><a href="README.pt.md">🇵🇹 Ler em português</a></sub>
 </p>
 
-> **Pre-release v0.3.0. Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found ten defects, listed in [Known issues in this version](#known-issues-in-this-version).
+> **Pre-release v0.3.0. Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found thirteen defects, listed in [Known issues in this version](#known-issues-in-this-version).
 
 ---
 
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
-- **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, ten known defects listed ([changelog](CHANGELOG.md))
+- **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, thirteen known defects listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
 - **[Dec 2026]** v0.1.1 — `docs/PIPELINE.md` hardened after a second-model review
@@ -110,7 +110,7 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 
 **Pre-release (v0.3.0). Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found the defects below. Fixes are being built and will arrive in a later version.
 
-- **CI is red on Linux and Windows for this version** (the macOS jobs did not finish: they were cancelled before giving a result). One test (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) fails on machines whose clock is set to UTC, as the CI runners are. The fault is in the test: it uses a stale copy of the request whose send time depends on the machine's time zone, so on UTC the reply and the letter get the same timestamp. The engine rule (a reply must arrive strictly after the letter left) is as intended. A corrected test follows in the next version. This diagnosis was made on Windows and has not yet been confirmed by a green run on a UTC machine.
+- **CI is red on Linux and Windows for this version** (the macOS jobs gave no result: they were cancelled or had not finished). One test (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) fails on machines whose clock is set to UTC, as the CI runners are. The fault is in the test: it uses a stale copy of the request whose send time depends on the machine's time zone, so on UTC the reply and the letter get the same timestamp. The engine rule (a reply must arrive strictly after the letter left) is as intended. A corrected test follows in the next version. This diagnosis was made on Windows and has not yet been confirmed by a green run on a UTC machine.
 - When an objection letter was sent between the access request and its reminder, and the broker then sends data without a reference, the complaint text can still say that no substantive reply was recorded.
 - On a computer whose clock is west of UTC (for example the Azores), a complaint text can show a deadline date one day early.
 - If an accepted extension is followed by a pause for more information, the follow-up window can be cancelled and nothing follows the case up after the new date.
