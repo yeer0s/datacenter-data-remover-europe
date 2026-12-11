@@ -20,7 +20,7 @@ import html
 import json
 import logging
 
-from . import db, errors, paths, util
+from . import db, errors, paths, replysafety, util
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +211,14 @@ def write(data: dict):
 # ---------------------------------------------------------------------------
 
 
+def _without_reply_text(item: dict) -> dict:
+    """*item* with every field a broker wrote (excerpts, file names, named domains) emptied."""
+    out = dict(item)
+    out["data_held"] = [{**row, "attachments": [], "excerpt": ""} for row in item["data_held"]]
+    out["named_controllers"] = [{**row, "domain": ""} for row in item["named_controllers"]]
+    return out
+
+
 def cmd_exposure(args) -> dict:
     """Print the exposure report for one subject (or every subject) and write the files."""
     from . import cli
@@ -232,7 +240,10 @@ def cmd_exposure(args) -> dict:
     files = []
     if len(reports) == 1:
         files = [path.name for path in write(reports[0])]
-    data = {"subjects": reports, "files": files}
+    shown = reports
+    if replysafety.agent_mode():  # D2: the files above are for the person; an agent sees no reply text
+        shown = [_without_reply_text(item) for item in reports]
+    data = {"subjects": shown, "files": files}
     if not cli._wants_json(args):
         for item in reports:
             print(f"subject: {item['subject']}")

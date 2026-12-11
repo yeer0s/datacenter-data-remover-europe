@@ -13,7 +13,9 @@ callable to :data:`status_providers` when they have fields for ``status``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
+import io
 import json
 import logging
 import logging.handlers
@@ -22,7 +24,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import __version__, config, db, paths, safety, util
+from . import __version__, agentview, config, db, paths, safety, util
 from . import errors
 from .errors import BrError, NotReady
 
@@ -387,6 +389,18 @@ def cmd_unlock(args) -> dict:
     return data
 
 
+#: The stop reasons our own code writes (``heal`` and ``mailer``), as fixed codes for an agent.
+_KILL_REASON_CODES = (("bounce rate ", "bounce_rate"), ("smtp auth failed", "smtp_auth"))
+
+
+def kill_reason_code(reason: str) -> str:
+    """A fixed-vocabulary code for a KILL reason; any other (free) text is ``other``."""
+    for prefix, code in _KILL_REASON_CODES:
+        if reason.startswith(prefix):
+            return code
+    return "other"
+
+
 def cmd_status(args) -> dict:
     """Report home, kill, lock and safety-file state, plus provider fields."""
     root = paths.home()
@@ -400,17 +414,20 @@ def cmd_status(args) -> dict:
     lock_alive = bool(lock_pid is not None and util.pid_alive(lock_pid))
 
     safety_info: dict = {"valid": False}
+    safety_file = root / safety.DEFAULTS_PATH.name
     try:
         safety.load_safety()
     except BrError as exc:
-        safety_info = {"valid": False, "error": util.redact(exc.msg)}
+        safety_info = {"valid": False, "error": util.redact(exc.msg),
+                       "error_code": "missing" if not safety_file.exists() else "invalid"}
     else:
         safety_info = {"valid": True, "sha256": safety.safety_sha256()}
 
     data = {
         "home": str(root),
         "home_exists": root.is_dir(),
-        "kill": {"active": kill_active, "reason": kill_reason},
+        "kill": {"active": kill_active, "reason": kill_reason,
+                 "reason_code": kill_reason_code(kill_reason) if kill_active else "none"},
         "lock": {
             "present": lock_present,
             "pid": lock_pid,
@@ -420,6 +437,7 @@ def cmd_status(args) -> dict:
         "version": __version__,
         "agent_mode": not safety.person_possible(),
         "send_proof": importlib.import_module("brokerrights.scheduler").send_proof(),
+        "scheduler_setup": importlib.import_module("brokerrights.scheduler").setup_text(),
     }
 
     for provider in status_providers:
@@ -449,6 +467,7 @@ def cmd_status(args) -> dict:
             print("safety: ok")
         else:
             print(f"safety: invalid ({safety_info.get('error', 'missing')})")
+        print(data["scheduler_setup"])
         print(f"version: {__version__}")
     return data
 
@@ -521,6 +540,10 @@ def main(argv=None) -> int:
     command = getattr(args, "command", "") or ""
     want_json = _wants_json(args)
     func = getattr(args, "func", None)
+    # D2: asked once, before any output is captured.  A non-person gets only what
+    # ``agentview`` allowlists for the command: its own prints are discarded and its returned
+    # data is rebuilt field by field.  A person at a terminal sees everything, as before.
+    person = agentview.is_person()
 
     try:
         if func is None:
@@ -537,10 +560,22 @@ def main(argv=None) -> int:
             return errors.USAGE
 
         try:
-            result = func(args)
+            if person:
+                result = func(args)
+            elif command in agentview.HUMAN_ONLY:
+                # Run on the real streams, so its gate sees the real stdout and refuses when
+                # it is piped; returning normally means a person confirmed it: nothing is hidden.
+                result = func(args)
+                person = True
+            else:
+                shown_out, shown_err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(shown_out), contextlib.redirect_stderr(shown_err):
+                    result = func(args)
             exit_code, data = _split_result(result)
         except BrError as exc:
             message = util.redact(exc.msg)
+            if not person:
+                message = agentview.scrub_text(message)
             logging.getLogger("brokerrights").error("%s", message)
             if want_json:
                 _emit(_envelope(command, exc.exit_code, {"error": message}))
@@ -564,6 +599,12 @@ def main(argv=None) -> int:
                 print("unexpected error, see log", file=sys.stderr)
             return errors.UNEXPECTED
 
+        if not person:
+            data = agentview.scrub(command, data)
+            if not want_json:
+                shown = agentview.render_text(data)
+                if shown:
+                    print(shown)
         if want_json:
             _emit(_envelope(command, exit_code, data))
         return exit_code

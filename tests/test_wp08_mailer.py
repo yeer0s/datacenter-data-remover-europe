@@ -24,11 +24,15 @@ from brokerrights import (
     brokers,
     cli,
     clock,
+    complaints,
     config,
+    consent,
     db,
     drafting,
+    followup,
     mailer,
     paths,
+    routine,
     safety,
     subjects,
     util,
@@ -1431,6 +1435,72 @@ class TestMailer(unittest.TestCase):
         self.assertIsNotNone(task)
         self.assertEqual(task["task_key"], es_plan["ref"])
 
+    def test_21a_a_dry_run_shows_the_letter_a_real_run_would_send_to_a_changed_address(self):
+        brokers.import_seed(self.conn, path=FIXTURE)
+        subject_id = self._subject()
+        self._ready()
+        pt_contact = brokers.pick_contact(self.conn, "d-pt-people-example")
+        pt_plan = _plan_request(
+            self.conn, subject_id, "d-pt-people-example",
+            contact_id=pt_contact["id"],
+        )
+        es_contact = brokers.pick_contact(self.conn, "d-es-lists-example")
+        es_plan = _plan_request(
+            self.conn, subject_id, "d-es-lists-example",
+            contact_id=es_contact["id"],
+        )
+        self.assertEqual(_draft(self.conn), 2)
+        with human_gate_passes():
+            code, _output = _run_cli(
+                ["brokers", "set-contact", "d-pt-people-example", "--email",
+                 "privacy2@pt-people.example", "--evidence-url",
+                 "https://pt-people.example/privacy"]
+            )
+        self.assertEqual(code, 0)
+        self.conn.execute(
+            "UPDATE broker_contacts SET status = 'dead', updated_at = ? WHERE id = ?",
+            (util.utcnow_iso(), es_contact["id"]),
+        )
+
+        result = self._send(dry=True)
+
+        # The letter to the new address is shown; the one with no active address is not.
+        self.assertEqual(result["dry_written"], 1)
+        shown = [
+            email.message_from_bytes(path.read_bytes())
+            for path in (self.home / "outbox").glob("*.eml")
+        ]
+        self.assertEqual([item["To"] for item in shown], ["privacy2@pt-people.example"])
+        self.assertTrue(any("not eligible" in item or "skipped" in item
+                            for item in result["warnings"]))
+        # A dry run changes nothing that decides what is sent later.
+        for plan in (pt_plan, es_plan):
+            row = _request(self.conn, plan["ref"])
+            self.assertEqual(row["state"], "drafted")
+        self.assertEqual(
+            _request(self.conn, pt_plan["ref"])["contact_id"], pt_contact["id"])
+        self.assertIsNone(self.conn.execute(
+            "SELECT 1 FROM human_tasks WHERE kind = 'new_address'").fetchone())
+
+    def test_21b_a_dry_run_shows_a_released_draft_refusal_and_publishes_no_letter(self):
+        # FIX60: the dry run applies the released-draft check too; it reports the refusal and
+        # writes no letter, and (unlike a real run) cancels and reopens nothing.
+        brokers.import_seed(self.conn, path=FIXTURE)
+        subject_id = self._subject()
+        self._ready()
+        contact = brokers.pick_contact(self.conn, "d-pt-people-example")
+        plan = _plan_request(
+            self.conn, subject_id, "d-pt-people-example", contact_id=contact["id"])
+        self.assertEqual(_draft(self.conn), 1)
+        changed = ({"id": 0}, "the recipient changed from the address you approved")
+        with mock.patch.object(mailer, "_released_draft_change", return_value=changed):
+            result = self._send(dry=True)
+        self.assertEqual(result["dry_written"], 0)
+        self.assertEqual(list((self.home / "outbox").glob("*.eml")), [])
+        self.assertTrue(any("would refuse" in item and "recipient changed" in item
+                            for item in result["warnings"]), result["warnings"])
+        self.assertEqual(_request(self.conn, plan["ref"])["state"], "drafted")
+
     def test_22_a_narrowed_scope_cancels_the_unknown_broker(self):
         tables = _default_tables()
         tables["scope"]["include_unknown"] = True
@@ -1654,7 +1724,7 @@ class TestMailer(unittest.TestCase):
 
 
 class TestScopeNeverCancelsOpenCases(unittest.TestCase):
-    """FIX23: scope governs new requests only; dry runs write nothing."""
+    """FIX33: nothing is sent outside the scope; open cases are paused, not cancelled."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1717,6 +1787,17 @@ class TestScopeNeverCancelsOpenCases(unittest.TestCase):
     def _state(self, planned):
         return _request(self.conn, planned["ref"])["state"]
 
+    def _case(self, planned):
+        return self.conn.execute(
+            "SELECT * FROM cases WHERE id = ?", (planned["case_id"],)
+        ).fetchone()
+
+    def _ctx(self, cfg, *, send):
+        return routine.RunContext(
+            conn=self.conn, cfg=cfg, safety=None, send=send,
+            today=util.today_local(), run_id=0,
+        )
+
     # -- tests -------------------------------------------------------------
     def test_01_dry_run_with_only_leaves_an_open_case_reminder_planned(self):
         reminder = self._open_reminder("d-es-lists-example")
@@ -1735,17 +1816,24 @@ class TestScopeNeverCancelsOpenCases(unittest.TestCase):
         self.assertEqual(self._state(reminder), "drafted")
 
 
-    def test_03_agent_disable_then_dry_run_leaves_the_reminder(self):
+    def test_03_agent_cannot_disable_a_broker_with_an_open_case(self):
         reminder = self._open_reminder("d-es-lists-example")
 
         with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
             code, output = _run_cli(["brokers", "disable", "d-es-lists-example"])
-        self.assertEqual(code, 0)
-        self.assertIn("open case(s) keep their pending letters", output)
-        self.assertIn("cases cancel-pending", output)
-
-        self._send(self._cfg(), dry=True)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT enabled FROM brokers WHERE id = 'd-es-lists-example'"
+            ).fetchone()["enabled"],
+            1,
+        )
         self.assertEqual(self._state(reminder), "drafted")
+
+        # A broker with no open case can still be disabled by an agent.
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, _output = _run_cli(["brokers", "disable", "d-de-adr-example"])
+        self.assertEqual(code, 0)
 
     def test_04_a_dry_run_never_cancels_or_readdresses_a_new_request(self):
         first = _plan_request(
@@ -1759,7 +1847,7 @@ class TestScopeNeverCancelsOpenCases(unittest.TestCase):
         self.assertEqual(result["cancelled"], 0)
         self.assertEqual(self._state(first), "drafted")
 
-    def test_05_a_real_run_sends_the_open_case_reminder_not_a_new_request(self):
+    def test_05_a_real_run_sends_nothing_outside_scope_and_pauses_the_case(self):
         tables = _default_tables()
         tables["scope"]["only"] = ["d-pt-people-example"]
         _write_config(self.home, tables)
@@ -1771,16 +1859,293 @@ class TestScopeNeverCancelsOpenCases(unittest.TestCase):
 
         result = self._send(config.load_config(), dry=False)
 
-        self.assertEqual(self._state(reminder), "sent")
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(len(self.server.messages), 0)
+        # The held letter is stored, not cancelled and not sent.
+        self.assertEqual(self._state(reminder), "drafted")
+        self.assertIsNotNone(self._case(reminder)["paused_at"])
+        # A new first request is still cancelled.
         self.assertEqual(self._state(first), "cancelled")
         self.assertEqual(
             _request(self.conn, first["ref"])["state_reason"],
             "not eligible at send time",
         )
+
+        # A paused case's letters are not even candidates on the next run.
+        result = self._send(config.load_config(), dry=False)
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(self._state(reminder), "drafted")
+
+    def _add_deadline(self, planned, kind, start, due, *, paused_from=None):
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, "
+            "basis, paused_from, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 'test', ?, 'open', ?, ?)",
+            (planned["case_id"], planned["id"], kind, start, due, paused_from, NOW, NOW))
+
+    def _deadline(self, planned, kind):
+        return self.conn.execute(
+            "SELECT * FROM deadlines WHERE case_id = ? AND kind = ?",
+            (planned["case_id"], kind)).fetchone()
+
+    def _handle_time_on(self, day, only=None):
+        with mock.patch.dict(os.environ, {"BR_TODAY": day}):
+            ctx = self._ctx(self._cfg(only=only or []), send=True)
+            followup.handle_time(ctx)
+        return ctx
+
+    def _pause_and_resume(self, reminder, pause_day, resume_day):
+        self._handle_time_on(pause_day, ["d-pt-people-example"])
+        self.assertIsNotNone(self._case(reminder)["paused_at"])
+        self._handle_time_on(resume_day)
+        self.assertIsNone(self._case(reminder)["paused_at"])
+
+    def test_05a_a_scope_pause_never_moves_the_statutory_deadline(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        self._add_deadline(reminder, "statutory_response", "2027-03-05", "2027-04-05")
+        self._add_deadline(reminder, "rescan_due", "2027-03-05", "2028-03-05")
+        # While the case is paused its held letter is not a candidate.
+        self._handle_time_on("2027-03-20", ["d-pt-people-example"])
+        self.assertEqual(self._send(config.load_config(), dry=False)["sent"], 0)
+        self.assertEqual(self._state(reminder), "drafted")
+
+        self._handle_time_on("2027-05-20")
+
+        self.assertIsNone(self._case(reminder)["paused_at"])
+        statutory = self._deadline(reminder, "statutory_response")
+        self.assertEqual(statutory["due_date"], "2027-04-05")
+        self.assertEqual(int(statutory["paused_days"]), 0)
+        # Only our own re-scan date moves: 61 days from 03-20 to 05-20.
+        self.assertEqual(self._deadline(reminder, "rescan_due")["due_date"], "2028-05-05")
+        facts = complaints._facts(self.conn, self._case(reminder), [], "en")
+        self.assertIn(drafting.format_date(datetime.date(2027, 4, 5), "en"), facts)
+        self.assertNotIn(drafting.format_date(datetime.date(2027, 6, 5), "en"), facts)
+        result = self._send(config.load_config(), dry=False)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(self._state(reminder), "sent")
+        self.assertTrue(self.server.messages[0]["rcpt"][0].endswith("es-lists.example"))
+
+    def test_05a2_an_extended_deadline_that_passes_in_a_pause_stays_on_its_date(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        self._add_deadline(reminder, "extended_response", "2027-03-05", "2027-06-05")
+
+        self._pause_and_resume(reminder, "2027-03-20", "2027-07-20")
+
+        self.assertEqual(self._deadline(reminder, "extended_response")["due_date"], "2027-06-05")
+
+    def test_05a3_an_id_pause_overlapping_a_scope_pause_counts_its_days_once(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        self._add_deadline(reminder, "statutory_response", "2027-03-05", "2027-04-05",
+                           paused_from="2027-03-30")
+
+        self._pause_and_resume(reminder, "2027-04-01", "2027-04-19")
+        deadline = self._deadline(reminder, "statutory_response")
+        self.assertEqual(int(deadline["paused_days"]), 0)
+        self.assertEqual(deadline["paused_from"], "2027-03-30")
+        followup._resume_one(self.conn, deadline, datetime.date(2027, 4, 20))
+
+        resumed = self._deadline(reminder, "statutory_response")
+        self.assertEqual(int(resumed["paused_days"]), 21)
+        self.assertEqual(
+            resumed["due_date"],
+            clock.response_due(datetime.date(2027, 3, 5), 21).isoformat())
+
+    def test_05a4_paused_cases_stay_visible_until_resumed(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        ref = reminder["case_ref"]
+        self._handle_time_on("2027-03-20", ["d-pt-people-example"])
+        # A later run, with nothing new to pause, still reports it.
+        second = self._handle_time_on("2027-03-21", ["d-pt-people-example"])
+        line = next(w for w in second.warnings if ref in w)
+        self.assertIn("since 2027-03-20", line)
+        self.assertIn(f"cases resume {ref}", line)
+
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, out = _run_cli(["cases", "list", "--json"])
+            self.assertEqual(code, 0)
+            case = json.loads(out)["data"]["cases"][0]
+            self.assertIsNotNone(case["paused_at"])
+            self.assertIn(f"cases resume {ref}", case["resume_hint"])
+            code, out = _run_cli(["cases", "show", ref, "--json"])
+            shown = json.loads(out)["data"]
+            self.assertIsNotNone(shown["paused_at"])
+            self.assertIn(f"cases resume {ref}", shown["resume_hint"])
+            code, out = _run_cli(["status", "--json"])
+            self.assertEqual(json.loads(out)["data"]["paused_cases"], 1)
+        code, out = _run_cli(["cases", "list"])
+        self.assertIn("PAUSED since 2027-03-20", out)
+
+        self._handle_time_on("2027-03-22")
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, out = _run_cli(["status", "--json"])
+            self.assertEqual(json.loads(out)["data"]["paused_cases"], 0)
+
+    def test_05a5_a_rescan_for_an_out_of_scope_broker_waits_unconsumed(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        reminder = self._open_reminder("d-es-lists-example")
+        self.conn.execute("UPDATE cases SET stage = 'closed_no_data', closed_at = ? "
+                          "WHERE id = ?", (NOW, reminder["case_id"]))
+        self._add_deadline(reminder, "rescan_due", "2026-03-05", "2027-03-05")
+
+        self._handle_time_on("2027-03-06", ["d-pt-people-example"])
+
+        self.assertEqual(self._deadline(reminder, "rescan_due")["status"], "open")
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM cases WHERE round = 2").fetchone()[0], 0)
+
+        self._handle_time_on("2027-03-07")
+
+        self.assertEqual(self._deadline(reminder, "rescan_due")["status"], "met")
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM cases WHERE round = 2").fetchone()[0], 1)
+
+    def test_05c_a_dry_run_lists_would_pause_and_writes_nothing(self):
+        tables = _default_tables()
+        tables["scope"]["only"] = ["d-pt-people-example"]
+        _write_config(self.home, tables)
+        reminder = self._open_reminder("d-es-lists-example")
+        before = [tuple(r) for r in self.conn.execute(
+            "SELECT * FROM cases ORDER BY id").fetchall()]
+        ctx = self._ctx(config.load_config(), send=False)
+
+        data = followup.handle_time(ctx)
+
+        self.assertEqual(
+            [item["case"] for item in data["scope_pauses"]["would_pause"]],
+            [reminder["case_ref"]],
+        )
+        self.assertEqual(data["scope_pauses"]["paused"], [])
+        self.assertTrue(
+            any("would be paused" in w and f"cases resume {reminder['case_ref']}" in w
+                and "cases close" in w for w in ctx.warnings),
+            ctx.warnings,
+        )
+        self.assertEqual(
+            before,
+            [tuple(r) for r in self.conn.execute(
+                "SELECT * FROM cases ORDER BY id").fetchall()],
+        )
+        self._send(config.load_config(), dry=True)
+        self.assertIsNone(self._case(reminder)["paused_at"])
+        self.assertEqual(self._state(reminder), "drafted")
+
+    def test_05d_a_real_run_names_the_paused_case_and_how_to_resume_or_close(self):
+        tables = _default_tables()
+        tables["scope"]["only"] = ["d-pt-people-example"]
+        _write_config(self.home, tables)
+        reminder = self._open_reminder("d-es-lists-example")
+        ctx = self._ctx(config.load_config(), send=True)
+
+        data = followup.handle_time(ctx)
+
+        self.assertEqual(
+            [item["broker_id"] for item in data["scope_pauses"]["paused"]],
+            ["d-es-lists-example"],
+        )
+        self.assertIsNotNone(self._case(reminder)["paused_at"])
+        line = next(w for w in ctx.warnings if reminder["case_ref"] in w)
+        self.assertIn("d-es-lists-example", line)
+        self.assertIn(f"cases resume {reminder['case_ref']}", line)
+        self.assertIn(f"cases close {reminder['case_ref']}", line)
+
+    def test_05e_an_erasure_letter_for_a_disabled_broker_is_never_sent(self):
+        _write_config(self.home, _default_tables())
+        self._ready()
+        letter = _plan_request(
+            self.conn, self.subject_id, "d-es-lists-example",
+            kind="erasure_objection", state="drafted",
+        )
+        self.conn.execute(
+            "UPDATE requests SET parent_ref = 'BR-PARENT-01' WHERE id = ?",
+            (letter["id"],),
+        )
+        self.conn.execute(
+            "UPDATE cases SET stage = 'erasure_queued' WHERE id = ?",
+            (letter["case_id"],),
+        )
+        self.conn.execute(
+            "UPDATE brokers SET enabled = 0 WHERE id = 'd-es-lists-example'"
+        )
+
+        result = self._send(config.load_config(), dry=False)
+
+        self.assertEqual(result["sent"], 0)
+        self.assertEqual(len(self.server.messages), 0)
+        self.assertEqual(self._state(letter), "drafted")
+        self.assertIsNotNone(self._case(letter)["paused_at"])
+
+    def test_05f_narrowing_only_prints_the_open_cases_it_affects(self):
+        reminder = self._open_reminder("d-es-lists-example")
+        wide = consent.build_summary(self.conn, self.subject_id, self._cfg())
+        self.assertEqual(wide["open_cases_paused"], [])
+
+        narrow = consent.build_summary(
+            self.conn, self.subject_id, self._cfg(only=["d-pt-people-example"])
+        )
+        self.assertEqual(
+            [item["case"] for item in narrow["open_cases_paused"]],
+            [reminder["case_ref"]],
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            consent._print_summary(narrow)
+        self.assertIn("OPEN CASE PAUSED", out.getvalue())
+        self.assertIn(reminder["case_ref"], out.getvalue())
+
+    def test_05g_cases_resume_is_human_only_and_ends_the_pause(self):
+        reminder = self._open_reminder("d-es-lists-example")
+        self.conn.execute(
+            "UPDATE cases SET paused_at = '2027-03-01T10:00:00Z' WHERE id = ?",
+            (reminder["case_id"],),
+        )
+
+        with mock.patch.dict(os.environ, {"BR_AGENT": "1"}):
+            code, _output = _run_cli(["cases", "resume", reminder["case_ref"]])
+        self.assertNotEqual(code, 0)
+        self.assertIsNotNone(self._case(reminder)["paused_at"])
+
+        with human_gate_passes():
+            code, output = _run_cli(["cases", "resume", reminder["case_ref"]])
+        self.assertEqual(code, 0)
+        self.assertIn(reminder["case_ref"], output)
+        self.assertIsNone(self._case(reminder)["paused_at"])
+
+    def test_05b_one_bad_only_id_skips_only_its_own_candidate(self):
+        tables = _default_tables()
+        tables["scope"]["only"] = ["d-es-lists-example", "d-pt-people-example"]
+        _write_config(self.home, tables)
+        self._ready()
+        bad = _plan_request(
+            self.conn, self.subject_id, "d-es-lists-example", state="drafted"
+        )
+        good = _plan_request(
+            self.conn, self.subject_id, "d-pt-people-example", state="drafted"
+        )
+        self.conn.execute(
+            "UPDATE brokers SET enabled = 0 WHERE id = ?", ("d-es-lists-example",)
+        )
+
+        result = self._send(config.load_config(), dry=False)
+
+        self.assertEqual(self._state(good), "sent")
         self.assertEqual(result["sent"], 1)
         self.assertEqual(len(self.server.messages), 1)
         self.assertTrue(
-            self.server.messages[0]["rcpt"][0].endswith("es-lists.example")
+            self.server.messages[0]["rcpt"][0].endswith("pt-people.example")
+        )
+        self.assertNotEqual(self._state(bad), "sent")
+        self.assertTrue(
+            any("d-es-lists-example" in w for w in result["warnings"]),
+            result["warnings"],
         )
 
     def test_06_cancel_pending_cancels_for_a_person_and_refuses_an_agent(self):

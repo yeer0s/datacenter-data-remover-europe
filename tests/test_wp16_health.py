@@ -501,6 +501,163 @@ class TestHealth(unittest.TestCase):
         self.assertEqual(code, 40)
         self.assertIn("H002", text)
 
+    def test_fix48_h001_names_a_dangling_evidence_link_and_the_person_only_repair(self):
+        self.conn.execute("PRAGMA foreign_keys=OFF")
+        self.conn.execute(
+            "INSERT INTO messages (direction, message_id_hdr, received_at, eml_receipt_seq, "
+            "size_bytes, created_at) VALUES ('in', '<m@example.net>', ?, 999, 1, ?)",
+            (util.utcnow_iso(), util.utcnow_iso()))
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        code, found = self._health()
+        self.assertIn("H001", found, "health did not report the dangling evidence link")
+        self.assertEqual((code, found["H001"]["level"]), (40, "error"))
+        self.assertIn("messages id 1", found["H001"]["message"])
+        self.assertIn("never cleared silently", found["H001"]["message"])
+        self.assertIn("db repair-dangling --evidence", found["H001"]["fix"])
+
+    def test_fix49_h023_an_open_case_nothing_follows_up_is_reported(self):
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO brokers (id, name, domains_json, scope, scope_reason, language, "
+            "country, first_seen, updated_at) VALUES ('d-silent-example', 'Silent', "
+            "'[\"silent.example\"]', 'in_scope', 'test', 'en', 'PT', ?, ?)", (now, now))
+        case = self.conn.execute(
+            "INSERT INTO cases (ref, subject_id, broker_id, round, stage, opened_at, updated_at) "
+            "VALUES ('BR-SILENT01', 1, 'd-silent-example', 1, 'access_sent', ?, ?)",
+            (now, now)).lastrowid
+        _, found = self._health()
+        self.assertIn("H023", found, "health did not report the open case nothing follows up")
+        self.assertEqual(found["H023"]["level"], "warn")
+        self.assertIn("1 open case(s)", found["H023"]["message"])
+        self.assertNotIn("@", found["H023"]["message"])
+        # An open deadline, or a case that is paused on purpose, is not silent.
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, kind, start_date, due_date, basis, status, "
+            "created_at, updated_at) VALUES (?, 'rescan_due', '2027-01-01', '2027-06-01', "
+            "'ours', 'open', ?, ?)", (case, now, now))
+        self.assertNotIn("H023", self._health()[1])
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        self.assertIn("H023", self._health()[1])
+        self.conn.execute("UPDATE cases SET stage = 'closed_no_data'")
+        self.assertNotIn("H023", self._health()[1])
+
+    def _silent_case(self, stage, ref):
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT OR IGNORE INTO brokers (id, name, domains_json, scope, scope_reason, language, "
+            "country, first_seen, updated_at) VALUES ('d-silent2-example', 'Silent2', "
+            "'[\"silent2.example\"]', 'in_scope', 'test', 'en', 'PT', ?, ?)", (now, now))
+        return self.conn.execute(
+            "INSERT INTO cases (ref, subject_id, broker_id, round, stage, opened_at, updated_at) "
+            "VALUES (?, 1, 'd-silent2-example', 1, ?, ?, ?)", (ref, stage, now, now)).lastrowid
+
+    def _task(self, case, kind):
+        self.conn.execute(
+            "INSERT INTO human_tasks (kind, case_id, broker_id, task_key, payload_json, status, "
+            "created_at) VALUES (?, ?, 'd-silent2-example', '', '{}', 'open', ?)",
+            (kind, case, util.utcnow_iso()))
+
+    def _request(self, case, kind, state, ref):
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO requests (ref, case_id, subject_id, broker_id, kind, round, language, "
+            "template_id, template_sha256, state, created_at, updated_at) VALUES (?, ?, 1, "
+            "'d-silent2-example', ?, 1, 'en', ?, 'x', ?, ?, ?)",
+            (ref, case, kind, "en/" + kind, state, now, now))
+
+    def test_fix58_h023_open_web_form_task_is_not_silent(self):
+        case = self._silent_case("awaiting_human", "BR-SILENT02")
+        self.assertIn("H023", self._health()[1])
+        self._task(case, "web_form")
+        self.assertNotIn("H023", self._health()[1])
+
+    def test_fix58_h023_planned_erasure_is_not_silent(self):
+        case = self._silent_case("erasure_queued", "BR-SILENT03")
+        self.assertIn("H023", self._health()[1])
+        self._request(case, "erasure_objection", "planned", "BR-SILENT03-01")
+        self.assertNotIn("H023", self._health()[1])
+
+    def test_fix77_h023_a_tempfailed_letter_awaiting_its_retry_is_not_silent(self):
+        case = self._silent_case("access_sent", "BR-SILENT08")
+        self._request(case, "reminder", "failed", "BR-SILENT08-01")
+        self.conn.execute("UPDATE requests SET state_reason = 'tempfail 451', attempts = 1")
+        self.assertNotIn("H023", self._health()[1])  # the mailer retries it (attempts < 3)
+        self.conn.execute("UPDATE requests SET attempts = 3")
+        self.assertIn("H023", self._health()[1])  # retries used up: nothing follows it up
+        self.conn.execute("UPDATE requests SET attempts = 1, state_reason = 'rejected 550'")
+        self.assertIn("H023", self._health()[1])  # a rejection is never retried
+
+    def test_fix58_h023_open_erasure_draft_task_is_not_silent(self):
+        case = self._silent_case("access_sent", "BR-SILENT04")
+        self.assertIn("H023", self._health()[1])
+        self._task(case, "erasure_draft")
+        self.assertNotIn("H023", self._health()[1])
+        self.conn.execute("UPDATE human_tasks SET status = 'done'")
+        self.assertIn("H023", self._health()[1])
+
+    def test_fix68_h024_names_a_deadline_paused_with_no_task_to_answer_it(self):
+        case = self._silent_case("access_sent", "BR-SILENT07")
+        self._request(case, "access", "sent", "BR-SILENT07-01")
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, "
+            "paused_from, status, created_at, updated_at) VALUES (?, (SELECT id FROM requests "
+            "WHERE ref = 'BR-SILENT07-01'), 'statutory_response', '2027-03-01', '2027-04-01', "
+            "'law', '2027-03-20', 'open', ?, ?)", (case, now, now))
+        self.assertIn("H024", self._health()[1], "a paused deadline nobody can resume is silent")
+        self.assertEqual(self._health()[1]["H024"]["level"], "warn")
+        self._task(case, "more_info")  # an open task is a person still to answer: not stuck
+        self.assertNotIn("H024", self._health()[1])
+        self.conn.execute("UPDATE human_tasks SET status = 'dismissed'")  # dismissed, never done
+        self.assertIn("H024", self._health()[1])
+        self.conn.execute("UPDATE human_tasks SET status = 'done', done_at = ?", (now,))
+        self.assertNotIn("H024", self._health()[1])  # done: the next run resumes the deadline
+
+    def test_fix74_h024_is_silent_while_an_id_reply_awaits_its_tempfail_retry(self):
+        case = self._silent_case("access_sent", "BR-SILENT08")
+        self._request(case, "access", "sent", "BR-SILENT08-01")
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, "
+            "paused_from, status, created_at, updated_at) VALUES (?, (SELECT id FROM requests "
+            "WHERE ref = 'BR-SILENT08-01'), 'statutory_response', '2027-03-01', '2027-04-01', "
+            "'law', '2027-03-20', 'open', ?, ?)", (case, now, now))
+        self._request(case, "id_wall_reply", "failed", "BR-SILENT08-02")
+        self.conn.execute("UPDATE requests SET state_reason = 'tempfail 451', attempts = 1 "
+                          "WHERE ref = 'BR-SILENT08-02'")
+        self.assertNotIn("H024", self._health()[1], "the retry is still to come: not stuck")
+        self.conn.execute("UPDATE requests SET attempts = 3 WHERE ref = 'BR-SILENT08-02'")
+        self.assertIn("H024", self._health()[1], "retries used up: nothing is waiting any more")
+
+    def test_fix65_h023_honours_the_held_reminder_marker(self):
+        case = self._silent_case("access_sent", "BR-SILENT06")
+        self._request(case, "access", "sent", "BR-SILENT06-01")
+        now = util.utcnow_iso()
+        deadline = self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, "
+            "status, created_at, updated_at) VALUES (?, (SELECT id FROM requests WHERE ref = "
+            "'BR-SILENT06-01'), 'statutory_response', '2027-03-01', '2027-04-01', 'law', "
+            "'missed', ?, ?)", (case, now, now)).lastrowid
+        marker = "held_reminder:%d" % deadline
+        self.assertIn("H023", self._health()[1])  # no marker yet: a true positive
+        self.conn.execute("INSERT INTO meta (key, value) VALUES (?, '1')", (marker,))
+        self.assertNotIn("H023", self._health()[1], "H023 fired while a held reminder is owed")
+        # The next run plans the reminder: still not silent.
+        self._request(case, "reminder", "planned", "BR-SILENT06-02")
+        self.conn.execute("UPDATE requests SET parent_ref = 'BR-SILENT06-01' WHERE kind = 'reminder'")
+        self.assertNotIn("H023", self._health()[1])
+        # The reminder is gone for good (any state counts, so it is sent and the marker is stale):
+        # the marker alone no longer shields a silent case.
+        self.conn.execute("UPDATE requests SET state = 'sent' WHERE kind = 'reminder'")
+        self.assertIn("H023", self._health()[1])
+
+    def test_fix58_h023_true_positive_fix_text_only_closes_when_nothing_pending(self):
+        self._silent_case("access_sent", "BR-SILENT05")
+        found = self._health()[1]["H023"]
+        self.assertIn("1 open case(s)", found["message"])
+        self.assertIn("no pending request", found["message"])
+        self.assertIn("only if nothing is left to do", found["fix"])
+
     def test_fix16_h010_and_refresh_wording(self):
         os.environ["BR_TODAY"] = "2027-03-01"
         helpers.enable_test_mode(self.home)

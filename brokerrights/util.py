@@ -161,6 +161,7 @@ def redact(text: str) -> str:
 def atomic_write(path, data: bytes) -> None:
     """Write *data* to *path* through a 0600 temp file and ``os.replace``."""
     target = Path(path)
+    paths.assert_writable(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.parent / f".{target.name}.tmp-{secrets.token_hex(8)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

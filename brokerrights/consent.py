@@ -236,6 +236,10 @@ def build_summary(conn, subject_id, cfg, safety=None) -> dict:
         "scope_groups": scope["groups"],
         "unclassified_ids": list(scope["unclassified_ids"]),
         "only_errors": list(scope["only_errors"]),
+        "open_cases_paused": [
+            {"case": str(row["ref"]), "broker_id": str(row["broker_id"])}
+            for row in brokers.open_cases_out_of_scope(conn, cfg)
+        ],
         "config_sha256": config.consent_sha256(cfg),
         "unseen_erasure_letters": (
             "drafted for you to release"
@@ -387,6 +391,11 @@ def _print_summary(summary: dict) -> None:
         print(f"  {line}")
     for message in summary.get("only_errors") or []:
         print(f"ONLY ERROR: {message}")
+    for item in summary.get("open_cases_paused") or []:
+        print(f"OPEN CASE PAUSED: {item['case']} ({item['broker_id']}) is outside this scope; "
+              "nothing is sent to it until the broker is back in scope; "
+              f"cases resume {item['case']} while it is still out of scope is paused again "
+              f"on the next run; to close: cases close {item['case']} --reason TEXT")
     print("unseen erasure letters: "
           f"{summary.get('unseen_erasure_letters', 'sent automatically')}")
     print("third parties:")

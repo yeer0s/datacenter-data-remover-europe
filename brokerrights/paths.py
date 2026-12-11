@@ -32,6 +32,34 @@ def home() -> Path:
     return Path.home() / ".brokerrights"
 
 
+# Homes a dry run must not write to (FIX43): the real home while the run works in a copy.
+_PROTECTED: list[Path] = []
+
+
+def protect(real_home) -> None:
+    """Refuse every database or file write under *real_home* until :func:`unprotect`."""
+    _PROTECTED.append(Path(real_home).resolve())
+
+
+def unprotect() -> None:
+    """Lift the guard set by the last :func:`protect`."""
+    if _PROTECTED:
+        _PROTECTED.pop()
+
+
+def assert_writable(path) -> None:
+    """Raise ``SafetyRefusal`` when *path* lies under a protected (real) home."""
+    if not _PROTECTED:
+        return
+    target = Path(path).resolve()
+    for root in _PROTECTED:
+        if target == root or root in target.parents:
+            from .errors import SafetyRefusal
+
+            raise SafetyRefusal(
+                "a dry run tried to write to the real home folder: " + target.name)
+
+
 def _chmod_private(path: Path) -> None:
     """Best-effort 0700; Windows has no POSIX mode bits, so ignore errors."""
     try:

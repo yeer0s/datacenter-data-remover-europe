@@ -584,6 +584,25 @@ class TestDrafting(unittest.TestCase):
                 )
                 self.assertEqual(manifest["languages"], ["en", "pt", "xx"])
 
+    def test_10b_samples_skip_a_bad_scope_only_id_with_a_warning(self):
+        # FIX39: a bad ``scope.only`` id is skipped per candidate, never a hard stop.
+        with temp_home():
+            with database() as conn:
+                _add_subject(conn)
+                _insert_broker(
+                    conn, "d-pt-people-example", "PT People",
+                    "pt-people.example", "PT", "pt",
+                    contact="dpo@pt-people.example",
+                )
+            home = Path(os.environ["BR_HOME"])
+            (home / "config.toml").write_text(
+                '[scope]\nonly = ["d-pt-people-example", "b-nope"]\n', encoding="utf-8")
+            with patched_templates():
+                code, output = _run_cli(["--json", "samples"])
+            self.assertEqual(code, 0)
+            self.assertTrue(any((home / "outbox" / "samples").glob("*.eml")))
+            self.assertIn("b-nope", json.dumps(json.loads(output.strip().splitlines()[-1])))
+
     def test_11_redraft_moves_an_unapproved_draft_to_english_in_place(self):
         # PLAN.md WP07 test 11 (M13).
         with temp_home():
@@ -639,6 +658,46 @@ class TestDrafting(unittest.TestCase):
                 second = _request_row(conn, second_id)
                 self.assertFalse(drafting.redraft_if_unapproved(conn, second))
                 self.assertEqual(_request_row(conn, second_id)["language"], "pt")
+
+    def test_12b_reminder_cites_the_extended_deadline_not_the_cancelled_one(self):
+        # FIX44 (Delta 3, 3): after a valid 3-month extension the one-month deadline is
+        # cancelled; the letter must carry the effective date, 5 June 2027.
+        with temp_home():
+            with database() as conn:
+                subject_id = _add_subject(conn)
+                broker_id = _insert_broker(
+                    conn, "d-pt-people-example", "PT People",
+                    "pt-people.example", "PT", "pt",
+                    contact="dpo@pt-people.example",
+                )
+                case_id = _insert_case(conn, subject_id, broker_id, "BR-B2345672")
+                parent_id = _insert_request(
+                    conn, ref="BR-B2345672-01", case_id=case_id, subject_id=subject_id,
+                    broker_id=broker_id, kind="access", language="en", state="sent",
+                    sent_at="2027-03-05T12:00:00Z", receipt_date="2027-03-05",
+                )
+                for kind, due, status in (("statutory_response", "2027-04-05", "cancelled"),
+                                          ("extended_response", "2027-06-05", "open")):
+                    conn.execute(
+                        "INSERT INTO deadlines (case_id, request_id, kind, start_date, "
+                        "due_date, basis, status, created_at, updated_at) "
+                        "VALUES (?, ?, ?, '2027-03-05', ?, 'L03', ?, ?, ?)",
+                        (case_id, parent_id, kind, due, status, NOW, NOW))
+                request_id = _insert_request(
+                    conn, ref="BR-B2345672-02", case_id=case_id, subject_id=subject_id,
+                    broker_id=broker_id, kind="reminder", language="en", state="drafted",
+                    parent_ref="BR-B2345672-01", round_number=2,
+                )
+                _subject, body = drafting.render(conn, _request_row(conn, request_id), dry=True)
+                self.assertIn("5 June 2027", body)
+                self.assertNotIn("5 April 2027", body)
+
+    def test_12c_operations_doc_does_not_claim_the_sent_file_is_the_draft(self):
+        # FIX44 (Delta 3, 10): the queued request is rendered again at send time.
+        text = (Path(__file__).resolve().parent.parent / "reference" / "OPERATIONS.md").read_text(
+            encoding="utf-8")
+        self.assertNotIn("queues exactly the letter you read", text)
+        self.assertIn("rendered again when `auto --send` sends it", text)
 
     def test_12_letter_dates_use_month_names_and_pass_the_leak_guard(self):
         # PLAN.md WP07 test 12 (E4, N4, N21).

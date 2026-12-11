@@ -77,7 +77,10 @@ def _plan_lines() -> list[str]:
     for path in (root / "PLAN.md", root / ".plan" / "PLAN.md"):
         if path.is_file():
             return path.read_text(encoding="utf-8").splitlines()
-    raise AssertionError("PLAN.md not found at the repo root or .plan/PLAN.md")
+    raise unittest.SkipTest(
+        "PLAN.md is not in this checkout (it is not in git); this test needs it "
+        "at the repo root or .plan/PLAN.md"
+    )
 
 
 def _plan_present() -> bool:

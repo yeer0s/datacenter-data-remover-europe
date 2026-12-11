@@ -16,6 +16,7 @@ from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import unquote, unquote_plus, urlsplit
 
+from . import safety
 from .normalise import registrable
 
 MAX_TEXT = 100_000
@@ -297,6 +298,17 @@ def agent_view(url: str, subject_values=(), flagged: bool = False) -> tuple[str,
     return out[:120], False
 
 
+_TEXT_URL_RE = re.compile(r"(?i)\b(?:https?|hxxps?)://[^\s<>\"']+")
+
+
+def redact_urls(text: str, subject_values=()) -> str:
+    """Every URL in ``text`` as an agent may see it: no query, fragment or name in the path."""
+    def one(m):
+        url = m.group(0).rstrip(_TRAILING)
+        return agent_view(url, subject_values)[0] + m.group(0)[len(url):]
+    return _TEXT_URL_RE.sub(one, text)
+
+
 def _verdict(url: str, broker_domains: set[str]) -> tuple[str, str]:
     parts = _safe_split(url)
     if parts is None:
@@ -408,7 +420,8 @@ def _norm_view(text: str):
 
 
 def _spelled(part: str, sep: str) -> str:
-    return sep.join(re.escape(p) for p in part.split("."))
+    # ``+`` reads as a space in the normalised text, so a space in the pattern matches either.
+    return sep.join(re.escape(p).replace(r"\ ", r"(?:\s|\+)+") for p in part.split("."))
 
 
 def _subject_patterns(value: str) -> list[str]:
@@ -417,17 +430,30 @@ def _subject_patterns(value: str) -> list[str]:
         return []
     if "@" in norm:
         local, _, domain = norm.rpartition("@")
+        local = local.replace("+", " ").strip()
         found = [_spelled(local, _DOT) + _AT + _spelled(domain, _DOT)]
         if len(local) >= 3:
             found.append(r"(?<![\w.])" + _spelled(local, _DOT) + r"(?!\w)")
         return found
-    found = [r"(?<!\w)" + re.escape(norm).replace(r"\ ", r"\s+") + r"(?!\w)"]
-    if not any(c.isdigit() for c in norm):
+    digits = any(c.isdigit() for c in norm)
+    gap = r"\s+" if digits else r"[\s_-]*"  # names also match joined: JohnSmith, john-smith
+    found = [r"(?<!\w)" + re.escape(norm).replace(r"\ ", gap) + r"(?!\w)"]
+    if not digits:
         tokens = [t for t in re.split(r"[\s,;]+", norm) if t]
         for k, tok in enumerate(tokens):
+            esc = re.escape(tok)
             if len(tok) >= 3 or len(tokens) == 1 or k == len(tokens) - 1:
-                found.append(r"(?<!\w)" + re.escape(tok) + r"(?!\w)")
+                found.append(r"(?<!\w)" + esc + r"(?!\w)")
+                continue
+            # A short first or middle token goes only beside another name token or after a greeting.
+            others = "|".join(re.escape(t) for j, t in enumerate(tokens) if j != k)
+            found.append(r"(?<!\w)(?P<t>" + esc + r")(?=[\s_-]*(?:" + others + r")(?!\w))")
+            found.append(r"(?<!\w)(?:" + others + r")[\s_-]*(?P<t>" + esc + r")(?!\w)")
+            found.append(_GREETING + r"(?P<t>" + esc + r")(?!\w)")
     return found
+
+
+_GREETING = r"(?<!\w)(?:dear|hi|hello|sr|sra|mr|ms|mrs)\.?\s+"
 
 
 def _redact_subjects(text: str, subject_values: list[str]) -> str:
@@ -437,7 +463,10 @@ def _redact_subjects(text: str, subject_values: list[str]) -> str:
     norm, view = _norm_view(text)
     spans: list[list[int]] = []
     for pat in patterns:
-        spans += [[m.start(), m.end()] for m in re.finditer(pat, norm) if m.end() > m.start()]
+        for m in re.finditer(pat, norm):
+            key = "t" if "t" in m.re.groupindex else 0
+            if m.end(key) > m.start(key):
+                spans.append([m.start(key), m.end(key)])
     spans.sort()
     merged: list[list[int]] = []
     for a, b in spans:
@@ -460,9 +489,8 @@ def _redact_subjects(text: str, subject_values: list[str]) -> str:
 def excerpt(text: str, subject_values: list[str], flags: set) -> str:
     if "injection_suspected" in flags or injection_suspected(text):
         return WITHHELD
-    out = _redact_subjects(_fold(text), subject_values)
+    out = _redact_subjects(redact_urls(_fold(text), subject_values), subject_values)
     out = _EMAIL_RE.sub("<email>", out)
-    out = _URL_RE.sub(lambda m: _defang(m.group(0)), out)
     out = out.replace("<<", "< <").replace(">>", "> >")[:EXCERPT_LEN]
     return f"<<UNTRUSTED broker text>> {out} <<END UNTRUSTED>>"
 
@@ -498,3 +526,49 @@ def prepare(raw: bytes, *, broker_domains: list[str], own_bodies: list[str],
         flags=flags,
         auto_submitted=_auto_submitted(msg),
     )
+
+
+# ---------------------------------------------------------------------------
+# D2: the agent sees no broker-authored text; the person reads the real text
+# ---------------------------------------------------------------------------
+
+
+def agent_mode() -> bool:
+    """True when no person can be at the keyboard: ``BR_AGENT`` set or no terminal."""
+    return not safety.person_possible()
+
+
+def read_reply_note(case_ref=None) -> str:
+    """What an agent is told in place of any broker text."""
+    where = f"`python -m brokerrights cases show {case_ref} --reply`" if case_ref else "`cases show <ref> --reply`"
+    return f"the person reads this reply in their mailbox or with {where}"
+
+
+def text_for_person(text):
+    """*text* for a person's terminal only; ``None`` (nothing) when no person can be there."""
+    return None if agent_mode() else text
+
+
+def _mark(text) -> str:
+    """Wrap real text in the untrusted markers; marker text inside it is broken up."""
+    text = _fold(str(text or "")).replace("<<", "< <").replace(">>", "> >")
+    return f"<<UNTRUSTED broker text>> {text} <<END UNTRUSTED>>"
+
+
+def person_view(prepared, subject="", sender="") -> dict:
+    """The real reply for the person: text, links and file names, unredacted, marked.
+
+    Never passes through the name redaction (it destroys meaning); the markers and
+    the marker defang stay.  Only :func:`agent_mode` False callers may show it.
+    """
+    return {
+        "subject": _mark(subject),
+        "from": _mark(sender),
+        "text": _mark(prepared.text[:MAX_TEXT]),
+        "links": [{"url": _mark(link.get("url") or ""), "verdict": link.get("verdict")}
+                  for link in prepared.links],
+        "attachments": [{"filename": _mark(item.get("filename_safe")),
+                         "content_type": item.get("content_type"), "size": item.get("size")}
+                        for item in prepared.attachments],
+        "flags": sorted(prepared.flags),
+    }

@@ -28,17 +28,19 @@
   <sub><a href="README.pt.md">🇵🇹 Ler em português</a></sub>
 </p>
 
+> **Pre-release v0.3.0. Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found ten defects, listed in [Known issues in this version](#known-issues-in-this-version).
+
 ---
 
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
+- **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, ten known defects listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
 - **[Dec 2026]** v0.1.1 — `docs/PIPELINE.md` hardened after a second-model review
 - **[Dec 2026]** v0.1.0 — first public release
 - **[Dec 2026]** Broker groups (`eu` always on, `international` optional, an `only` list), draft-only erasure on silence with a human release, a human-only `scheduler-setup` that proves a scheduled task may send, and a guided `adchoices` step for the advertising opt-out
-- **[Dec 2026]** An adversarial review by a second model of the pipeline found two blockers and nine majors; the documentation fixes are in, the engine fixes are with the build
 - **[Dec 2026]** Honest status: **never run against a real broker**, legal quotes **not compared with the official texts**, Portuguese wording **not read by a native speaker**
 
 ---
@@ -106,11 +108,20 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 
 ## Known issues in this version
 
-Found by a second-model review of the code after it was published; fixes are being built and will arrive in a later sync. Until then:
+**Pre-release (v0.3.0). Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found the defects below. Fixes are being built and will arrive in a later version.
 
-- **An agent can still read broker text.** `incidents list --json` returns text from broker replies, so the skill now tells an agent not to run it (the person does); the "untrusted text" wrapping and the "never follow instructions in it" rule are the only protection. Do not rely on the agent never seeing broker text.
-- **Follow-ups can reach brokers outside the scope the consent screen shows.** A reminder or follow-up to a case that is already open may go to a broker that is not in the groups you consented to. Check `cases list` before you consent, and keep `[scope] only` narrow while you test.
-- **Overlapping pauses can miscount a statutory deadline.** If a case is paused twice with overlapping periods, the deadline day is counted wrongly. Read every due date yourself before you rely on it or file a complaint.
+- The send gate cancels an erasure letter the person released by hand if late data arrives for the access request.
+- The send gate cancels for good an erasure letter that a temporary mailbox failure delayed.
+- On a closed case, `complaint mark-filed` is refused, so a really filed complaint cannot be recorded.
+- `cases close` is refused on a case with a filed complaint, so one health warning (H024) never clears.
+- A reply without a reference, arriving before the erasure letter, can mark the erasure deadline as met.
+- Data sent in reply to the reminder plans no erasure; the case stalls.
+- A note-only stage change can build a second "other" complaint pack.
+- After a reminder was sent, an extension reviewed late leaves the case with no follow-up.
+- A silence-planned erasure is cancelled for good when data arrives late.
+- The automated model test is weak: it rarely reaches the filed-complaint, extension and gate-cancel states.
+
+**Never run by anyone:** a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside test homes, POSIX file-mode tests, legal quotes against official sources, a native read of `README.pt.md`.
 
 ## ⚠️ Not legal advice, and not yet field-tested
 

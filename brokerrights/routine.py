@@ -27,11 +27,15 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as _dt
+import hashlib
 import importlib
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +46,7 @@ from . import (
     db,
     drafting,
     mailer,
+    paths,
     receipts,
     report,
     safety,
@@ -355,7 +360,9 @@ def preflight(ctx: RunContext) -> dict:
 
     db.migrate(ctx.conn)
     if not db.integrity_ok(ctx.conn):
-        raise SafetyRefusal("database integrity check failed")
+        evidence = db.evidence_link_only(ctx.conn)
+        raise SafetyRefusal(db.evidence_link_message(evidence) if evidence
+                            else "database integrity check failed")
 
     recovered = mailer.recover_interrupted(ctx.conn)
 
@@ -437,6 +444,7 @@ def plan_new(ctx: RunContext) -> dict:
         "shared_address": 0,
         "shared_address_skips": [],
         "no_contact": 0,
+        "planned": [],
         "form_tasks": 0,
         "cap_reached": False,
     }
@@ -493,6 +501,9 @@ def plan_new(ctx: RunContext) -> dict:
                     continue
                 result["cases"] += 1
                 result["requests"] += 1
+                result["planned"].append(
+                    {"broker_id": broker_id, "kind": "access", "state": "planned"}
+                )
                 continue
 
             form_contact = _form_contact(conn, broker_id)
@@ -536,6 +547,9 @@ def plan_new(ctx: RunContext) -> dict:
                 result["cases"] += 1
                 result["requests"] += 1
                 result["form_tasks"] += 1
+                result["planned"].append(
+                    {"broker_id": broker_id, "kind": "access", "state": "form_pending"}
+                )
                 continue
 
             result["no_contact"] += 1
@@ -571,8 +585,298 @@ def _run_row(conn, *, started_at: str, mode: str) -> int:
     return int(cursor.lastrowid)
 
 
+# A dry run works in a throwaway copy of the home folder (FIX43), so nothing it does to the
+# database or to any file can reach the real state.  Only the dry outbox and the run report
+# are copied back.  Not copied in: backups, the run lock (the copy takes its own) and the
+# scheduler token.
+_DRY_SENTINEL = ".br-dry-copy"  # FIX64: marks a copy as ours; never copied back to the real home
+_SANDBOX_SKIP = {"backups", paths.LOCK_NAME, "scheduler.token", _DRY_SENTINEL}
+_SANDBOX_OUTPUTS = ("outbox", "reports")
+# FIX53: dry letters carry random case references, so every dry run makes new ones.  The real
+# outbox takes at most this many dry letters; further ones are not published (never deleted).
+MAX_DRY_LETTERS = 200
+# FIX59: the dry letters a dry run published are listed here (name and hash), so the next dry
+# run replaces exactly those and nothing else in the real outbox.
+_DRY_MARKER = "outbox/.dry-published.json"
+
+
+_DRY_PREFIX = "br-dry-"
+_STALE_COPY_SECONDS = 24 * 3600
+
+
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: a Windows junction or symlink
+
+
+def _is_link(path: str | os.PathLike) -> bool:
+    """True for a symlink or a Windows junction / reparse point (looked at, never followed)."""
+    try:
+        if os.path.islink(path):
+            return True
+        return bool(getattr(os.lstat(path), "st_file_attributes", 0) & _REPARSE_POINT)
+    except OSError:
+        return True  # cannot tell: treat it as a link, so nothing is walked or changed
+
+
+def _drop_link(path: str) -> None:
+    """Remove the link itself, never its target."""
+    try:
+        os.rmdir(path)  # a junction or directory symlink
+    except OSError:
+        try:
+            os.unlink(path)  # a file symlink
+        except OSError:
+            pass
+
+
+def _clear_tree(folder: str) -> None:
+    """Make files writable and remove every link under ``folder``; never goes through a link."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    for entry in entries:
+        if _is_link(entry.path):
+            _drop_link(entry.path)
+            continue
+        try:
+            linked = not entry.is_dir(follow_symlinks=False) and os.lstat(entry.path).st_nlink > 1
+        except OSError:
+            linked = False
+        if not linked:  # a hard link shares its inode with a file outside the copy: leave its mode
+            try:
+                os.chmod(entry.path, 0o700)
+            except OSError:
+                pass
+        if entry.is_dir(follow_symlinks=False):
+            _clear_tree(entry.path)
+
+
+def _remove_tree(root: Path) -> None:
+    """Delete a folder tree; receipts are read-only, so clear that first. Never raises.
+
+    A link at any depth is removed itself and never followed, so its target keeps its files and
+    their read-only flags. ``root`` itself being a link is left alone.
+    """
+    if _is_link(root):
+        return
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    _clear_tree(str(root))
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def sweep_stale_copies(now: float | None = None) -> int:
+    """FIX61/FIX64: remove stale dry-run copies a killed dry run left in the temp area; return how many.
+
+    Only a real folder (not a symlink or junction) in the temp area whose name starts with
+    ``br-dry-``, that holds the sentinel file a dry run writes into its own copy, and that was
+    last changed over a day ago; a copy of a run still alive is younger. A ``br-dry-*`` folder
+    without the sentinel (someone else's) is never touched. Never raises.
+    """
+    import time
+    cutoff = (time.time() if now is None else now) - _STALE_COPY_SECONDS
+    removed = 0
+    try:
+        found = sorted(Path(tempfile.gettempdir()).glob(_DRY_PREFIX + "*"))
+    except OSError:
+        return 0
+    for item in found:
+        try:
+            if (_is_link(item) or not item.is_dir() or item.stat().st_mtime >= cutoff
+                    or _is_link(item / _DRY_SENTINEL) or not (item / _DRY_SENTINEL).is_file()):
+                continue
+        except OSError:
+            continue
+        _remove_tree(item)
+        removed += not item.exists()
+    return removed
+
+
+class _DrySandbox:
+    """The throwaway home of one dry run; the real home is protected while it lives."""
+
+    def __init__(self) -> None:
+        self.real_home = paths.home()
+        self.real_env = os.environ.get("BR_HOME")
+        sweep_stale_copies()
+        self.root = Path(tempfile.mkdtemp(prefix=_DRY_PREFIX))
+        util.atomic_write(self.root / _DRY_SENTINEL, b"dry-run copy\n")
+        self.active = False
+        self.copied: set[Path] = set()
+
+    def _skip(self, relative: Path) -> bool:
+        name = relative.parts[0]
+        if name in _SANDBOX_SKIP or name.startswith(paths.DB_NAME):
+            return True
+        return relative.name.startswith("brokerrights.log") or ".tmp-" in relative.name
+
+    def enter(self) -> None:
+        source = self.real_home / paths.DB_NAME
+        if source.is_file():
+            origin = db.connect(source)
+            try:
+                target = sqlite3.connect(str(self.root / paths.DB_NAME))
+                try:
+                    origin.backup(target)
+                finally:
+                    target.close()
+            finally:
+                origin.close()
+        # FIX66: the last dry run's letters are not copied in, so this run writes them again
+        # (fresh) instead of skipping their names; a letter that is not one of them stays.
+        earlier = {path.relative_to(self.real_home) for path in self._removable()}
+        for folder, _dirs, names in os.walk(self.real_home):
+            for name in names:
+                path = Path(folder) / name
+                relative = path.relative_to(self.real_home)
+                if not self._skip(relative) and relative not in earlier:
+                    util.atomic_write(self.root / relative, path.read_bytes())
+                    self.copied.add(relative)
+        for name in paths.SUBFOLDERS:
+            (self.root / name).mkdir(parents=True, exist_ok=True)
+        paths.protect(self.real_home)
+        self.active = True
+        os.environ["BR_HOME"] = str(self.root)
+
+    def leave(self) -> None:
+        """Point the process back at the real home and lift the guard (safe to repeat)."""
+        if not self.active:
+            return
+        self.active = False
+        paths.unprotect()
+        if self.real_env is None:
+            os.environ.pop("BR_HOME", None)
+        else:
+            os.environ["BR_HOME"] = self.real_env
+
+    def _publishable(self, relative: Path) -> bool:
+        """Only a file the dry run created itself: a dry letter in ``outbox/`` or a report."""
+        if self._skip(relative) or relative in self.copied:
+            return False
+        if relative.parts[0] == "outbox":
+            return len(relative.parts) == 2 and relative.suffix == ".eml"
+        return True
+
+    def _previous_dry_letters(self) -> dict[str, str]:
+        """Letters the last dry run published, from its marker: ``{file name: sha256}``."""
+        try:
+            raw = json.loads((self.real_home / _DRY_MARKER).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): str(v) for k, v in raw.items()}
+
+    def _removable(self) -> list[Path]:
+        """Earlier dry letters still unchanged on disk; a real or edited letter never matches."""
+        found = []
+        for name, digest in self._previous_dry_letters().items():
+            path = self.real_home / "outbox" / name
+            if Path(name).name != name or not name.endswith(".eml") or not path.is_file():
+                continue
+            if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                found.append(path)
+        return found
+
+    def _new_letters(self) -> list[Path]:
+        letters = []
+        earlier = set(self._removable())  # FIX66: replaced by this run, so they count as new
+        for item in sorted((self.root / "outbox").glob("*.eml")):
+            relative = item.relative_to(self.root)
+            real = self.real_home / relative
+            if self._publishable(relative) and (not real.exists() or real in earlier):
+                letters.append(item)
+        return letters
+
+    def cap_warning(self) -> str | None:
+        """The warning for letters the cap will withhold, or None; read before the report."""
+        kept = len(list((self.real_home / "outbox").glob("*.eml"))) - len(self._removable())
+        withheld = len(self._new_letters()) - max(MAX_DRY_LETTERS - kept, 0)
+        if withheld <= 0:
+            return None
+        return (f"{withheld} dry letter(s) were not written to the outbox: the cap is "
+                f"{MAX_DRY_LETTERS} letters; remove old letters or raise the cap")
+
+    def publish(self, data, report_path):
+        """Copy the dry letters and the run report home; return both with real paths.
+
+        Never overwrites: a real-home file that exists is left alone, so a copy made at the
+        start of the run can never replace what a human command changed meanwhile (FIX53).
+        The previous dry run's letters (named in a marker this method writes) are removed
+        first, so the outbox holds the latest dry letters only (FIX59).
+        """
+        self.leave()
+        for old in self._removable():
+            old.unlink()
+        room = MAX_DRY_LETTERS - len(list((self.real_home / "outbox").glob("*.eml")))
+        published: dict[str, str] = {}
+        for name in _SANDBOX_OUTPUTS:
+            for folder, _dirs, names in os.walk(self.root / name):
+                for item in sorted(names):
+                    path = Path(folder) / item
+                    relative = path.relative_to(self.root)
+                    target = self.real_home / relative
+                    if not self._publishable(relative) or target.exists():
+                        continue
+                    content = path.read_bytes()
+                    if name == "outbox":
+                        if room <= 0:
+                            continue
+                        room -= 1
+                        published[item] = hashlib.sha256(content).hexdigest()
+                    util.atomic_write(target, content)
+        util.atomic_write(self.real_home / _DRY_MARKER,
+                          json.dumps(published, sort_keys=True).encode("utf-8"))
+        return self._remap(data), self._remap(report_path)
+
+    def _remap(self, value):
+        if isinstance(value, str):
+            return value.replace(str(self.root), str(self.real_home))
+        if isinstance(value, dict):
+            return {key: self._remap(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._remap(item) for item in value]
+        return value
+
+    def discard(self) -> None:
+        """Delete the copy; receipts are read-only, so clear that first. Raise if it stays."""
+        self.leave()
+        _remove_tree(self.root)
+        if self.root.exists():
+            raise OSError(f"dry-run copy could not be removed: {self.root}")
+
+
 def _execute(*, send, home=None, allow_network=False, offline=False):
     """Run one routine and return ``(exit_code, report_data, report_path)``."""
+    leftover: list[str] = []
+    outcome = _execute_run(send=send, home=home, allow_network=allow_network,
+                           offline=offline, leftover=leftover)
+    if leftover:
+        # loud, not swallowed: the copy holds personal data outside the private home.  A person
+        # gets the reason and the path on stderr; the agent view and --json get the reason only.
+        from . import agentview
+
+        reason, _sep, where = leftover[0].partition(": ")
+        if agentview.is_person():
+            print(f"{reason}: {where}", file=sys.stderr)
+        else:
+            print(reason, file=sys.stderr)
+        data = dict(outcome[1]) if isinstance(outcome[1], dict) else {}
+        earlier = str(data.get("error") or "")
+        data["error"] = f"{earlier}; {reason}" if earlier else reason
+        code = int(outcome[0])
+        # a copy left behind is an error whatever the run's own code was (0, 10, 20, 30, 40,
+        # 50): exit 1 (documented)
+        code = 1
+        if "exit_code" in data:
+            data["exit_code"] = code
+        return code, data, outcome[2]
+    return outcome
+
+
+def _execute_run(*, send, home, allow_network, offline, leftover):
     previous_home = os.environ.get("BR_HOME")
     if home is not None:
         os.environ["BR_HOME"] = str(Path(home).expanduser())
@@ -592,8 +896,13 @@ def _execute(*, send, home=None, allow_network=False, offline=False):
     conn = None
     ctx: RunContext | None = None
     report_path: str | None = None
+    sandbox: _DrySandbox | None = None
 
     try:
+        if not send:
+            sandbox = _DrySandbox()
+            sandbox.enter()
+            util.acquire_run_lock()
         conn = db.connect()
         db.migrate(conn)
         started_at = util.utcnow_iso()
@@ -645,6 +954,10 @@ def _execute(*, send, home=None, allow_network=False, offline=False):
                 continue
 
             if name == "report":
+                if sandbox is not None:
+                    cap_note = sandbox.cap_warning()
+                    if cap_note:
+                        ctx.warnings.append(cap_note)
                 ctx.exit_code = report.exit_code(ctx)
                 try:
                     receipts.anchor(conn, run_id)
@@ -705,6 +1018,8 @@ def _execute(*, send, home=None, allow_network=False, offline=False):
             report_path=report_path,
             results=ctx.results,
         )
+        if sandbox is not None:
+            data, report_path = sandbox.publish(data, report_path)
         return int(ctx.exit_code), data, report_path
 
     except BrError as exc:
@@ -722,6 +1037,13 @@ def _execute(*, send, home=None, allow_network=False, offline=False):
                 conn.close()
             except Exception:
                 pass
+        if sandbox is not None:
+            try:
+                sandbox.discard()
+            except OSError as exc:
+                leftover.append(util.redact(str(exc)))
+                # the path goes to a person on stderr (``_execute``), never into the log stream
+                logger.error("auto: %s", leftover[0].partition(": ")[0])
         util.release_run_lock()
         if home is not None:
             _restore_home(previous_home)

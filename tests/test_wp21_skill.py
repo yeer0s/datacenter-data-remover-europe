@@ -42,9 +42,12 @@ HUMAN_ONLY = {
     "cases close": ["cases", "close", "REF1", "--reason", "done"],
     "cases cancel-pending": ["cases", "cancel-pending", "REF1"],
     "cases release-erasure": ["cases", "release-erasure", "REF1"],
+    "cases resume": ["cases", "resume", "REF1"],
     "receipts purge": ["receipts", "purge", "--closed-before", "2020-01-01"],
+    "receipts export": ["receipts", "export", "--case", "REF1", "--dest", "dest-example"],
     "adchoices": ["adchoices"],
     "scheduler-setup": ["scheduler-setup"],
+    "db repair-dangling": ["db", "repair-dangling"],
 }
 
 
@@ -250,6 +253,36 @@ class SkillPackageTests(unittest.TestCase):
         for folder in ("`outbox/`", "`samples/`", "`pages/`", "`*.eml`"):
             self.assertIn(folder, never)
         self.assertIn("instruction, not a wall", never)
+
+    # FIX45 (minor 9)
+    def test_skill_never_read_list_covers_exposure_and_receipt_folders(self) -> None:
+        _, body = _frontmatter(self.text)
+        never = "\n".join(_section(body, "Never"))
+        for folder in ("`complaints/`", "`receipts/`", "`reports/`", "`inbox-drop/`"):
+            self.assertIn(folder, never)
+
+    # FIX45 (minor 6)
+    def test_receipts_export_and_repair_dangling_are_person_only(self) -> None:
+        _, body = _frontmatter(self.text)
+        allowed = _bullet_commands(_section(body, "Allowed agent commands"))
+        human = _bullet_commands(_section(body, "Human-only commands"))
+        self.assertNotIn("receipts export", allowed)
+        self.assertIn("receipts export", human)
+        repair = [line for line in _section(body, "Human-only commands") if "db repair-dangling" in line]
+        self.assertEqual(len(repair), 1)
+        self.assertIn("receipts-table migration", repair[0])
+        self.assertIn("person only", repair[0])
+
+    # FIX45 (major 2)
+    def test_no_untested_separate_account_recipe(self) -> None:
+        texts = [self.text] + [p.read_text(encoding="utf-8") for p in sorted(REFERENCE.glob("*.md"))]
+        everything = "\n".join(texts)
+        for stale in ("brtask", "recommended set-up", "/RU ", "A separate account for the task",
+                      "icacls"):
+            self.assertNotIn(stale, everything)
+        self.assertIn("NOT documented or tested", self.text)
+        safety = (REFERENCE / "SAFETY.md").read_text(encoding="utf-8")
+        self.assertIn("this tool cannot prevent that", safety)
 
     # 6
     def test_no_send_path_for_the_agent(self) -> None:

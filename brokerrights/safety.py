@@ -208,6 +208,14 @@ def _is_terminal(stream) -> bool:
     return True
 
 
+def _has_fileno(stream) -> bool:
+    try:
+        stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return True
+
+
 def person_possible(stdin=None, stdout=None) -> bool:
     """True only when ``BR_AGENT`` is unset and stdin and stdout are terminals."""
     if os.environ.get("BR_AGENT"):
@@ -238,12 +246,13 @@ def require_human(action: str, phrase: str, *, stdin=None, stdout=None) -> None:
     in_stream = sys.stdin if stdin is None else stdin
     out_stream = sys.stdout if stdout is None else stdout
 
-    try:
-        interactive = bool(in_stream.isatty())
-    except (AttributeError, OSError, ValueError):
-        interactive = False
-    if not interactive:
-        raise HumanGateRefused("this command needs an interactive terminal")
+    # ``_is_terminal`` also rejects the Windows NUL device, which reports ``isatty()`` true.
+    if not _is_terminal(in_stream):
+        raise HumanGateRefused(PERSON_ONLY_MESSAGE)
+    # The real stdout piped away: no person reads the prompt, so refuse before printing it.
+    # (An in-memory capture has no file descriptor; only a real pipe or file counts.)
+    if stdout is None and _has_fileno(sys.stdout) and not _is_terminal(sys.stdout):
+        raise HumanGateRefused(PERSON_ONLY_MESSAGE)
 
     print(f'Type "{phrase}" to confirm {action}: ', end="", file=out_stream, flush=True)
     answer = in_stream.readline()

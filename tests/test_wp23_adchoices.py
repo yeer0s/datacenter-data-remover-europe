@@ -525,6 +525,37 @@ class TestAdchoicesReminder(_Base):
         data = json.loads(self._run(["adchoices", "status", "--json"])[1])["data"]
         self.assertTrue(all(n.startswith("<<UNTRUSTED") for n in data["last"]["outcome"]["attention"]))
 
+    def test_status_shows_an_agent_no_page_company_names(self):
+        # FIX34 (D2): an agent gets counts only; the names are for the person.
+        profile = Path(self._tmp.name) / "profile"
+        profile.mkdir()
+        page = _FakePage(_FakeFrame(FIXTURE.read_text(encoding="utf-8")))
+        fake = _fake_library(page)
+        real = adchoices.run_automated
+        with mock.patch.object(adchoices, "run_automated",
+                               side_effect=lambda p, b: real(p, b, import_module=fake,
+                                                             timeout_s=0.0)), \
+                mock.patch.object(adchoices.webbrowser, "open"), helpers.human_gate_passes():
+            self.assertEqual(self._run(["adchoices", "--automated", "--profile-dir",
+                                        str(profile)])[0], 0)
+        person = self._run(["adchoices", "status", "--json"])[1]
+        self.assertIn("Alfa Ads Example", person)
+        for agent in ("BR_AGENT", "no terminal"):
+            with self.subTest(agent):
+                if agent == "BR_AGENT":
+                    os.environ["BR_AGENT"] = "1"
+                code, out, _ = self._run(["adchoices", "status"], terminal=agent == "BR_AGENT")
+                code_json, raw, _ = self._run(["adchoices", "status", "--json"],
+                                              terminal=agent == "BR_AGENT")
+                os.environ.pop("BR_AGENT", None)
+                self.assertEqual((code, code_json), (0, 0))
+                for text in (out, raw):
+                    self.assertNotIn("Alfa Ads Example", text)
+                    self.assertNotIn("Gama Network Example", text)
+                outcome = json.loads(raw)["data"]["last"]["outcome"]
+                self.assertEqual(outcome["attention"], [])
+                self.assertGreater(outcome["attention_count"], 0)
+
     def test_the_receipt_is_not_counted_in_the_report_statistics(self):
         from brokerrights import report
         with mock.patch.object(adchoices.webbrowser, "open"), helpers.human_gate_passes():
@@ -533,6 +564,7 @@ class TestAdchoicesReminder(_Base):
         try:
             block = report._receipts_block(conn)
             self.assertEqual(block["rows"], 0)
+            self.assertEqual(block["chain_rows"], 1)  # the whole chain, which `head` belongs to
             self.assertNotEqual(block["head"], receipts.GENESIS)  # the chain still has it
         finally:
             conn.close()
@@ -635,7 +667,7 @@ class TestReceiptKindMigration(unittest.TestCase):
                     rows_before = conn.execute(
                         "SELECT * FROM receipts ORDER BY seq").fetchall()
 
-                    self.assertEqual(db.migrate(conn), [4, 5])
+                    self.assertEqual(db.migrate(conn), [4, 5, 6, 7])
                     self.assertEqual(conn.execute("SELECT * FROM receipts ORDER BY seq").fetchall(),
                                      rows_before)
                     self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])

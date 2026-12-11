@@ -77,6 +77,24 @@ COMPLAINT_PLACEHOLDERS = frozenset(
 #: Kinds that may never be sent automatically without a human task.
 HUMAN_ONLY_KINDS = ("objection_dm", "withdraw_consent")
 
+#: The one "case is open" rule for every draft and send selector (FIX63).  A case is closed for
+#: sending in any ``closed_*`` stage and in ``complaint_filed``: once a complaint is filed,
+#: nothing automatic goes to the broker.  Pause is a separate hold; it is not a closed stage.
+CLOSED_SENDING_STAGES = ("complaint_filed",)
+_OPEN_CASE_SQL = "stage NOT LIKE 'closed%' AND stage != 'complaint_filed'"
+
+
+def case_is_open(case_or_stage) -> bool:
+    """True when automatic letters may still be drafted or sent for this case (or stage)."""
+    stage = case_or_stage if isinstance(case_or_stage, str) else case_or_stage["stage"]
+    return not str(stage).startswith("closed") and str(stage) not in CLOSED_SENDING_STAGES
+
+
+def open_case_ids_sql(*, and_not_paused=False) -> str:
+    """SQL subquery of the ids of open cases (the SQL twin of :func:`case_is_open`)."""
+    extra = " AND paused_at IS NULL" if and_not_paused else ""
+    return f"SELECT id FROM cases WHERE {_OPEN_CASE_SQL}{extra}"
+
 #: The exact Article 3 sentence used for non-EU/EEA brokers (D07, L14, B06).
 SCOPE_SENTENCE = (
     " I make this request to the extent that Regulation (EU) 2016/679 "
@@ -481,7 +499,9 @@ def _parent_due_date(conn, parent) -> _dt.date | None:
     if parent_id is not None:
         row = conn.execute(
             "SELECT due_date FROM deadlines WHERE request_id = ? "
-            "ORDER BY CASE kind WHEN 'statutory_response' THEN 0 ELSE 1 END, id DESC "
+            "AND status <> 'cancelled' "
+            "ORDER BY CASE kind WHEN 'extended_response' THEN 0 "
+            "WHEN 'statutory_response' THEN 1 ELSE 2 END, id DESC "
             "LIMIT 1",
             (parent_id,),
         ).fetchone()
@@ -720,7 +740,9 @@ def draft_pending(conn, cfg, safety_value, *, dry) -> int:
     unless a human task set ``state_reason='human:<task id>'`` (WP14).
     """
     rows = conn.execute(
-        "SELECT * FROM requests WHERE state = 'planned' ORDER BY id"
+        "SELECT * FROM requests WHERE state = 'planned' "
+        f"AND case_id IN ({open_case_ids_sql()}) "
+        "ORDER BY id"
     ).fetchall()
 
     drafted = 0
@@ -854,8 +876,8 @@ def _synthetic_broker(lang: str) -> dict:
 
 def _sample_broker(conn, cfg, subject_row, lang: str):
     """First eligible broker of *lang* in plan order, else a synthetic one."""
-    eligible = brokers.eligible_brokers(conn, cfg)
-    ordered = brokers.plan_order(eligible, _row_value(subject_row, "country", ""))
+    eligible = brokers.eligible_brokers(conn, cfg, strict=False)
+    ordered =brokers.plan_order(eligible, _row_value(subject_row, "country", ""))
     for broker in ordered:
         if _row_value(broker, "language", None) == lang:
             return broker, False
@@ -898,6 +920,9 @@ def cmd_samples(args) -> dict:
         subject_id = int(subject_row["id"])
         from_address = cfg["mail"]["from_address"]
         languages = languages_with_templates()
+        usable = {str(row["id"]) for row in brokers.eligible_brokers(conn, cfg, strict=False)}
+        warnings = [f"scope.only id {item!r} is unknown or not eligible: skipped"
+                    for item in brokers._scope_only(cfg) if item not in usable]
 
         folder = paths.home() / _SAMPLES_FOLDER
         folder.mkdir(parents=True, exist_ok=True)
@@ -975,18 +1000,26 @@ def cmd_samples(args) -> dict:
         shown = [{key: item[key] for key in ("ref", "lang", "kind", "sha256")} for item in samples]
         if not cli._wants_json(args):
             print(f"{len(samples)} samples written: for the person only, ask them to open them")
-        return {"languages": languages, "samples": shown,
-                "note": "for the person only: ask them to open the samples"}
+        shown_result = {"languages": languages, "samples": shown,
+                        "note": "for the person only: ask them to open the samples"}
+        if warnings:
+            shown_result["warnings"] = warnings
+        return shown_result
 
     if not cli._wants_json(args):
         for item in samples:
             print(item["path"])
+        for line in warnings:
+            print(f"warning: {line}")
 
-    return {
+    result = {
         "languages": languages,
         "samples": samples,
         "manifest": str(manifest_path),
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 def _read_manifest() -> dict:

@@ -144,7 +144,11 @@ class TestLearn(unittest.TestCase):
     def test_07_list_defangs_and_reject_is_open_to_agents(self):
         self._three("Hello {b}. " + PHRASE + ". Bye")
         learn.propose(self.conn)
-        code, env = self._cli("learn", "list")
+        code, env = self._cli("learn", "list")  # a non-person: ids and counts, no phrase
+        self.assertEqual(code, 0)
+        self.assertNotIn("phrase", env["data"]["proposals"][0])
+        with helpers.person_at_terminal():
+            code, env = self._cli("learn", "list")
         self.assertEqual(code, 0)
         item = env["data"]["proposals"][0]
         self.assertTrue(item["phrase"].startswith("<<UNTRUSTED"))

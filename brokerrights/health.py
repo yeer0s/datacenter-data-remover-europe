@@ -14,7 +14,8 @@ import json
 import os
 import shutil
 
-from . import brokers, config, consent, db, drafting, errors, legal, paths, receipts, safety, util
+from . import (brokers, config, consent, db, drafting, errors, followup, legal, paths, receipts, safety,
+               scheduler, util)
 from .errors import BrError
 
 _SECRET_ENV = ("BR_SMTP_PASSWORD", "BR_IMAP_PASSWORD", "BR_HIBP_API_KEY")
@@ -67,8 +68,14 @@ def _read_first_line(path) -> str:
 
 def _integrity(conn, out: list) -> None:
     if not db.integrity_ok(conn):
-        out.append(_finding("H001", "error", "the database failed its integrity check",
-                            "restore the newest file in backups/ (see 'db check')"))
+        evidence = db.evidence_link_only(conn)
+        if evidence:
+            out.append(_finding("H001", "error", db.evidence_link_message(evidence),
+                                "a person runs 'db repair-dangling --evidence', or restore the "
+                                "newest file in backups/ (see 'db check')"))
+        else:
+            out.append(_finding("H001", "error", "the database failed its integrity check",
+                                "restore the newest file in backups/ (see 'db check')"))
     result = receipts.verify(conn, check_files=True)
     if not result["ok"]:
         first = result["errors"][0]
@@ -156,6 +163,18 @@ def _freshness(conn, today: _dt.date, out: list) -> None:
                             "restore data/laws/eu-gdpr.json"))
 
 
+def _held_reminder_owed(conn, case_id: int) -> bool:
+    for marker in conn.execute("SELECT key FROM meta WHERE key LIKE ?",
+                               (followup._HELD_REMINDER_PREFIX + "%",)).fetchall():
+        tail = str(marker["key"])[len(followup._HELD_REMINDER_PREFIX):]
+        deadline = conn.execute("SELECT * FROM deadlines WHERE id = ?",
+                                (int(tail) if tail.isdigit() else -1,)).fetchone()
+        if (deadline is not None and int(deadline["case_id"]) == case_id
+                and followup._held_reminder_due(conn, deadline)):
+            return True
+    return False
+
+
 def _work(conn, today: _dt.date, out: list) -> None:
     old = [row for row in conn.execute(
         "SELECT created_at FROM human_tasks WHERE status = 'open'").fetchall()
@@ -180,6 +199,62 @@ def _work(conn, today: _dt.date, out: list) -> None:
                 f"no successful 'auto' run in the last {AUTO_RUN_MAX_DAYS} days",
                 "check the scheduler task and the latest report in reports/, "
                 "or the first run has not happened yet"))
+
+    refused = db.meta_get(conn, scheduler.REFUSED_KEY)
+    if refused:
+        out.append(_finding(
+            "H022", "warn",
+            f"last scheduled send was refused: no valid scheduler proof (on {refused})",
+            "(person only) run 'scheduler-setup', update the task line it prints, "
+            "and check BR_HOME and BR_SCHEDULER_TOKEN_FILE in the task"))
+
+    silent_ids = [int(row["id"]) for row in conn.execute(
+        "SELECT c.id FROM cases c WHERE c.stage NOT LIKE 'closed%' "
+        "AND c.stage NOT IN ('new', 'complaint_filed', 'escalation_ready') "
+        "AND c.paused_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = c.id "
+        "AND (r.state IN ('planned', 'drafted', 'sending', 'send_unknown') "
+        "OR (r.state = 'failed' AND r.state_reason LIKE 'tempfail%' AND r.attempts < 3))) "  # awaits its retry (FIX77)
+        "AND NOT EXISTS (SELECT 1 FROM human_tasks t WHERE t.case_id = c.id "
+        "AND t.status = 'open') "
+        # a classified reply (a reviewed one too) that no run has applied yet: the next run follows up (FIX77)
+        "AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.case_id = c.id AND x.direction = 'in' "
+        "AND x.classification IS NOT NULL AND x.needs_review = 0 AND x.handled_at IS NULL)").fetchall()
+        # An open deadline follows a case up unless its outcome says it is already answered (FIX71).
+        if not any(followup.deadline_outcome(conn, d, today)[0] not in ("met", "answered_late")
+                   for d in conn.execute(
+                       "SELECT * FROM deadlines WHERE case_id = ? AND status = 'open'",
+                       (int(row["id"]),)).fetchall())]
+    # A resumed case whose held reminder is still owed is not silent: the next run plans it.
+    silent = sum(1 for case_id in silent_ids if not _held_reminder_owed(conn, case_id))
+    if silent:
+        out.append(_finding(
+            "H023", "warn",
+            f"{silent} open case(s) have no open deadline, no pending request and no open "
+            "human task: nothing will ever follow them up",
+            "run 'cases show' on each open case; close it only if nothing is left to do, "
+            "otherwise re-open its deadline; report it as a bug if it happened without "
+            "your doing"))
+
+    # A dismissed (not done) more_info task never resumes the deadline (_resume_date accepts only
+    # 'done'), and the open deadline hides it from H023: name it here (FIX68).
+    marks = ", ".join("?" for _ in followup._RESPONSE_KINDS)
+    frozen = sum(1 for row in conn.execute(
+        "SELECT d.* FROM deadlines d JOIN cases c ON c.id = d.case_id WHERE d.status = 'open' "
+        "AND d.paused_from IS NOT NULL AND d.kind IN (" + marks + ") AND c.stage NOT LIKE 'closed%' "
+        "AND c.paused_at IS NULL AND NOT EXISTS (SELECT 1 FROM human_tasks t WHERE "
+        "t.case_id = d.case_id AND t.kind = 'more_info' AND t.status = 'open') "
+        "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = d.case_id "
+        "AND r.kind = 'id_wall_reply' AND (r.state NOT IN ('sent', 'cancelled', 'failed', 'bounced') "
+        "OR (r.state = 'failed' AND r.state_reason LIKE 'tempfail%' AND r.attempts < 3)))",
+        followup._RESPONSE_KINDS).fetchall() if followup._resume_date(conn, row) is None)
+    if frozen:
+        out.append(_finding(
+            "H024", "warn",
+            f"{frozen} response deadline(s) are paused for an ID demand with no open task to "
+            "answer it: the clock will never restart",
+            "run 'cases show' on the case; create the answer (or 'tasks done' a more_info task) "
+            "so the deadline resumes, or close the case"))
 
     stuck = conn.execute(
         "SELECT (SELECT COUNT(*) FROM actions WHERE state IN ('unknown', 'claimed')), "

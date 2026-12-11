@@ -44,10 +44,16 @@ _FACT = {
         "reply": "{date}: a reply was received{ref}; it was recorded as: {cls}.",
         "unclassified": "not yet classified",
         "deadline": "The time limit for {ref} ({kind}) ended on {due}; {outcome}.",
+        "deadline_ahead": "The time limit for {ref} ({kind}) was set for {due}; {outcome}.",
         "met": "a reply was recorded in time",
         "missed": "no substantive reply had been recorded by that date",
+        "answered_late": "no substantive reply had been recorded by that date; "
+                         "a reply came late, on {reply}",
         "open": "the time limit had not yet been closed",
         "cancelled": "the time limit was cancelled",
+        "extended": "the broker gave notice in time that it needed longer; the extended time limit is listed separately",
+        "paused_line": "The time limit for {ref} ({kind}) has been suspended since {since}, "
+                       "because the broker asked for identification; it has neither ended nor been missed.",
         "none": "No facts are recorded for this case.",
     },
     "pt": {
@@ -55,10 +61,16 @@ _FACT = {
         "reply": "{date}: foi recebida uma resposta{ref}; ficou registada como: {cls}.",
         "unclassified": "ainda sem classificação",
         "deadline": "O prazo do pedido {ref} ({kind}) terminou em {due}; {outcome}.",
+        "deadline_ahead": "O prazo do pedido {ref} ({kind}) estava fixado para {due}; {outcome}.",
         "met": "foi registada uma resposta dentro do prazo",
         "missed": "não estava registada nenhuma resposta substancial nessa data",
+        "answered_late": "não estava registada nenhuma resposta substancial nessa data; "
+                         "chegou uma resposta tardia, em {reply}",
         "open": "o prazo ainda não tinha sido encerrado",
         "cancelled": "o prazo foi cancelado",
+        "extended": "a entidade comunicou a tempo que precisava de mais tempo; o prazo prorrogado consta separadamente",
+        "paused_line": "O prazo do pedido {ref} ({kind}) está suspenso desde {since}, porque a entidade "
+                       "pediu identificação; não terminou nem foi ultrapassado.",
         "none": "Não há factos registados para este caso.",
     },
 }
@@ -131,7 +143,7 @@ def _contacts(requests) -> list[str]:
     return seen
 
 
-def _facts(conn, case, requests, lang: str) -> str:
+def _facts(conn, case, requests, lang: str, today=None) -> str:
     """The dated list of facts, in date order, in the language of the complaint."""
     words = _FACT[lang]
     dated = []
@@ -151,9 +163,19 @@ def _facts(conn, case, requests, lang: str) -> str:
         if deadline["kind"] == "rescan_due":
             continue
         due = routine._local_date(deadline["due_date"])
-        outcome = words.get(str(deadline["status"]), str(deadline["status"]))
+        status, reply_day = followup.deadline_outcome(conn, deadline, today)
+        outcome = words.get(status, status).format(
+            reply=drafting.format_date(reply_day, lang) if reply_day else "?")
         kind = _DEADLINE_LABEL[lang].get(str(deadline["kind"]), str(deadline["kind"]))
-        dated.append((str(deadline["due_date"]), 2, words["deadline"].format(
+        if status == "paused":
+            since = routine._local_date(deadline["paused_from"])
+            dated.append((str(deadline["due_date"]), 2, words["paused_line"].format(
+                ref=deadline["request_ref"] or str(case["ref"]), kind=kind,
+                since=drafting.format_date(since, lang) if since else str(deadline["paused_from"]))))
+            continue
+        # No text says a limit "ended" on a date after its own date (FIX71).
+        ahead = status == "extended" and due is not None and due > (today or util.today_local())
+        dated.append((str(deadline["due_date"]), 2, words["deadline_ahead" if ahead else "deadline"].format(
             ref=deadline["request_ref"] or str(case["ref"]), kind=kind,
             due=drafting.format_date(due, lang) if due else str(deadline["due_date"]), outcome=outcome)))
     dated.sort(key=lambda item: (item[0], item[1]))
@@ -162,7 +184,7 @@ def _facts(conn, case, requests, lang: str) -> str:
     return "\n".join(f"- {line}" for _day, _order, line in dated)
 
 
-def _timeline_csv(conn, case, requests) -> str:
+def _timeline_csv(conn, case, requests, today=None) -> str:
     rows = []
     for request in requests:
         day = _request_date(request)
@@ -174,7 +196,7 @@ def _timeline_csv(conn, case, requests) -> str:
                      str(reply["classification"] or ""), str(reply["excerpt"] or "")))
     for deadline in _deadlines(conn, int(case["id"])):
         rows.append((str(deadline["due_date"]), 2, "deadline", str(deadline["kind"]),
-                     str(deadline["request_ref"] or ""), "", f"due {deadline['due_date']}; {deadline['status']}"))
+                     str(deadline["request_ref"] or ""), "", f"due {deadline['due_date']}; {followup.deadline_outcome(conn, deadline, today)[0]}"))
     rows.sort(key=lambda item: (item[0], item[1]))
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
@@ -198,7 +220,7 @@ def _complaint_language(conn, authority) -> str:
     return "en"
 
 
-def _render_text(conn, case, authority, requests, subject, lang: str) -> str:
+def _render_text(conn, case, authority, requests, subject, lang: str, today=None) -> str:
     template = drafting._template_path(lang, "complaint").read_text(encoding="utf-8")
     broker = conn.execute("SELECT * FROM brokers WHERE id = ?", (case["broker_id"],)).fetchone()
     domains = ", ".join(json.loads(broker["domains_json"] or "[]"))
@@ -208,9 +230,9 @@ def _render_text(conn, case, authority, requests, subject, lang: str) -> str:
         "broker_name": broker["name"],
         "broker_domains": domains,
         "broker_address": "; ".join(_contacts(requests)) or "(no address on record)",
-        "facts": _facts(conn, case, requests, lang),
+        "facts": _facts(conn, case, requests, lang, today),
         "authority_name": authority["name"],
-        "today": drafting.format_date(util.today_local(), lang),
+        "today": drafting.format_date(today or util.today_local(), lang),
     }
     return string.Template(template).substitute(values)
 
@@ -267,10 +289,12 @@ def build_pack(conn, case, authority) -> Path:
     subject = conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()
     requests = _sent_requests(conn, int(case["id"]))
     lang = _complaint_language(conn, authority)
+    today = util.today_local()  # one date for the text and the timeline: they cannot disagree
 
     util.atomic_write(pack / "complaint.txt",
-                      _render_text(conn, case, authority, requests, subject, lang).encode("utf-8"))
-    util.atomic_write(pack / "timeline.csv", _timeline_csv(conn, case, requests).encode("utf-8"))
+                      _render_text(conn, case, authority, requests, subject, lang,
+                                   today).encode("utf-8"))
+    util.atomic_write(pack / "timeline.csv", _timeline_csv(conn, case, requests, today).encode("utf-8"))
     eml_dir = receipts.export(conn, int(case["id"]), pack / "eml")
     util.atomic_write(pack / "receipts_verify.txt", _verify_text(conn, eml_dir).encode("utf-8"))
     util.atomic_write(pack / "README.txt", _readme(authority, lang, name).encode("utf-8"))
@@ -433,12 +457,16 @@ def cmd_mark_filed(args) -> dict:
         if row["status"] != "ready":
             raise UsageError(f"complaint {args.ref} is {row['status']}, not ready")
         case = conn.execute("SELECT * FROM cases WHERE id = ?", (row["case_id"],)).fetchone()
+        if not drafting.case_is_open(case):
+            raise UsageError(f"case {case['ref']} is already closed ({case['stage']}); "
+                             "a closed case never moves")
         now = util.utcnow_iso()
         with db.transaction(conn):
             conn.execute(
                 "UPDATE complaints SET status = 'filed_by_human', authority_ref = ?, filed_at = ? WHERE id = ?",
                 (authority_ref, now, int(row["id"])))
-            followup._set_case(conn, case, stage="complaint_filed")
+            followup.close_case(conn, case, stage="complaint_filed", reason=None,
+                                cancel_reason="cancelled: complaint filed; nothing automatic goes to the broker")
             conn.execute(
                 "UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? "
                 "WHERE kind = 'complaint_filing' AND case_id = ? AND task_key = ? AND status = 'open'",

@@ -534,6 +534,39 @@ class TestFailClosedRedaction(unittest.TestCase):
         )
         self.assertNotIn("unset BR_AGENT", str(caught.exception))
 
+    def test_gate_refuses_before_any_prompt_when_stdout_is_piped(self):
+        # FIX44 (Delta 3, 8): stdin on a terminal, stdout piped, BR_AGENT unset: no prompt, no wait.
+        from unittest import mock
+
+        class Keyboard:
+            reads = 0
+
+            def isatty(self):
+                return True
+
+            def readline(self):
+                Keyboard.reads += 1
+                return "RESUME\n"
+
+        for call in ("gate", "cli"):
+            with self.subTest(call):
+                Keyboard.reads = 0
+                read_end, write_end = os.pipe()  # a real pipe, as when stdout is piped
+                piped = os.fdopen(write_end, "w")
+                with temp_home():
+                    _initialise_home()
+                    with mock.patch("sys.stdin", Keyboard()), mock.patch("sys.stdout", piped):
+                        if call == "gate":
+                            with self.assertRaises(safety.HumanGateRefused):
+                                safety.require_human("resume", "RESUME")
+                        else:
+                            self.assertEqual(cli.main(["resume"]), 30)
+                piped.close()
+                with os.fdopen(read_end) as reader:
+                    written = reader.read()
+                self.assertEqual(Keyboard.reads, 0)
+                self.assertNotIn("Type", written)
+
     def test_health_fixes_naming_human_only_commands_carry_the_prefix(self):
         from brokerrights import health
 

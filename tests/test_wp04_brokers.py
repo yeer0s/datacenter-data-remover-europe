@@ -1241,6 +1241,32 @@ class TestEuRegionAndCountry(unittest.TestCase):
         self.assertEqual(ids, {"b-only-eu"})
         self.assertEqual(summary["unclassified_ids"], ["b-only-uk", "b-tld"])
 
+    def test_multi_region_tag_with_eu_member_is_eu_and_us_alone_is_not(self):
+        with temp_home():
+            with database() as conn:
+                for broker_id, reason in (
+                    ("b-multi", "f-ck 'only' = ['eu', 'us']"),
+                    ("b-us", "f-ck 'only' = ['us']"),
+                    ("b-tld", "domain melissa.de has EU/EEA/UK/CH TLD .de"),
+                ):
+                    _insert_broker(conn, broker_id, country=None)
+                    conn.execute(
+                        "UPDATE brokers SET scope_reason = ? WHERE id = ?",
+                        (reason, broker_id),
+                    )
+                ids = {b["id"] for b in brokers.eligible_brokers(conn, self._cfg())}
+                summary = brokers.scope_summary(conn, self._cfg())
+        self.assertEqual(ids, {"b-multi"})
+        self.assertEqual(summary["unclassified_ids"], ["b-tld", "b-us"])
+        self.assertEqual(
+            brokers.broker_group({"country": None, "scope_reason": "f-ck 'only' = ['eu', 'us']"}),
+            "eu",
+        )
+        self.assertEqual(
+            brokers.broker_group({"country": None, "scope_reason": "f-ck 'only' = ['us']"}),
+            "unclassified",
+        )
+
     def test_real_seed_nine_only_eu_brokers_are_eligible_eu(self):
         with temp_home():
             with database() as conn:

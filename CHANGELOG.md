@@ -4,9 +4,45 @@ All notable changes to Datacenter Data remover Europe. Versions follow [Semantic
 
 **Pre-1.0, and never run against a real broker.** Every version below was tested only against a fake local mail server. Nothing has been sent to a real data broker, the legal quotes were not compared with the official texts, and the Portuguese wording has not been read by a native speaker. Each entry lists the known issues that version had, as found by later reviews.
 
-## [Unreleased] — corrected engine
+## [0.3.0] — 2026-12-11 (pre-release)
 
-Not published yet. Carries the engine fixes made after the second-model reviews of 0.2.x (dry runs on a throwaway database copy, a stronger redaction walker, scope and deadline fixes). This entry is finished when it is released.
+Repository commit: the one tagged `v0.3.0`. Engine: product build `56a3e2a`.
+
+**Pre-release. Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found the defects listed below.
+
+### Added
+- **The agent sees no broker text.** One module (`brokerrights/agentview.py`) is the only door: when `BR_AGENT` is set, or stdin or stdout is not a terminal, command output and task payloads carry no excerpt, subject, link, hostname or file name from a broker reply. This replaces the 0.2.x "untrusted text" wrapping as the first layer.
+- `cases resume` and a stored pause per case, so a scope pause is visible and reversible (migration 0006).
+- `db repair-dangling` (human-only): repairs only what blocks the receipts-table migration, after a backup.
+- A hash-chained `scheduler_setup` receipt: the send proof is checked against it (migration 0007). Health finding H022 names the fix after a restore.
+- An automated model test that runs more than 3000 random sequences of dates, replies and stages against stated invariants, part of the normal suite.
+
+### Changed
+- **Dry runs run on a throwaway copy of the database.** After a dry run the outbox holds exactly that run's letters; stale copies are swept (only sentinel-marked ones, never through junctions); a copy that cannot be removed is an error exit.
+- **One deadline outcome function.** Scope pauses never move a statutory date; a missed deadline stays missed; an extension cancels reminders; replies are attributed per request; a refused reply in time closes as met.
+- **One case-is-open check and one close routine; one guarded stage setter.** Nothing is sent on a closed case, and closed stages are not reopened.
+- Send gate: silence letters go only after the valid date plus grace; a released draft does not follow a changed recipient.
+- Scope: nothing is sent outside the consented scope; open cases are paused, not cancelled, when scope changes.
+- `receipts export` is now human-only. `brokers disable` is agent-allowed only for a broker with no open case.
+- Scheduler: the documentation no longer claims the mail password is kept apart on Windows; Task Scheduler and cron have no per-task secret (see `reference/SAFETY.md` section 8).
+- The repository now uses LF line endings for every text file (`.gitattributes`).
+- `SKILL.md`: the `incidents list` annotation from 0.2.1 is gone, because the agent no longer sees broker text.
+
+### Fixed
+- Spoofed message ids, extension dates, a complaint text for a refused reply during a pause, and about thirty smaller findings from the build's own review rounds.
+
+### Known issues
+- The send gate cancels an erasure letter the person released by hand if late data arrives for the access request.
+- The send gate cancels for good an erasure letter that a temporary mailbox failure delayed.
+- On a closed case, `complaint mark-filed` is refused, so a really filed complaint cannot be recorded.
+- `cases close` is refused on a case with a filed complaint, so one health warning (H024) never clears.
+- A reply without a reference, arriving before the erasure letter, can mark the erasure deadline as met.
+- Data sent in reply to the reminder plans no erasure; the case stalls.
+- A note-only stage change can build a second "other" complaint pack.
+- After a reminder was sent, an extension reviewed late leaves the case with no follow-up.
+- A silence-planned erasure is cancelled for good when data arrives late.
+- The automated model test is weak: it rarely reaches the filed-complaint, extension and gate-cancel states.
+- Never run by anyone: a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside test homes, POSIX file-mode tests, legal quotes against official sources, a native read of `README.pt.md`.
 
 ## [0.2.1] — 2026-12-10
 

@@ -24,6 +24,7 @@ class TestReportDoesNotCountAdchoices(unittest.TestCase):
                 receipts.store(conn, "adchoices_optout", b"x", {"mode": "guided"})
                 after = report._receipts_block(conn)
                 self.assertEqual(after["rows"], before["rows"])
+                self.assertEqual(after["chain_rows"], before["chain_rows"] + 1)
                 self.assertNotEqual(after["head"], before["head"])
                 conn.close()
 

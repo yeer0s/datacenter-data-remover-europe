@@ -227,5 +227,51 @@ class TestLinkSafetyFix19(unittest.TestCase):
         self.assertFalse(link["path_hidden"])
 
 
+class TestDeltaGapsFix30(unittest.TestCase):
+    def test_excerpt_strips_query_and_fragment(self):
+        shown = _shown("Visit https://pt-people.example/verify?token=SECRET123&email=x#frag now.")
+        self.assertIn("hxxps://pt-people[.]example/verify?...", shown)
+        for gone in ("SECRET123", "token=", "email=", "frag"):
+            self.assertNotIn(gone, shown)
+
+    def test_excerpt_query_holding_an_email_leaks_nothing(self):
+        shown = _shown("Go: https://pt-people.example/v?e=person@example.org&token=SECRET9 ok")
+        self.assertNotIn("SECRET9", shown)
+        self.assertNotIn("person@example.org", shown)
+
+    def test_redact_urls_keeps_trailing_punctuation(self):
+        out = replysafety.redact_urls("See https://pt-people.example/a?x=1.")
+        self.assertEqual(out, "See hxxps://pt-people[.]example/a?....")
+        self.assertEqual(replysafety.redact_urls(out), out)
+
+    def test_joined_name_in_path(self):
+        for url in ("https://b.example/JohnSmith/confirm", "https://b.example/john_smith/confirm",
+                    "https://b.example/JOHN-SMITH/confirm"):
+            shown, _ = replysafety.agent_view(url, ["John Smith"])
+            self.assertNotIn("john", shown.casefold(), url)
+        self.assertIn("<subject>", replysafety.agent_view(
+            "https://b.example/JohnSmith/confirm", ["John Smith"])[0])
+
+    def test_plus_tag_email_spelled_out(self):
+        for body in ("Write qz.k+news at example dot com now.",
+                     "Write qz.k+news@example.com now.",
+                     "Write qz.k%2Bnews at example dot com now."):
+            shown = _shown(body, subjects=("qz.k+news@example.com",))
+            for gone in ("qz", "news", "example", "com"):
+                self.assertNotIn(gone, shown.replace("untrusted", ""), body)
+        shown = _shown("Mail john+tag at example dot org.", subjects=("john+tag@example.org",))
+        for gone in ("john", "tag", "example"):
+            self.assertNotIn(gone, shown)
+
+    def test_short_name_token_redacted_beside_name_or_greeting(self):
+        for body in ("Dear Li, thanks.", "Hello Li and welcome.", "Wei Li wrote.",
+                     "Li Wei wrote.", "Mrs. Li called."):
+            shown = _shown(body, subjects=("Li Wei",))
+            self.assertNotRegex(shown, r"\bLi\b", body)
+            self.assertIn("<subject>", shown)
+        plain = _shown("The li ion cells are on file.", subjects=("Li Wei",))
+        self.assertIn("li ion cells", plain)
+
+
 if __name__ == "__main__":
     unittest.main()

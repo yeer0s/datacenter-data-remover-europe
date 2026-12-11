@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 from pathlib import Path
 
 from . import db, receipts, safety, subjects, util
@@ -355,6 +356,23 @@ EU_REGION_REASON = "delistd region=eu"
 #: EU marker.  A TLD-derived reason is a guess and is not in this set.
 EU_REGION_REASONS = frozenset({EU_REGION_REASON, "f-ck 'only' = ['eu']"})
 
+_FCK_ONLY_PREFIX = "f-ck 'only' = "
+
+
+def has_eu_region_tag(reason) -> bool:
+    """True when ``reason`` records an explicit ``eu`` region tag from a seed source.
+
+    Beyond ``EU_REGION_REASONS``, a multi-region f-ck ``only`` list such as
+    ``['eu', 'us']`` counts when ``eu`` is one of its members.
+    """
+    reason = reason or ""
+    if reason in EU_REGION_REASONS:
+        return True
+    if reason.startswith(_FCK_ONLY_PREFIX):
+        members = re.findall(r"'([^']*)'", reason[len(_FCK_ONLY_PREFIX):])
+        return "eu" in members
+    return False
+
 #: How a human classifies one unclassified broker (shown by ``auto`` and consent).
 CLASSIFY_COMMAND = "python -m brokerrights brokers include <id> --country <CC>"
 UNCLASSIFIED_LIST_CAP = 20
@@ -369,7 +387,7 @@ def broker_group(broker) -> str:
     country = (_row_value(broker, "country", None) or "").strip().upper()
     if not country:
         reason = _row_value(broker, "scope_reason", None) or ""
-        return "eu" if reason in EU_REGION_REASONS else "unclassified"
+        return "eu" if has_eu_region_tag(reason) else "unclassified"
     return "eu" if country in subjects.EU_EEA else "international"
 
 
@@ -473,6 +491,36 @@ def eligible_brokers(conn, cfg, *, strict: bool = True) -> list:
         broker
         for broker, _group, reason in evaluated
         if reason is None and (not chosen or str(broker["id"]) in chosen)
+    ]
+
+
+def open_cases_out_of_scope(conn, cfg) -> list:
+    """Return the open cases (``ref``, ``broker_id``, ``paused_at``) of brokers a run may not contact.
+
+    A case that never sent a letter (stage ``new``) is not open here: its first
+    request is cancelled at send time instead.  ``strict=False``: a bad
+    ``scope.only`` id only leaves its own broker out.
+    """
+    eligible = {str(row["id"]) for row in eligible_brokers(conn, cfg, strict=False)}
+    return [
+        row
+        for row in conn.execute(
+            "SELECT id, ref, broker_id, stage, paused_at FROM cases "
+            "WHERE stage NOT LIKE 'closed%' AND stage != 'new' "
+            "AND stage != 'complaint_filed' ORDER BY id"
+        ).fetchall()
+        if str(row["broker_id"]) not in eligible
+    ]
+
+
+def pause_notice(rows) -> list[str]:
+    """One plain line per open case, saying how to resume or close it."""
+    return [
+        f"case {row['ref']} ({row['broker_id']}) is paused: nothing is sent to a broker "
+        "outside the scope; to resume: put the broker back in scope or run "
+        f"cases resume {row['ref']} (a resume while the broker is still out of scope is "
+        f"paused again on the next run); to close: cases close {row['ref']} --reason TEXT"
+        for row in rows
     ]
 
 
@@ -596,7 +644,7 @@ def _include_broker(conn, broker_id: str, country=None) -> dict:
     keep_reason = (
         not code
         and not (row["country"] or "").strip()
-        and row["scope_reason"] in EU_REGION_REASONS
+        and has_eu_region_tag(row["scope_reason"])
     )
     new_reason = row["scope_reason"] if keep_reason else "human include"
     new_country = code or row["country"]
@@ -961,7 +1009,7 @@ def cmd_add(args) -> dict:
 
 
 def cmd_disable(args) -> dict:
-    """Disable a broker.  Always allowed, including for an agent."""
+    """Disable a broker.  A broker with an open case needs a person (typed phrase)."""
     conn = _connect()
     try:
         row = conn.execute(
@@ -969,19 +1017,23 @@ def cmd_disable(args) -> dict:
         ).fetchone()
         if row is None:
             raise UsageError(f"broker not found: {args.id}")
-        conn.execute(
-            "UPDATE brokers SET enabled = 0, updated_at = ? WHERE id = ?",
-            (util.utcnow_iso(), args.id),
-        )
         open_cases = [
             str(item["ref"])
             for item in conn.execute(
                 "SELECT ref FROM cases WHERE broker_id = ? "
-                "AND stage NOT IN ('closed_no_data', 'closed_claimed_erased', "
-                "'closed_by_human') ORDER BY id",
+                "AND stage NOT LIKE 'closed%' AND stage NOT IN ('new', 'complaint_filed') "
+                "ORDER BY id",
                 (args.id,),
             ).fetchall()
         ]
+        if open_cases:
+            safety.require_human(
+                "brokers disable (its open cases are paused)", "DISABLE BROKER"
+            )
+        conn.execute(
+            "UPDATE brokers SET enabled = 0, updated_at = ? WHERE id = ?",
+            (util.utcnow_iso(), args.id),
+        )
     finally:
         conn.close()
 
@@ -989,11 +1041,12 @@ def cmd_disable(args) -> dict:
     from . import cli
 
     if not cli._wants_json(args):
-        print(f"disabled: {args.id} (new requests only)")
+        print(f"disabled: {args.id} (nothing is sent to it)")
         if open_cases:
             print(
-                f"{len(open_cases)} open case(s) keep their pending letters; "
-                "a person can cancel them with: cases cancel-pending REF"
+                f"{len(open_cases)} open case(s) are paused by the next run, not "
+                "cancelled; enable the broker again to resume them, or close one "
+                "with: cases close REF --reason TEXT"
             )
     return data
 

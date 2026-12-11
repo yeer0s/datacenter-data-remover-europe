@@ -305,13 +305,6 @@ def last_run(conn) -> dict | None:
             "next_due": util.add_months(day, REMINDER_MONTHS).isoformat()}
 
 
-def _marked_names(conn, names) -> list[str]:
-    """Company names come from the page: mark each as untrusted and redact subject values."""
-    values = [r[0] for r in conn.execute("SELECT full_name FROM subjects")]
-    values += [r[0] for r in conn.execute("SELECT value FROM subject_identifiers")]
-    return [replysafety.excerpt(str(name), values, set()) for name in names]
-
-
 def _outcome_line(last: dict) -> str:
     outcome = last.get("outcome")
     if not outcome:
@@ -319,6 +312,8 @@ def _outcome_line(last: dict) -> str:
     line = f"{outcome['off']} of {outcome['total']} companies off"
     if outcome["attention"]:
         line += "; still on or with a problem: " + ", ".join(outcome["attention"])
+    elif outcome.get("attention_count"):
+        line += f"; {outcome['attention_count']} still on or with a problem (the person sees the names)"
     return line
 
 
@@ -409,7 +404,12 @@ def cmd_status(args) -> dict:
         last = last_run(conn)
         if last is not None and last.get("outcome"):
             outcome = dict(last["outcome"])
-            outcome["attention"] = _marked_names(conn, outcome.get("attention") or [])
+            names = outcome.get("attention") or []
+            if replysafety.agent_mode():
+                outcome["attention"] = []
+                outcome["attention_count"] = len(names)
+            else:
+                outcome["attention"] = [replysafety.excerpt(str(name), [], set()) for name in names]
             last["outcome"] = outcome
     finally:
         conn.close()

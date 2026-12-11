@@ -510,6 +510,8 @@ def cmd_export(args) -> dict:
     """Copy the receipts linked to one case into a folder."""
     from . import cli
 
+    # raw broker mail and the person's letters go to a folder the caller picks
+    safety.require_human("receipts export", "EXPORT")
     conn = _connect()
     try:
         row = conn.execute(

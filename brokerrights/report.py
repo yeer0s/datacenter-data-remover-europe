@@ -21,7 +21,7 @@ import json
 import logging
 from pathlib import Path
 
-from . import errors, paths, receipts, util
+from . import errors, paths, receipts, scheduler, util
 
 logger = logging.getLogger(__name__)
 
@@ -86,16 +86,23 @@ def _open_tasks(conn) -> int:
 
 
 def _receipts_block(conn) -> dict:
-    """Return ``{"rows": n, "head": hash}``; the adchoices receipt is not a request, so not counted."""
+    """Return ``{"rows": n, "chain_rows": m, "head": hash}``.
+
+    ``rows`` counts the receipts of requests (the adchoices receipt is not a request);
+    ``chain_rows`` counts the whole chain and ``head`` is the real chain head, so
+    ``chain_rows`` is the number that matches ``head``.
+    """
     row = conn.execute(
         "SELECT COUNT(*) FROM receipts WHERE kind <> 'adchoices_optout'"
     ).fetchone()
     rows = int(row[0]) if row is not None else 0
+    chain_row = conn.execute("SELECT COUNT(*) FROM receipts").fetchone()
+    chain_rows = int(chain_row[0]) if chain_row is not None else 0
     head_row = conn.execute(
         "SELECT row_hash FROM receipts ORDER BY seq DESC LIMIT 1"
     ).fetchone()
     head = str(head_row[0]) if head_row is not None else receipts.GENESIS
-    return {"rows": rows, "head": head}
+    return {"rows": rows, "chain_rows": chain_rows, "head": head}
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +131,12 @@ def snapshot(ctx) -> dict:
     today = getattr(ctx, "today", None) or util.today_local()
     warnings = [util.redact(str(item)) for item in (getattr(ctx, "warnings", []) or [])]
     results = getattr(ctx, "results", None) or {}
+    refused = conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (scheduler.REFUSED_KEY,)).fetchone()
+    if refused is not None and refused[0]:
+        warnings.append(
+            f"H022 last scheduled send was refused: no valid scheduler proof (on {refused[0]}); "
+            "the person runs 'scheduler-setup' and updates the task line")
 
     letters = {key: 0 for key in LETTER_KEYS}
     for state, count in _count_by(
@@ -139,12 +152,13 @@ def snapshot(ctx) -> dict:
     letters["dry_written"] = int(row[0]) if row is not None else 0
 
     window_end = today + _dt.timedelta(days=7)
-    deadline_row = conn.execute(
-        "SELECT COUNT(*) FROM deadlines WHERE status = 'open' "
-        "AND due_date >= ? AND due_date <= ?",
-        (today.isoformat(), window_end.isoformat()),
-    ).fetchone()
-    deadlines_next_7_days = int(deadline_row[0]) if deadline_row is not None else 0
+    from . import followup  # one outcome function for every view of a deadline (FIX71)
+
+    deadlines_next_7_days = sum(
+        1 for row in conn.execute(
+            "SELECT * FROM deadlines WHERE status = 'open' AND due_date >= ? AND due_date <= ?",
+            (today.isoformat(), window_end.isoformat())).fetchall()
+        if followup.deadline_outcome(conn, row, today)[0] == "open")
 
     started_at = getattr(ctx, "started_at", None)
     if started_at:
@@ -188,6 +202,7 @@ def snapshot(ctx) -> dict:
         "deadlines_next_7_days": deadlines_next_7_days,
         "incidents_new": {"by_kind": incidents},
         "health": {"warnings": list(warnings)},
+        "scheduler_setup": scheduler.setup_text(),
         "receipts": _receipts_block(conn),
         "warnings": list(warnings),
     }
@@ -265,7 +280,9 @@ def _text(data: dict) -> str:
         f"deadlines due in 7 days: {data['deadlines_next_7_days']}",
         _format_block("new incidents", data["incidents_new"]["by_kind"]),
         _format_block("health warnings", data["health"]["warnings"]),
-        f"receipts: rows={data['receipts']['rows']} head={data['receipts']['head']}",
+        str(data.get("scheduler_setup", "")),
+        f"receipts: rows={data['receipts']['rows']} "
+        f"chain_rows={data['receipts']['chain_rows']} head={data['receipts']['head']}",
         _format_block("warnings", data["warnings"]),
     ]
     return "\n".join(lines) + "\n"

@@ -29,6 +29,7 @@ from brokerrights import (
     report,
     routine,
     safety,
+    scheduler,
     subjects,
     util,
 )
@@ -231,7 +232,8 @@ class TestReport(unittest.TestCase):
                 self.assertEqual(data["incidents_new"], {"by_kind": {}})
                 self.assertEqual(data["health"], {"warnings": []})
                 self.assertEqual(
-                    data["receipts"], {"rows": 0, "head": receipts.GENESIS}
+                    data["receipts"],
+                    {"rows": 0, "chain_rows": 0, "head": receipts.GENESIS},
                 )
                 self.assertEqual(data["warnings"], [])
                 self.assertTrue(data["started_at"])
@@ -286,34 +288,43 @@ class TestRoutine(unittest.TestCase):
             emls = sorted((home / "outbox").glob("*.eml"))
             self.assertEqual(len(emls), 5, [item.name for item in emls])
 
+            # FIX43: a dry run works in a throwaway copy of the database, so what it
+            # planned is read from its report; the real database stays as it was.
+            plan = _newest_report(home)["steps"]["plan_new"]
+            self.assertEqual(plan["form_tasks"], 1)
+            self.assertEqual(plan["cases"], 6)
+            planned = {item["broker_id"]: item for item in plan["planned"]}
+            self.assertEqual(
+                set(planned),
+                {
+                    "d-pt-people-example",
+                    "d-es-lists-example",
+                    "d-de-adr-example",
+                    "d-fr-mkt-example",
+                    "d-bounce-broker-example",
+                    "d-uk-search-example",
+                },
+            )
+            self.assertEqual(len(plan["planned"]), 6)
+            # The form broker waits for a person; every other one is a planned access request.
+            self.assertEqual(planned["d-fr-mkt-example"]["state"], "form_pending")
+            self.assertEqual(planned["d-fr-mkt-example"]["kind"], "access")
+            for broker_id, item in planned.items():
+                self.assertEqual(item["kind"], "access", broker_id)
+                if broker_id != "d-fr-mkt-example":
+                    self.assertEqual(item["state"], "planned", broker_id)
+            # Out of scope, unknown scope and the shared-address alias get no case.
+            for absent in ("d-us-people-example", "d-unknown-example", "d-pt-alias-example"):
+                self.assertNotIn(absent, planned)
+            self.assertEqual(
+                [item["broker_id"] for item in plan["shared_address_skips"]],
+                ["d-pt-alias-example"],
+            )
             with database() as conn:
-                tasks = conn.execute(
-                    "SELECT * FROM human_tasks WHERE kind = 'web_form' "
-                    "AND status = 'open'"
-                ).fetchall()
-                self.assertEqual(len(tasks), 1)
-                payload = json.loads(tasks[0]["payload_json"])
-                self.assertEqual(payload["broker_id"], "d-fr-mkt-example")
-                request = conn.execute(
-                    "SELECT * FROM requests WHERE id = ?",
-                    (payload["request_id"],),
-                ).fetchone()
-                self.assertIsNotNone(request)
-                self.assertEqual(request["state"], "form_pending")
-                self.assertEqual(request["kind"], "access")
-
-                for broker_id in (
-                    "d-us-people-example",
-                    "d-unknown-example",
-                    "d-pt-alias-example",
-                ):
-                    row = conn.execute(
-                        "SELECT COUNT(*) FROM cases WHERE subject_id = ? "
-                        "AND broker_id = ?",
-                        (subject_id, broker_id),
-                    ).fetchone()
-                    self.assertEqual(row[0], 0, broker_id)
-
+                for table in ("cases", "requests", "human_tasks", "messages"):
+                    self.assertEqual(
+                        conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0],
+                        0, table)
                 self.assertTrue(receipts.verify(conn)["ok"])
 
             data = _newest_report(home)
@@ -328,15 +339,13 @@ class TestRoutine(unittest.TestCase):
             self.assertEqual(routine.run(send=False), 10)
 
             with database() as conn:
-                eml_count = len(list((home / "outbox").glob("*.eml")))
                 case_count = conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
 
+            # FIX43: the dry run leaves no state, so a second one plans the same again
+            # (new letters in the dry outbox) and the database is still untouched.
             self.assertEqual(routine.run(send=False), 10)
 
             with database() as conn:
-                self.assertEqual(
-                    len(list((home / "outbox").glob("*.eml"))), eml_count
-                )
                 self.assertEqual(
                     conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0],
                     case_count,
@@ -674,23 +683,28 @@ class TestRoutine(unittest.TestCase):
                 with temp_home() as home:
                     server = self._fake_server()
                     self._prepare(server=server)
-                    _write_config(home, scope={"only": only})
+                    _write_config(home, scope={"only": only + ["d-fr-mkt-example"]})
 
                     code = routine.run(send=False, offline=True)
                     self.assertNotEqual(code, 2)
-                    self.assertEqual(list((home / "outbox").glob("*.eml")), [])
                     data = _newest_report(home)
                     self.assertNotIn("error", data["steps"]["preflight"])
                     self.assertIn("plan_new", data["steps"])
+                    # The bad id is reported by name ...
                     self.assertTrue(
-                        any(text in item for item in data["warnings"]),
+                        any(text in item and only[0] in item for item in data["warnings"]),
                         data["warnings"],
                     )
-                    with database() as conn:
-                        self.assertEqual(
-                            conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0],
-                            0,
-                        )
+                    # ... and the valid broker beside it still proceeds.
+                    # FIX43: read what the dry run planned from its report, not the database.
+                    plan = data["steps"]["plan_new"]
+                    self.assertEqual(plan["cases"], 1)
+                    self.assertEqual(
+                        plan["planned"],
+                        [{"broker_id": "d-fr-mkt-example", "kind": "access",
+                          "state": "form_pending"}],
+                    )
+                    self.assertEqual(plan["form_tasks"], 1)
 
     def test_19_a_valid_only_passes_preflight(self):
         with temp_home() as home:
@@ -723,12 +737,10 @@ class TestSendProof(unittest.TestCase):
             _seed_fixture(conn)
             _add_subject(conn)
             make_send_ready(conn, self.home, self.server.port, lock=False)
+            scheduler.install_token(conn, self.TOKEN)
         finally:
             conn.close()
         self.token_file = self.home / "scheduler.token"
-        self.token_file.write_bytes(self.TOKEN.encode("ascii"))
-        (self.home / "scheduler.token.sha256").write_text(
-            util.sha256_hex(self.TOKEN.encode("ascii")) + "\n", encoding="ascii")
 
     def _auto_send(self, **env):
         """Run ``auto --send`` with no terminal; return (code, smtp connection count)."""

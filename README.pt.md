@@ -28,10 +28,13 @@
   <sub><a href="README.md">🇬🇧 Read in English</a></sub>
 </p>
 
+> **Pré-lançamento v0.3.0. Ainda não serve para uma caixa de correio real.** Duas revisões independentes não encontraram nenhuma carta que saia errada ou cedo nesta versão, mas encontraram dez defeitos, listados em [Problemas conhecidos nesta versão](#problemas-conhecidos-nesta-versão).
+
 ---
 
 :fire: ***Novidades*** :fire:
 
+- **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, dez defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
 - **[Dez 2026]** v0.1.1 — documentação reforçada após revisão adversarial
@@ -87,11 +90,20 @@ python tools/skill_lint.py
 
 ## Problemas conhecidos nesta versão
 
-Encontrados por uma revisão do código feita por um segundo modelo depois da publicação; as correções estão em preparação e chegam numa próxima atualização. Até lá:
+**Pré-lançamento (v0.3.0). Ainda não serve para uma caixa de correio real.** Duas revisões independentes não encontraram nenhuma carta que saia errada ou cedo nesta versão, mas encontraram os defeitos abaixo. As correções estão a ser feitas e chegam numa versão posterior.
 
-- **Um agente ainda pode ler texto de corretores.** `incidents list --json` devolve a um agente texto de respostas de corretores; a marcação de "texto não fiável" e a regra de nunca seguir instruções nele são a única proteção.
-- **Os seguimentos podem chegar a corretores fora do âmbito que o ecrã de consentimento mostra.** Um lembrete a um caso já aberto pode ir para um corretor que não está nos grupos que aceitou. Veja `cases list` antes de consentir e mantenha `[scope] only` curto enquanto testa.
-- **Pausas sobrepostas podem contar mal um prazo legal.** Confirme você mesmo cada data limite antes de contar com ela ou de apresentar uma queixa.
+- A comporta de envio cancela uma carta de apagamento que a pessoa libertou à mão, se chegarem dados tardios para o pedido de acesso.
+- A comporta de envio cancela para sempre uma carta de apagamento que uma falha temporária da caixa de correio atrasou.
+- Num caso fechado, `complaint mark-filed` é recusado, por isso uma queixa realmente apresentada não pode ser registada.
+- `cases close` é recusado num caso com queixa apresentada, por isso um aviso de saúde (H024) nunca desaparece.
+- Uma resposta sem referência, que chegue antes da carta de apagamento, pode marcar o prazo de apagamento como cumprido.
+- Dados enviados em resposta ao lembrete não planeiam nenhum apagamento; o caso fica parado.
+- Uma mudança de fase só com nota pode criar um segundo pacote de queixa «outro».
+- Depois de enviado um lembrete, uma prorrogação revista tarde deixa o caso sem seguimento.
+- Um apagamento planeado por silêncio é cancelado para sempre quando chegam dados tardios.
+- O teste automático de modelo é fraco: raramente chega aos estados de queixa apresentada, prorrogação e cancelamento pela comporta.
+
+**Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de casas de teste, testes de modos de ficheiro POSIX, citações legais contra as fontes oficiais, uma leitura nativa de `README.pt.md`.
 
 ## ⚠️ Não é aconselhamento jurídico, e ainda não foi testado no terreno
 

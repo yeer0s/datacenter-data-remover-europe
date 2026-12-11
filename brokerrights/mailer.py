@@ -29,6 +29,7 @@ four ideas the plan fixes:
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import logging
 import os
 import smtplib
@@ -49,7 +50,7 @@ from . import (
     scheduler,
     util,
 )
-from .errors import NotReady, SafetyRefusal
+from .errors import NotReady, SafetyRefusal, UsageError
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +234,9 @@ def send_gate(conn, cfg, safety) -> None:
     The first failing check raises.  Called by :func:`send_drafted` before
     anything else and by ``routine.preflight`` (WP09).
     """
-    if scheduler.send_proof() == "none":
+    proof = scheduler.send_proof()
+    scheduler.note_send_result(conn, proof)
+    if proof == "none":
         raise NotReady(scheduler.SEND_REFUSED_MESSAGE)
 
     if util.test_mode() and not _local_transport_allowed(cfg):
@@ -505,10 +508,13 @@ _ORDER_INDEX = {kind: index for index, kind in enumerate(KIND_ORDER)}
 
 def _select_sendable(conn) -> list:
     """Return the requests this run may send, in the plan's order (patchable)."""
+    # Letters of a paused case stay stored and are held until it resumes;
+    # nothing is ever sent on a closed case.
     rows = conn.execute(
-        "SELECT * FROM requests WHERE state = 'drafted' "
+        "SELECT * FROM requests WHERE (state = 'drafted' "
         "OR (state = 'failed' AND attempts < ? "
-        "AND state_reason LIKE 'tempfail%')",
+        "AND state_reason LIKE 'tempfail%')) "
+        f"AND case_id IN ({drafting.open_case_ids_sql(and_not_paused=True)})",
         (MAX_TEMPFAIL_ATTEMPTS,),
     ).fetchall()
     return sorted(
@@ -602,25 +608,155 @@ def _cancel_request(conn, request, reason: str, now: str) -> None:
     )
 
 
+_RELEASED_CHANGED = "released draft changed"
+
+
+def _released_draft_change(conn, request):
+    """For a released erasure draft: ``(task, why)`` when the letter is no longer the one read.
+
+    The person released a draft whose recipient, body, subject and language were pinned in the
+    task. A later recipient, template or language change must not be sent under that approval (the date and the
+    Message-ID may differ). Any other request returns ``None``.
+    """
+    if request["kind"] != "erasure_objection" or not request["parent_ref"]:
+        return None
+    for task in conn.execute(
+            "SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' "
+            "AND status = 'done' ORDER BY id DESC", (request["case_id"],)).fetchall():
+        try:
+            decision = json.loads(task["decision_json"] or "{}")
+            payload = json.loads(task["payload_json"] or "{}")
+        except ValueError:
+            continue
+        if decision.get("decision") == "release_erasure" and \
+                payload.get("request_ref") == request["parent_ref"]:
+            break
+    else:
+        return None
+    released_to = payload.get("to")
+    if released_to:
+        row = conn.execute("SELECT value FROM broker_contacts WHERE id = ?",
+                           (request["contact_id"],)).fetchone()
+        sending_to = str(row["value"]) if row is not None else ""
+        if sending_to.strip().lower() != str(released_to).strip().lower():
+            return task, "the recipient changed from the address you approved"
+    language = request["language"] or "en"
+    if language != payload.get("language"):
+        return task, f"the language changed from {payload.get('language')} to {language}"
+    if language != "en" and language not in drafting.approved_langs(conn):
+        return task, f"{language} samples are no longer approved"
+    subject, body = drafting.render(conn, dict(request), dry=False)
+    today = drafting.format_date(util.today_local(), language)
+    if util.sha256_hex(body.replace(today, "<today>").encode("utf-8")) != payload.get("body_sha256"):
+        return task, "the text of the letter changed"
+    wanted = payload.get("subject_sha256")
+    if wanted and util.sha256_hex(subject.replace(today, "<today>").encode("utf-8")) != wanted:
+        return task, "the subject of the letter changed"
+    return None
+
+
+def _refuse_released_draft(conn, request, task, why: str) -> None:
+    """Send nothing: cancel the request and hand the draft task back to the person."""
+    now = util.utcnow_iso()
+    payload = json.loads(task["payload_json"] or "{}")
+    payload["reopened_note"] = (
+        f"{why} after you released this draft; nothing was sent. Read the new draft, then "
+        "run release-erasure again")
+    with db.transaction(conn):
+        _cancel_request(conn, request, f"{_RELEASED_CHANGED}: {why}", now)
+        if conn.execute(
+                "SELECT 1 FROM human_tasks WHERE kind = 'erasure_draft' AND status = 'open' "
+                "AND IFNULL(case_id,-1) = IFNULL(?,-1) AND IFNULL(broker_id,'') = IFNULL(?,'') "
+                "AND task_key = ?", (task["case_id"], task["broker_id"], task["task_key"])
+        ).fetchone() is None:
+            conn.execute(
+                "UPDATE human_tasks SET status = 'open', decision_json = NULL, done_at = NULL, "
+                "payload_json = ? WHERE id = ?", (util.canonical_json(payload), task["id"]))
+
+
+def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
+    """The last check before every send and dry-run publish (FIX70).
+
+    Returns ``None`` when the letter may go, else ``("cancelled", reason)`` for a letter that is
+    obsolete (the case is closed, the request was answered, the date was extended or
+    superseded) or ``("held", reason)`` for one that is merely early. A letter that exists
+    because of SILENCE (a reminder, or an erasure letter planned on silence) goes only when the
+    parent's CURRENT response date, an extension included, is missed and today is after it plus
+    the grace; an erasure letter also waits until the reminder window has run out.
+    """
+    from . import followup  # lazy: followup imports routine, which imports this module
+
+    today = today or util.today_local()
+    case = conn.execute("SELECT * FROM cases WHERE id = ?", (request["case_id"],)).fetchone()
+    if case is None or not drafting.case_is_open(case):
+        return "cancelled", "the case is closed"
+    kind, parent_ref = request["kind"], str(request["parent_ref"] or "")
+    if not parent_ref or kind not in ("reminder", "erasure_objection"):
+        return None
+    parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                          (parent_ref, request["case_id"])).fetchone()
+    if parent is None:
+        return None
+    if kind == "erasure_objection":
+        silent = any(
+            json.loads(row["detail_json"] or "{}").get("request_ref") == parent_ref
+            for row in conn.execute(
+                "SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence'",
+                (request["case_id"],)).fetchall())
+        if not silent:
+            return None  # planned on a reply, not on silence
+    verdict, reason = followup.silence_verdict(conn, parent, today)
+    if verdict == "obsolete":
+        return "cancelled", reason
+    if verdict == "early":
+        return "held", reason
+    if kind == "erasure_objection":
+        reminder = conn.execute(
+            "SELECT id FROM requests WHERE case_id = ? AND kind = 'reminder' AND parent_ref = ? "
+            "AND state != 'cancelled' ORDER BY id DESC", (request["case_id"], parent_ref)).fetchone()
+        window = None if reminder is None else conn.execute(
+            "SELECT due_date FROM deadlines WHERE request_id = ? AND kind = 'reminder_window' "
+            "AND status != 'cancelled' ORDER BY id DESC", (int(reminder["id"]),)).fetchone()
+        due = followup._date(window["due_date"]) if window is not None else None
+        if due is None or today <= due:
+            return "held", "the reminder window has not run out"
+    return None
+
+
 def _recipient_check(conn, cfg, request, *, dry) -> str | None:
     """Apply the send-time recipient re-check; return ``None`` when sendable.
 
-    Returns ``"cancelled"`` after cancelling the request, and ``"readdressed"``
-    after pointing it at another active contact (it stays sendable).  A dry run
-    never cancels or readdresses: it returns ``"skipped"`` and writes nothing.
+    Returns ``"cancelled"`` after cancelling the request, ``"held"`` after
+    pausing the case of a follow-up letter (the letter stays stored, unsent),
+    and ``"readdressed"`` after pointing it at another active contact (it stays
+    sendable).  A dry run never cancels, pauses or readdresses and writes
+    nothing: it returns ``"skipped"`` for a letter a real run would not send and
+    ``"would_readdress"`` when a real run would send it to another active contact.
+
+    The scope check applies to every letter: nothing is sent to a broker that
+    is outside the scope or disabled.  A NEW first request is cancelled; a
+    follow-up of an open case pauses the case instead (FIX33).
     """
     now = util.utcnow_iso()
-    # Scope governs NEW first requests only; the letters of a case that is
-    # already open keep going until it closes or a person cancels them.
     first_request = request["kind"] == "access" and not request["parent_ref"]
-    if first_request:
-        eligible = {row["id"] for row in brokers.eligible_brokers(conn, cfg)}
-        if request["broker_id"] not in eligible:
-            if dry:
-                return "skipped"
+    # Not strict: a bad ``scope.only`` id must skip only its own broker.
+    eligible = {
+        row["id"] for row in brokers.eligible_brokers(conn, cfg, strict=False)
+    }
+    if request["broker_id"] not in eligible:
+        if dry:
+            return "skipped"
+        if first_request:
             with db.transaction(conn):
                 _cancel_request(conn, request, "not eligible at send time", now)
             return "cancelled"
+        with db.transaction(conn):
+            conn.execute(
+                "UPDATE cases SET paused_at = ?, paused_reason = ?, updated_at = ? "
+                "WHERE id = ? AND paused_at IS NULL",
+                (now, "broker not in scope or disabled", now, request["case_id"]),
+            )
+        return "held"
 
     contact = None
     if request["contact_id"] is not None:
@@ -637,19 +773,20 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
         return None
 
     if dry:
-        # A dry run writes nothing that changes what is sent later.
-        return "skipped"
+        # A dry run writes nothing that changes what is sent later, but it shows the
+        # letter a real run would send to the replacement address.
+        if brokers.pick_contact(conn, request["broker_id"]) is None:
+            return "skipped"
+        return "would_readdress"
 
     old_id = request["contact_id"]
     replacement = brokers.pick_contact(conn, request["broker_id"])
     if replacement is None:
         with db.transaction(conn):
             _cancel_request(conn, request, "no active contact", now)
-            conn.execute(
-                "UPDATE cases SET stage = 'needs_address', updated_at = ? "
-                "WHERE id = ?",
-                (now, request["case_id"]),
-            )
+            from . import followup  # lazy: followup imports routine, which imports this module
+
+            followup._set_case(conn, {"id": request["case_id"]}, stage="needs_address")
             _open_task(
                 conn,
                 "new_address",
@@ -896,15 +1033,14 @@ def _move_stage(conn, request, stamp: str) -> None:
     current = conn.execute(
         "SELECT stage FROM cases WHERE id = ?", (request["case_id"],)
     ).fetchone()
-    if current is not None and current["stage"] in (
-        "escalation_ready",
-        "complaint_filed",
+    # A send never moves the stage of a closed case (FIX63); escalation_ready is kept too.
+    if current is not None and (
+        current["stage"] == "escalation_ready" or not drafting.case_is_open(current)
     ):
         return
-    conn.execute(
-        "UPDATE cases SET stage = ?, updated_at = ? WHERE id = ?",
-        (stage, stamp, request["case_id"]),
-    )
+    from . import followup  # lazy: followup imports routine, which imports this module
+
+    followup._set_case(conn, {"id": request["case_id"]}, stage=stage)
 
 
 def _record_hard_bounce(conn, request, result: SendResult, stamp: str) -> None:
@@ -957,8 +1093,8 @@ def send_drafted(
     nothing else: no ``actions`` row, no deadline, no stage change, and the
     request stays ``drafted`` so a later real run sends it.  A dry run never
     cancels or readdresses a request.  In a real run the scope check cancels
-    only a NEW first request (``access``, no parent); the letters of an open
-    case keep going until it closes or a person runs ``cases cancel-pending``.
+    a NEW first request (``access``, no parent) of a broker outside the scope;
+    the letters of an open case are held and the case is paused, never cancelled.
     """
     result = {
         "sent": 0,
@@ -1013,14 +1149,69 @@ def send_drafted(
                 continue
 
             # -- step 2a: recipient re-check (real and dry runs) ------------
-            outcome = _recipient_check(conn, cfg, request, dry=dry)
+            broker_label = request["broker_id"]
+            try:
+                outcome = _recipient_check(conn, cfg, request, dry=dry)
+            except UsageError as exc:
+                # One candidate's scope problem never aborts the others.
+                result["warnings"].append(
+                    f"skipped {broker_label}: recipient check failed: {exc}"
+                )
+                result["skipped"] += 1
+                continue
             request = _request_row(conn, request["id"])
             if outcome == "skipped":
+                result["warnings"].append(
+                    f"skipped {broker_label}: not eligible at send time"
+                )
+                result["skipped"] += 1
+                continue
+            if outcome == "held":
+                result["warnings"].append(
+                    f"held {broker_label}: broker not in scope, its case is paused"
+                )
                 result["skipped"] += 1
                 continue
             if outcome == "cancelled" or request is None:
+                result["warnings"].append(
+                    f"cancelled {broker_label}: not eligible at send time"
+                )
                 result["cancelled"] += 1
                 continue
+
+            gate = silence_gate(conn, request)
+            if gate is not None:
+                action, why = gate
+                if action == "cancelled" and not dry:
+                    with db.transaction(conn):
+                        _cancel_request(conn, request, f"send gate: {why}", util.utcnow_iso())
+                    result["cancelled"] += 1
+                    result["warnings"].append(f"cancelled {request['ref']}: {why}")
+                else:  # held, or a dry run, which never cancels
+                    result["skipped"] += 1
+                    result["warnings"].append(
+                        f"{'would cancel' if action == 'cancelled' else 'held'} "
+                        f"{request['ref']}: {why}")
+                continue
+
+            would_readdress = outcome == "would_readdress"
+            if would_readdress:
+                # Dry run only: show the letter as sent to the replacement contact; the
+                # copy is never written back.
+                request = dict(request)
+                request["contact_id"] = brokers.pick_contact(
+                    conn, request["broker_id"])["id"]
+
+            # -- step 2b: a dry run applies the released-draft check too, but only reports
+            # the refusal (nothing is cancelled or reopened, and no letter is published).
+            if dry:
+                changed = _released_draft_change(conn, request)
+                if changed is not None:
+                    result["warnings"].append(
+                        f"would refuse {broker_label}: the released erasure draft changed "
+                        f"({changed[1]}); a real run would send nothing and reopen the draft task")
+                    result["skipped"] += 1
+                    continue
 
             # -- step 2b: real sends only ----------------------------------
             if not dry:
@@ -1030,6 +1221,15 @@ def send_drafted(
                     result["warnings"].append(
                         f"no valid consent for subject {label}: {reason}"
                     )
+                    result["skipped"] += 1
+                    continue
+
+                changed = _released_draft_change(conn, request)
+                if changed is not None:
+                    _refuse_released_draft(conn, request, *changed)
+                    result["warnings"].append(
+                        f"refused {broker_label}: the released erasure draft changed "
+                        f"({changed[1]}); nothing was sent and the draft task is open again")
                     result["skipped"] += 1
                     continue
 
@@ -1047,7 +1247,7 @@ def send_drafted(
             # -- step 3: fresh render and hash check -----------------------
             subject, body = drafting.render(conn, dict(request), dry=dry)
             body_sha256 = util.sha256_hex(body.encode("utf-8"))
-            if body_sha256 != (request["body_sha256"] or ""):
+            if body_sha256 != (request["body_sha256"] or "") and not would_readdress:
                 template_sha = drafting.template_sha256(
                     request["language"] or "en", request["kind"]
                 )

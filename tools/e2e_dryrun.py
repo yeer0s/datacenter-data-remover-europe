@@ -217,9 +217,11 @@ def _setup(home: Path, server: FakeSMTP) -> None:
         conn.close()
     os.environ["BR_SMTP_PASSWORD"] = helpers.TEST_SMTP_PASSWORD
     # The scheduler task proves itself with the token file that scheduler-setup writes.
-    scheduler._write_private(scheduler.token_path(), b"e2e-scheduler-token")
-    scheduler._write_private(
-        scheduler.hash_path(), (util.sha256_hex(b"e2e-scheduler-token") + "\n").encode("ascii"))
+    conn = db.connect()
+    try:
+        scheduler.install_token(conn, "e2e-scheduler-token")
+    finally:
+        conn.close()
 
 
 def _run(home: Path, server: FakeSMTP) -> None:

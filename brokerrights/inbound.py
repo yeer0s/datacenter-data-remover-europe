@@ -333,11 +333,11 @@ def apply_bounce(conn, request_row, *, hard: bool, source: str) -> None:
         (request_row["broker_id"], request_row["contact_id"]),
     ).fetchone()
     if other is None:
-        conn.execute(
-            "UPDATE cases SET stage = 'needs_address', stage_reason = ?, "
-            "updated_at = ? WHERE id = ? AND stage NOT LIKE 'closed%'",
-            ("hard bounce, no other contact", now, request_row["case_id"]),
-        )
+        from . import followup  # lazy: followup imports routine, which imports mailer
+
+        followup._set_case(
+            conn, {"id": request_row["case_id"]}, stage="needs_address",
+            reason="hard bounce, no other contact")
         _open_task(
             conn,
             "new_address",
@@ -851,6 +851,7 @@ def _ingest_maildrop(conn, cfg, result: dict) -> None:
         try:
             raw = path.read_bytes()
             _tally(conn, result, ingest_raw(conn, cfg, raw, "maildrop"))
+            paths.assert_writable(done)
             done.mkdir(parents=True, exist_ok=True)
             os.replace(path, _done_name(done, path.name, raw))
         except Exception as exc:  # one bad file never hides the others
@@ -918,6 +919,18 @@ def ingest(conn, cfg, *, source, imap_factory=None) -> dict:
     return result
 
 
+def _dry_counts(ctx, result: dict) -> None:
+    """A dry run reads the mail in its throwaway copy: say what a real run would do (FIX46)."""
+    if getattr(ctx, "send", True):
+        return
+    rejected = len(result["errors"])
+    result["would_ingest"] = int(result["files"])
+    result["would_reject"] = rejected
+    result["dry_note"] = (
+        f"{result['files']} reply file(s) would be ingested, {rejected} would be "
+        "rejected; the files stay in inbox-drop for the real run")
+
+
 def step(ctx) -> dict:
     """The routine's ``ingest`` step (PLAN.md WP10 and §2.4).
 
@@ -943,12 +956,14 @@ def step(ctx) -> dict:
         if drop["errors"]:
             result["errors"] += drop["errors"]
             result["error"] = "; ".join(result["errors"])
+        _dry_counts(ctx, result)
         return result
 
     result = ingest(ctx.conn, ctx.cfg, source="maildrop")
     result["source"] = source
     if skipped is not None:
         result["skipped"] = skipped
+    _dry_counts(ctx, result)
     return result
 
 

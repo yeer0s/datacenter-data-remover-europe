@@ -32,13 +32,16 @@ Run `python -m brokerrights health --json`. Each finding has a code, a severity 
 | H019 | warn | `trusted_authserv_id` is empty, so every reply goes to review | set it in `config.toml` |
 | H020 | warn | `inbound` is `maildrop`; no mailbox is read | set `inbound = "imap"` and the IMAP keys |
 | H021 | warn | the advertising opt-out was last run more than 6 months ago (never shown when it was never run) | the human runs `adchoices` again |
+| H022 | warn | the last scheduled send was refused: no valid scheduler proof | the human runs `scheduler-setup`, updates the task line it prints (`BR_HOME`, `BR_SCHEDULER_TOKEN_FILE`) |
+| H023 | warn | an open case has no open deadline, no pending request and no open human task, so nothing would ever follow it up | run `cases show` on each such case; close it only if nothing is left to do, otherwise re-open its deadline; report it as a bug if it happened without your doing |
+| H024 | warn | a response deadline is paused for an ID demand and no `more_info` task is open or done, no ID reply is waiting, so nothing will restart the clock | run `cases show` on the case; today only two things end it: an ID reply (`id_wall_reply`) that is sent, or closing the case with `cases close REF --reason TEXT`. `tasks done` on a dismissed task is refused, and the program creates no new `more_info` task, so there is no task to finish |
 
 ## 2. Exit codes
 
 | Exit | Name | Meaning | What to do |
 |---|---|---|---|
 | 0 | OK | done | report the summary |
-| 1 | unexpected error | something unforeseen; the log in `reports/brokerrights.log` has the detail | report the error line |
+| 1 | unexpected error | something unforeseen, or a dry-run copy could not be removed (then always exit 1, whatever the run's own code; never 10, 20, 30, 40 or 50); the log in `reports/brokerrights.log` has the detail | report the error line |
 | 2 | usage | wrong arguments, or a missing subject or option | report the error line, fix the command |
 | 10 | human waiting | one or more tasks need a human | `tasks list --json`, tell the human |
 | 20 | paused | `KILL` exists or a cap or bounce rate paused sending | `status --json`, tell the human why |

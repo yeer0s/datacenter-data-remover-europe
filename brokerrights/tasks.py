@@ -22,7 +22,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import (brokers, classify, clock, db, followup, inbound, mailer, receipts, replysafety,
+from . import (brokers, classify, clock, db, drafting, followup, inbound, mailer, receipts, replysafety,
                routine, safety, util)
 from .errors import UsageError
 
@@ -36,7 +36,6 @@ LETTER_KINDS = ("objection_dm", "withdraw_consent")
 
 _RESPONSE_KINDS = ("statutory_response", "extended_response")
 _TEXT_LIMIT = 300
-_URL_RE = re.compile(r"(?i)\bhttp(s?)://")
 
 #: Outcomes a task kind accepts; ``None`` in the value means the outcome is optional.
 _OUTCOMES = {
@@ -109,10 +108,6 @@ def _case(conn, case_id):
     return conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
 
 
-def _case_closed(case) -> bool:
-    return case is not None and str(case["stage"]).startswith("closed")
-
-
 _MARKED_RE = re.compile(r"\A(<<UNTRUSTED[^>]*>> )(.*)( <<END UNTRUSTED>>)\Z", re.S)
 
 
@@ -127,14 +122,14 @@ def _cut(text: str) -> str:
     return cut + "..."
 
 
-def _defang(value):
+def _defang(value, subjects=()):
     """Show a payload for an agent: URLs defanged, long text cut, nothing else changed.
 
     Text wrapped in the untrusted-text markers keeps both markers whole: the limit
     applies to the payload between them, and marker text inside it is broken up.
     """
     if isinstance(value, str):
-        text = _URL_RE.sub(lambda m: "hxxp" + m.group(1) + "://", value)
+        text = replysafety.redact_urls(value, subjects)
         marked = _MARKED_RE.match(text)
         if marked:
             head, payload, tail = marked.groups()
@@ -142,9 +137,9 @@ def _defang(value):
             return head + _cut(payload) + tail
         return _cut(text)
     if isinstance(value, list):
-        return [_defang(item) for item in value]
+        return [_defang(item, subjects) for item in value]
     if isinstance(value, dict):
-        return {str(key): _defang(item) for key, item in value.items()}
+        return {str(key): _defang(item, subjects) for key, item in value.items()}
     return value
 
 
@@ -195,7 +190,27 @@ def _agent_payload(conn, task, payload: dict) -> dict:
     return out
 
 
-_PERSON_DATA_PATH = re.compile(r"(?:outbox|samples|pages)[\\/]|\.eml\b", re.IGNORECASE)
+#: Payload keys that hold text a broker wrote; an agent never sees them (D2).
+_BROKER_TEXT_KEYS = ("excerpt", "attachments", "transcript", "domain", "links", "unsafe_links")
+
+
+def _no_broker_text(payload: dict, case_ref) -> dict:
+    """The payload as an agent sees it: counts and flags only, no text a broker wrote (D2)."""
+    out = {key: value for key, value in payload.items() if key not in _BROKER_TEXT_KEYS}
+    if "links" in payload or "unsafe_links" in payload:
+        safe = [item for item in payload.get("links") or [] if isinstance(item, dict)]
+        out["own_domain"] = "yes" if safe else "no"
+        out["links_count"] = len(safe)
+        out["unsafe_links_count"] = len(payload.get("unsafe_links") or [])
+    if "attachments" in payload:
+        out["attachments_count"] = len(payload.get("attachments") or [])
+    if any(key in payload for key in _BROKER_TEXT_KEYS):
+        out["read_reply"] = replysafety.read_reply_note(case_ref)
+    return out
+
+
+_PERSON_DATA_PATH = re.compile(
+    r"(?:outbox|samples|pages|complaints|receipts|reports|inbox-drop)[\\/]|\.eml\b", re.IGNORECASE)
 
 
 def _hide_person_data_paths(value, case_ref):
@@ -203,7 +218,7 @@ def _hide_person_data_paths(value, case_ref):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            if key == "draft_path" or (isinstance(item, str) and _PERSON_DATA_PATH.search(item)):
+            if key in ("draft_path", "pack_dir") or (isinstance(item, str) and _PERSON_DATA_PATH.search(item)):
                 out["draft"] = f"for the person only: ask them to open the draft of case {case_ref or '-'}"
             else:
                 out[key] = _hide_person_data_paths(item, case_ref)
@@ -215,19 +230,32 @@ def _hide_person_data_paths(value, case_ref):
 
 def _task_summary(conn, task, today: _dt.date) -> dict:
     case = _case(conn, task["case_id"])
-    shown = _agent_payload(conn, task, _payload(task))
-    if os.environ.get("BR_AGENT"):
-        shown = _hide_person_data_paths(shown, None if case is None else case["ref"])
+    agent = replysafety.agent_mode()
+    case_ref = None if case is None else case["ref"]
+    key = task["task_key"]
+    if agent:
+        raw = _payload(task)
+        shown = _hide_person_data_paths(_no_broker_text(raw, case_ref), case_ref)
+        if "message_id" in raw:  # the header is broker text: show our own row id only
+            internal = _internal_message_id(conn, raw["message_id"])
+            if internal is None:
+                shown.pop("message_id", None)
+            else:
+                shown["message_id"] = internal
+            if str(key) == str(raw["message_id"]):
+                key = "" if internal is None else str(internal)
+    else:
+        shown = _agent_payload(conn, task, _payload(task))
     return {
         "id": int(task["id"]),
         "kind": task["kind"],
         "case": None if case is None else case["ref"],
         "broker_id": task["broker_id"],
-        "key": task["task_key"],
+        "key": None if agent and task["kind"] == "named_controller" else key,
         "status": task["status"],
         "created_at": task["created_at"],
         "age_days": _age_days(task["created_at"], today),
-        "payload": _defang(shown),
+        "payload": _defang(shown, [] if case is None else classify._subject_values(conn, case["id"])),
         "done_command": done_command(int(task["id"]), task["kind"],
                                      None if case is None else str(case["ref"])),
     }
@@ -275,13 +303,13 @@ def _fx_web_form(conn, task, payload, outcome, today) -> dict:
         conn.execute(
             "UPDATE requests SET state = 'cancelled', state_reason = ?, updated_at = ? WHERE id = ?",
             (f"human:{task_id} form not possible", now, int(request["id"])))
-        if case is not None and not _case_closed(case):
-            followup._set_case(conn, case, stage="closed_by_human",
-                               reason=f"form not possible (human:{task_id})")
+        if case is not None and drafting.case_is_open(case):
+            followup.close_case(conn, case, stage="closed_by_human",
+                                reason=f"form not possible (human:{task_id})")
             _cancel_open_deadlines(conn, int(case["id"]))
         return {"request": request["ref"], "request_state": "cancelled"}
 
-    if _case_closed(case):
+    if case is not None and not drafting.case_is_open(case):
         raise UsageError(f"case {case['ref']} is closed; dismiss the task instead")
 
     if origin == "first_contact":
@@ -302,11 +330,14 @@ def _fx_web_form(conn, task, payload, outcome, today) -> dict:
         "SELECT * FROM deadlines WHERE request_id = ? AND status = 'open' "
         "AND kind IN (?, ?)", (int(request["id"]), *_RESPONSE_KINDS)).fetchall()
     due = clock.response_due(today)
+    # A statutory date that passed stays missed (a fact the complaint pack cites); the new
+    # open deadline supersedes it, so no held reminder is owed for it (_held_reminder_due).
     for old in olds:
         old_due = _dt.date.fromisoformat(str(old["due_date"])[:10])
         due = max(due, old_due)
-        conn.execute("UPDATE deadlines SET status = 'cancelled', updated_at = ? WHERE id = ?",
-                     (now, int(old["id"])))
+        # A date still ahead is replaced; one already past is a fact and stays missed (FIX71).
+        conn.execute("UPDATE deadlines SET status = ?, updated_at = ? WHERE id = ?",
+                     ("missed" if old_due < today else "cancelled", now, int(old["id"])))
     _insert_deadline(conn, int(request["case_id"]), int(request["id"]), "statutory_response",
                      today, due, mailer.DEADLINE_BASIS)
     reason = str(request["state_reason"] or "")
@@ -323,7 +354,7 @@ def _fx_note(conn, task, payload, outcome, today) -> dict:
 def _fx_more_info(conn, task, payload, outcome, today) -> dict:
     case = _case(conn, task["case_id"])
     if outcome == "declined":
-        if case is not None and not _case_closed(case):
+        if case is not None and drafting.case_is_open(case):
             followup._set_case(conn, case, stage="escalation_ready", reason="other")
         return {"case_stage": "escalation_ready", "reason": "other"}
     return {"deadline": "resumes from today", "resume_on": today.isoformat()}
@@ -409,7 +440,7 @@ def _fx_unknown_outcome(conn, task, payload, outcome, today) -> dict:
                      "WHERE action_key = ?",
                      (f"human:{task_id} confirmed sent", now, action["action_key"]))
     sent = conn.execute("SELECT * FROM requests WHERE id = ?", (int(request["id"]),)).fetchone()
-    if not _case_closed(case):
+    if case is None or drafting.case_is_open(case):
         mailer._open_deadline(conn, sent, receipt_date)
         mailer._move_stage(conn, sent, now)
     return {"request": ref, "request_state": "sent", "receipt_date": receipt_date.isoformat()}
@@ -423,6 +454,15 @@ def _message_row_id(conn, value):
         "SELECT id FROM messages WHERE direction = 'in' AND message_id_hdr = ?",
         (str(value),)).fetchone()
     return None if row is None else int(row["id"])
+
+
+def _internal_message_id(conn, value):
+    """The numeric ``messages.id`` for a stored message reference, else ``None``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    # A string is always a Message-ID header (broker text), never a row id: a spoofed
+    # ``Message-ID: 2`` must not point at another message's row.
+    return _message_row_id(conn, value)
 
 
 def _is_unauth_bounce(payload) -> bool:
@@ -563,6 +603,9 @@ def letter(conn, task_id: int, kind: str) -> dict:
         case = _case(conn, task["case_id"])
         if case is None:
             raise UsageError(f"task {task_id} has no case to write to")
+        if not drafting.case_is_open(case):
+            raise UsageError(f"case {case['ref']} is closed; no {kind} letter will be sent. "
+                             "Dismiss the task instead")
         broker = conn.execute("SELECT * FROM brokers WHERE id = ?", (case["broker_id"],)).fetchone()
         contact = brokers.pick_contact(conn, str(case["broker_id"]))
         if contact is None:
@@ -624,6 +667,9 @@ def cmd_tasks_show(args) -> dict:
         if full:
             data["full_links"] = [str(link["url_full"]) for link in _payload(task).get("links", [])
                                   if isinstance(link, dict) and link.get("url_full")]
+        message_id = _payload(task).get("message_id")
+        if (full or not replysafety.agent_mode()) and message_id is not None:
+            data["reply"] = followup.reply_view(conn, _internal_message_id(conn, message_id))
     finally:
         conn.close()
     if not cli._wants_json(args):
@@ -631,6 +677,14 @@ def cmd_tasks_show(args) -> dict:
         print(json.dumps(data["payload"], indent=2, sort_keys=True))
         for url in data.get("full_links", []):
             print(f"full link: {url}")
+        view = data.get("reply")
+        if view:
+            for key in ("from", "subject", "text"):
+                print(f"reply {key}: {view[key]}")
+            for link in view["links"]:
+                print(f"reply link ({link['verdict']}): {link['url']}")
+            for att in view["attachments"]:
+                print(f"reply attachment: {att['filename']} {att['content_type']} {att['size']} bytes")
         print(f"close: {data['done_command']}")
     return data
 
@@ -695,7 +749,7 @@ def register(subparsers) -> None:
                           parents=[common])
     leaf.add_argument("id", type=int, metavar="ID")
     leaf.add_argument("--full-links", action="store_true", dest="full_links",
-                      help="also print the real link addresses (human only)")
+                      help="same as the person's terminal view of the real reply; asks for the typed phrase")
     leaf.set_defaults(func=cmd_tasks_show, command="tasks show")
 
     leaf = sub.add_parser("done", help="close a task and apply its effect (human only)",

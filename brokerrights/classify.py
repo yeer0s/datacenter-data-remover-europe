@@ -457,7 +457,7 @@ def cmd_explain(args) -> dict:
             "stored_confidence": row["confidence"],
             "stored_needs_review": bool(row["needs_review"]),
             "stored_rule_ids": json.loads(row["rule_ids_json"] or "[]"),
-            "excerpt": row["excerpt"],
+            "excerpt": replysafety.text_for_person(row["excerpt"]),
         }
         if prepared is not None:
             result = classify(prepared)
@@ -465,7 +465,7 @@ def cmd_explain(args) -> dict:
                 "class": result.cls, "confidence": result.confidence, "scores": result.scores,
                 "rule_ids": result.rule_ids, "needs_review": result.needs_review,
                 "lang": result.lang, "flags": sorted(prepared.flags),
-                "excerpt": prepared.excerpt,
+                "excerpt": replysafety.text_for_person(prepared.excerpt),
             })
     finally:
         conn.close()
