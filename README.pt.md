@@ -30,6 +30,15 @@
 
 ---
 
+:fire: ***Novidades*** :fire:
+
+- **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
+- **[Dez 2026]** v0.1.1 — documentação reforçada após revisão adversarial
+- **[Dez 2026]** v0.1.0 — primeira versão pública
+
+---
+
 ## Os seus dados pessoais não são da conta de um corretor
 
 Empresas de pesquisa de pessoas e de listas de marketing guardam o seu nome, moradas e hábitos. O RGPD dá-lhe o direito de perguntar o que guardam (art. 15.º), de pedir o apagamento (art. 17.º) e de se opor (art. 21.º). Fazê-lo à mão para centenas de empresas é a razão por que quase ninguém o faz.

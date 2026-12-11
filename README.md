@@ -33,6 +33,10 @@
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
+- **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
+- **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
+- **[Dec 2026]** v0.1.1 — `docs/PIPELINE.md` hardened after a second-model review
+- **[Dec 2026]** v0.1.0 — first public release
 - **[Dec 2026]** Broker groups (`eu` always on, `international` optional, an `only` list), draft-only erasure on silence with a human release, a human-only `scheduler-setup` that proves a scheduled task may send, and a guided `adchoices` step for the advertising opt-out
 - **[Dec 2026]** An adversarial review by a second model of the pipeline found two blockers and nine majors; the documentation fixes are in, the engine fixes are with the build
 - **[Dec 2026]** Honest status: **never run against a real broker**, legal quotes **not compared with the official texts**, Portuguese wording **not read by a native speaker**

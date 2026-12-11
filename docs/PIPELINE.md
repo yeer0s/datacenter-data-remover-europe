@@ -86,7 +86,7 @@ python -m brokerrights health --json
 python -m brokerrights status --json
 ```
 
-- `version` prints `0.1.0`, exit 0.
+- `version` prints the package version (a number such as `0.2.1`), exit 0.
 - `health --json` prints one JSON object: `{"ok", "command", "exit_code", "data": {"findings": [...]}, "warnings", "human_tasks_open"}`. Each finding has a `code`, a `level` and a `fix`. On a fresh home you will see `H016` (info), `H019` and `H020` (warnings). They are expected before the person has set up the mailbox. Meanings of all codes: `reference/TROUBLESHOOTING.md`.
 - If a finding is `H005` saying a secret is present in your shell, stop and tell the person. Do not look for the secret. (The other H005 text, `BR_SMTP_PASSWORD is not set in this shell`, means your agent flag is missing: see section 2.)
 - Health findings and `reference/TROUBLESHOOTING.md` contain fixes such as "set", "restore", "run `consent`", "run `brokers refresh`". Every one of them is the person's job or forbidden to you (section 0). Report the finding; do not apply the fix. (The packaged `H006` and `H008` text says `brokers refresh`: the real command is `refresh`, and it uses the network.)
