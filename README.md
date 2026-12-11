@@ -110,6 +110,7 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 
 **Pre-release (v0.3.0). Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found the defects below. Fixes are being built and will arrive in a later version.
 
+- **CI is red on Linux and Windows for this version** (the macOS result was not in yet when this was written). One test (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) fails on machines whose clock is set to UTC, as the CI runners are. The fault is in the test: it uses a stale copy of the request whose send time depends on the machine's time zone, so on UTC the reply and the letter get the same timestamp. The engine rule (a reply must arrive strictly after the letter left) is as intended. A corrected test follows in the next version. This diagnosis was made on Windows and has not yet been confirmed by a green run on a UTC machine.
 - The send gate cancels an erasure letter the person released by hand if late data arrives for the access request.
 - The send gate cancels for good an erasure letter that a temporary mailbox failure delayed.
 - On a closed case, `complaint mark-filed` is refused, so a really filed complaint cannot be recorded.
