@@ -8,7 +8,7 @@ All notable changes to Datacenter Data remover Europe. Versions follow [Semantic
 
 Repository commit: the one tagged `v0.3.0`. Engine: product build `56a3e2a`.
 
-**Pre-release. Not for use with a real mailbox yet.** Two independent reviews found no letter that goes out wrongly or early in this version, but they found the defects listed below.
+**Pre-release. Not for use with a real mailbox yet.** Reviews found the defects listed below, including a reminder that can go out wrongly and a complaint pack that can open early.
 
 ### Added
 - **The agent sees no broker text.** One module (`brokerrights/agentview.py`) is the only door: when `BR_AGENT` is set, or stdin or stdout is not a terminal, command output and task payloads carry no excerpt, subject, link, hostname or file name from a broker reply. This replaces the 0.2.x "untrusted text" wrapping as the first layer.
@@ -36,6 +36,7 @@ Repository commit: the one tagged `v0.3.0`. Engine: product build `56a3e2a`.
 - When an objection letter was sent between the access request and its reminder, and the broker then sends data without a reference, the complaint text can still say that no substantive reply was recorded.
 - On a computer whose clock is west of UTC (for example the Azores), a complaint text can show a deadline date one day early.
 - If an accepted extension is followed by a pause for more information, the follow-up window can be cancelled and nothing follows the case up after the new date.
+- After a timely extension notice, a later 'address moved' reply can make the tool send a reminder that wrongly says the legal deadline has ended, and open a complaint pack before the extended date. Fixed in the next version.
 - The send gate cancels an erasure letter the person released by hand if late data arrives for the access request.
 - The send gate cancels for good an erasure letter that a temporary mailbox failure delayed.
 - On a closed case, `complaint mark-filed` is refused, so a really filed complaint cannot be recorded.

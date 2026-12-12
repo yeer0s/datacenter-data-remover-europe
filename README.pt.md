@@ -28,13 +28,13 @@
   <sub><a href="README.md">🇬🇧 Read in English</a></sub>
 </p>
 
-> **Pré-lançamento v0.3.0. Ainda não serve para uma caixa de correio real.** Duas revisões independentes não encontraram nenhuma carta que saia errada ou cedo nesta versão, mas encontraram treze defeitos, listados em [Problemas conhecidos nesta versão](#problemas-conhecidos-nesta-versão).
+> **Pré-lançamento v0.3.0. Ainda não serve para uma caixa de correio real.** As revisões encontraram catorze defeitos nesta versão, incluindo um lembrete que pode sair errado e um pacote de queixa que pode abrir cedo. Estão listados em [Problemas conhecidos nesta versão](#problemas-conhecidos-nesta-versão).
 
 ---
 
 :fire: ***Novidades*** :fire:
 
-- **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, treze defeitos conhecidos listados ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
 - **[Dez 2026]** v0.1.1 — documentação reforçada após revisão adversarial
@@ -90,12 +90,13 @@ python tools/skill_lint.py
 
 ## Problemas conhecidos nesta versão
 
-**Pré-lançamento (v0.3.0). Ainda não serve para uma caixa de correio real.** Duas revisões independentes não encontraram nenhuma carta que saia errada ou cedo nesta versão, mas encontraram os defeitos abaixo. As correções estão a ser feitas e chegam numa versão posterior.
+**Pré-lançamento (v0.3.0). Ainda não serve para uma caixa de correio real.** As revisões encontraram os defeitos abaixo, incluindo um lembrete que pode sair errado e um pacote de queixa que pode abrir cedo. As correções estão a ser feitas e chegam numa versão posterior.
 
 - **O CI está vermelho em Linux e Windows nesta versão** (os trabalhos de macOS não deram resultado: foram cancelados ou não tinham terminado). Um teste (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) falha em máquinas com o relógio em UTC, como os executores de CI. A falha está no teste: usa uma cópia antiga do pedido cuja hora de envio depende do fuso horário da máquina, por isso em UTC a resposta e a carta ficam com a mesma hora. A regra do motor (uma resposta tem de chegar estritamente depois de a carta ter saído) é a pretendida. Um teste corrigido chega na próxima versão. Este diagnóstico foi feito em Windows e ainda não foi confirmado por uma execução verde numa máquina UTC.
 - Quando uma carta de oposição foi enviada entre o pedido de acesso e o respetivo lembrete, e o corretor envia depois dados sem referência, o texto da queixa pode ainda dizer que não foi registada nenhuma resposta substantiva.
 - Num computador com o relógio a oeste de UTC (por exemplo, os Açores), o texto de uma queixa pode mostrar a data de um prazo um dia mais cedo.
 - Se a uma prorrogação aceite se seguir uma pausa para mais informação, a janela de seguimento pode ser cancelada e nada acompanha o caso depois da nova data.
+- Depois de um aviso de prorrogação feito a tempo, uma resposta posterior de «morada alterada» pode fazer a ferramenta enviar um lembrete que diz erradamente que o prazo legal terminou, e abrir um pacote de queixa antes da data prorrogada. Corrigido na próxima versão.
 - A comporta de envio cancela uma carta de apagamento que a pessoa libertou à mão, se chegarem dados tardios para o pedido de acesso.
 - A comporta de envio cancela para sempre uma carta de apagamento que uma falha temporária da caixa de correio atrasou.
 - Num caso fechado, `complaint mark-filed` é recusado, por isso uma queixa realmente apresentada não pode ser registada.
