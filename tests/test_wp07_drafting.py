@@ -699,6 +699,29 @@ class TestDrafting(unittest.TestCase):
         self.assertNotIn("queues exactly the letter you read", text)
         self.assertIn("rendered again when `auto --send` sends it", text)
 
+    def test_fix105_m4_erasure_letter_cites_the_letter_the_broker_received(self):
+        # bounce -> new address -> readdress: the first letter never reached the broker
+        with temp_home():
+            with database() as conn:
+                subject_id = _add_subject(conn)
+                broker_id = _insert_broker(
+                    conn, "d-pt-people-example", "PT People",
+                    "pt-people.example", "PT", "pt", contact="dpo@pt-people.example")
+                case_id = _insert_case(conn, subject_id, broker_id, "BR-B2345672")
+                kw = dict(case_id=case_id, subject_id=subject_id, broker_id=broker_id, language="en")
+                _insert_request(conn, ref="BR-B2345672-01", kind="access", state="bounced",
+                                sent_at="2027-03-05T12:00:00Z", receipt_date="2027-03-05", **kw)
+                erasure = _insert_request(conn, ref="BR-B2345672-03", kind="erasure_objection",
+                                          state="drafted", parent_ref="BR-B2345672-01", round_number=3, **kw)
+                _subject, body = drafting.render(conn, _request_row(conn, erasure), dry=True)
+                self.assertIn("request BR-B2345672-01 of 5 March 2027", body)  # nothing else went out
+                _insert_request(conn, ref="BR-B2345672-02", kind="readdress", state="sent",
+                                parent_ref="BR-B2345672-01", round_number=2,
+                                sent_at="2027-03-09T12:00:00Z", receipt_date="2027-03-09", **kw)
+                _subject, body = drafting.render(conn, _request_row(conn, erasure), dry=True)
+                self.assertIn("request BR-B2345672-02 of 9 March 2027", body)
+                self.assertNotIn("BR-B2345672-01", body)
+
     def test_12_letter_dates_use_month_names_and_pass_the_leak_guard(self):
         # PLAN.md WP07 test 12 (E4, N4, N21).
         with temp_home():

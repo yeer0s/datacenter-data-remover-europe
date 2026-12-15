@@ -34,7 +34,7 @@ Run `python -m brokerrights health --json`. Each finding has a code, a severity 
 | H021 | warn | the advertising opt-out was last run more than 6 months ago (never shown when it was never run) | the human runs `adchoices` again |
 | H022 | warn | the last scheduled send was refused: no valid scheduler proof | the human runs `scheduler-setup`, updates the task line it prints (`BR_HOME`, `BR_SCHEDULER_TOKEN_FILE`) |
 | H023 | warn | an open case has no open deadline, no pending request and no open human task, so nothing would ever follow it up | run `cases show` on each such case; close it only if nothing is left to do, otherwise re-open its deadline; report it as a bug if it happened without your doing |
-| H024 | warn | a response deadline is paused for an ID demand and no `more_info` task is open or done, no ID reply is waiting, so nothing will restart the clock | run `cases show` on the case; today only two things end it: an ID reply (`id_wall_reply`) that is sent, or closing the case with `cases close REF --reason TEXT`. `tasks done` on a dismissed task is refused, and the program creates no new `more_info` task, so there is no task to finish |
+| H024 | warn | a response deadline is paused for an ID demand and no `more_info` task is open or done, no ID reply is waiting, so nothing will restart the clock | run `cases show` on the case; today only two things end it: an ID reply (`id_wall_reply`) that is sent, or closing the case with `cases close REF --reason TEXT`. A case in `complaint_filed` is closed for health and never raises H023 or H024; `cases close` on it is allowed and recorded. `tasks done` on a dismissed task is refused, and the program creates no new `more_info` task, so there is no task to finish |
 
 ## 2. Exit codes
 

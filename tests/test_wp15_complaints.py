@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as _dt
 import hashlib
 import io
 import json
@@ -11,7 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from brokerrights import authorities, cli, db, drafting, followup, legal, paths, receipts, subjects
+from brokerrights import (
+    authorities, cli, clock, complaints, db, drafting, followup, legal, mailer, paths, receipts, routine,
+    subjects)
+from brokerrights.errors import UsageError
 from tests import helpers
 from tests import test_wp13_followup as wp13
 
@@ -258,6 +262,31 @@ class TestComplaints(wp13._FollowupBase):
         self.assertEqual(self._run_cli("complaint", "show", PACK_NAME), 0)
         self.assertEqual(self._run_cli("complaint", "show", "BR-NOPE-silence_access"), 2)
 
+    def test_04c_mark_filed_works_on_a_case_a_reply_already_closed(self):
+        self._escalate()
+        followup.close_case(self.conn, self._case_now(), stage="closed_no_data", reason="reply: no_data")
+        self.assertEqual(self._case_now()["stage"], "closed_no_data")
+        with helpers.human_gate_passes():
+            code = self._run_cli("complaint", "mark-filed", PACK_NAME, "--authority-ref", "CNPD-2")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.conn.execute("SELECT status FROM complaints").fetchone()[0], "filed_by_human")
+        self.assertEqual(self._case_now()["stage"], "complaint_filed")
+        self.assertEqual(len(self._tasks("complaint_filing", "done")), 1)
+        decision = self.conn.execute(
+            "SELECT meta_json FROM receipts WHERE kind = 'human_decision' ORDER BY seq DESC").fetchone()[0]
+        self.assertIn("complaint_mark_filed", decision)
+
+    def test_04d_no_engine_path_can_move_a_closed_case_to_complaint_filed(self):
+        self._escalate()
+        followup.close_case(self.conn, self._case_now(), stage="closed_no_data", reason="reply: no_data")
+        # The engine form (no human_filed) never moves a closed case.
+        self.assertEqual(followup.close_case(self.conn, self._case_now(), stage="complaint_filed", reason=None), 0)
+        self.assertFalse(followup._set_case(self.conn, self._case_now(), stage="complaint_filed"))
+        # The human allowance is narrow: no other stage passes, even with the flag.
+        self.assertFalse(followup._set_case(self.conn, self._case_now(), stage="escalation_ready",
+                                            human_filed=True))
+        self.assertEqual(self._case_now()["stage"], "closed_no_data")
+
     # -- test 5 -----------------------------------------------------------------
     def test_05_a_second_step_builds_no_second_pack(self):
         self._escalate()
@@ -270,6 +299,114 @@ class TestComplaints(wp13._FollowupBase):
         self.assertEqual(len(self._tasks("complaint_filing")), 1)
         self.assertEqual((self._pack() / "index.json").read_bytes(), before)
         self.assertEqual(len(list((self.home / "complaints").iterdir())), 1)
+
+    # -- FIX87 ------------------------------------------------------------------
+    def test_fix87_a_note_never_overwrites_the_reason_or_builds_a_second_pack(self):
+        self._escalate()
+        self._msg("acknowledged", day="2027-04-24")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self._case_now()["stage_reason"], "silence_access")
+        self.assertTrue(followup._set_case(self.conn, self._case_now(), reason="a note"))
+        self.assertEqual(self._case_now()["stage_reason"], "silence_access")
+        self._step("2027-04-25")
+        rows = self.conn.execute("SELECT reason FROM complaints").fetchall()
+        self.assertEqual([r["reason"] for r in rows], ["silence_access"])
+        self.assertEqual(len(list((self.home / "complaints").iterdir())), 1)
+
+    def test_fix87_an_accepted_extension_withdraws_the_silence_pack(self):
+        self._escalate()
+        self.assertEqual(self.conn.execute("SELECT status FROM complaints").fetchone()[0], "ready")
+        self._msg("extension", day="2027-04-01")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self.conn.execute("SELECT status FROM complaints").fetchone()[0], "closed")
+        self.assertEqual(self._case_now()["stage"], "access_sent")
+        self.assertEqual(len(self._tasks("complaint_filing")), 0)
+        self._step("2027-04-26")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM complaints").fetchone()[0], 1)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM complaints WHERE status = 'ready'").fetchone()[0], 0)
+
+    def _withdrawn(self):
+        self._escalate()
+        self._msg("extension", day="2027-04-01")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self.conn.execute("SELECT status FROM complaints").fetchone()[0], "closed")
+
+    def test_fix98_a_withdrawn_pack_does_not_block_the_pack_of_a_new_silence(self):
+        self._withdrawn()
+        self.assertEqual(len(self._tasks("complaint_filing")), 0)
+        self._step("2027-06-10")  # the extended date passed in silence
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
+        rows = self.conn.execute("SELECT status FROM complaints").fetchall()
+        self.assertEqual([r["status"] for r in rows], ["ready"])
+        self.assertEqual(len(self._tasks("complaint_filing")), 1)
+        self.assertTrue((self._pack() / "complaint.txt").is_file())
+
+    def test_fix105_m2_a_rebuilt_pack_keeps_the_withdrawn_pack(self):
+        self._withdrawn()
+        first = self._pack()
+        marker = first / "complaint.txt"
+        old = marker.read_bytes()
+        self._step("2027-06-10")  # the extended date passed in silence: the pack is rebuilt
+        kept = first.with_name(first.name + "-withdrawn-1")
+        self.assertTrue(kept.is_dir(), kept)
+        self.assertEqual((kept / "complaint.txt").read_bytes(), old)
+        self.assertNotEqual(marker.read_bytes(), old)
+        self.assertEqual(self.conn.execute("SELECT pack_dir FROM complaints").fetchone()[0],
+                         f"complaints/{first.name}")
+
+    def test_fix98_mark_filed_works_on_a_pack_an_extension_withdrew(self):
+        self._withdrawn()
+        with helpers.human_gate_passes():
+            code = self._run_cli("complaint", "mark-filed", PACK_NAME, "--authority-ref", "CNPD-3")
+        self.assertEqual(code, 0)
+        row = self.conn.execute("SELECT * FROM complaints").fetchone()
+        self.assertEqual((row["status"], row["authority_ref"]), ("filed_by_human", "CNPD-3"))
+        self.assertEqual(self._case_now()["stage"], "complaint_filed")
+
+    def test_fix110_r16_3_the_kept_withdrawn_pack_can_be_marked_filed(self):
+        self._withdrawn()
+        first = self._pack()
+        self._step("2027-06-10")  # rebuilt: the old folder is kept as -withdrawn-1
+        kept = first.name + "-withdrawn-1"
+        with helpers.human_gate_passes():
+            code = self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-7")
+        self.assertEqual(code, 0)
+        row = self.conn.execute("SELECT * FROM complaints").fetchone()
+        self.assertEqual((row["status"], row["authority_ref"]), ("filed_by_human", "CNPD-7"))
+        self.assertEqual(self._case_now()["stage"], "complaint_filed")
+        self.assertEqual(len(self._tasks("complaint_filing")), 0)
+
+    def test_fix110_r16_3_show_names_the_kept_withdrawn_pack_and_a_stranger_name_is_refused(self):
+        self._withdrawn()
+        first = self._pack()
+        self._step("2027-06-10")
+        kept = first.name + "-withdrawn-1"
+        self.assertEqual(self._run_cli("complaint", "show", kept), 0)
+        self.assertRaises(UsageError, complaints._find, self.conn, first.name + "-withdrawn-9")
+        self.assertRaises(UsageError, complaints._find, self.conn, "nothing-withdrawn-1")
+
+    def _clock_west_of_utc(self):
+        old = clock.LOCAL_TZ
+        clock.LOCAL_TZ = _dt.timezone(_dt.timedelta(hours=-10))
+        self.addCleanup(setattr, clock, "LOCAL_TZ", old)
+
+    def test_fix100_plain_dates_are_not_converted_through_utc_midnight(self):
+        self._clock_west_of_utc()
+        for module in (routine, mailer):
+            self.assertEqual(module._local_date("2027-04-05"), _dt.date(2027, 4, 5), module.__name__)
+            # a real UTC timestamp still moves to the local day
+            self.assertEqual(module._local_date("2027-04-05T03:00:00Z"), _dt.date(2027, 4, 4), module.__name__)
+        self.assertEqual(clock.receipt_date_from_smtp(
+            _dt.datetime(2027, 4, 5, 3, 0, tzinfo=_dt.timezone.utc)), _dt.date(2027, 4, 4))
+
+    def test_fix100_complaint_text_keeps_the_stored_due_date_west_of_utc(self):
+        self._clock_west_of_utc()
+        self._escalate()
+        text = (self._pack() / "complaint.txt").read_text(encoding="utf-8")
+        self.assertIn("5 April 2027", text)
+        self.assertNotIn("4 April 2027", text)
 
 
 if __name__ == "__main__":

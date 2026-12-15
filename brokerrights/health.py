@@ -209,8 +209,8 @@ def _work(conn, today: _dt.date, out: list) -> None:
             "and check BR_HOME and BR_SCHEDULER_TOKEN_FILE in the task"))
 
     silent_ids = [int(row["id"]) for row in conn.execute(
-        "SELECT c.id FROM cases c WHERE c.stage NOT LIKE 'closed%' "
-        "AND c.stage NOT IN ('new', 'complaint_filed', 'escalation_ready') "
+        "SELECT c.id FROM cases c WHERE c.id IN (" + drafting.open_case_ids_sql() + ") "
+        "AND c.stage NOT IN ('new', 'escalation_ready') "
         "AND c.paused_at IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = c.id "
         "AND (r.state IN ('planned', 'drafted', 'sending', 'send_unknown') "
@@ -220,8 +220,9 @@ def _work(conn, today: _dt.date, out: list) -> None:
         # a classified reply (a reviewed one too) that no run has applied yet: the next run follows up (FIX77)
         "AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.case_id = c.id AND x.direction = 'in' "
         "AND x.classification IS NOT NULL AND x.needs_review = 0 AND x.handled_at IS NULL)").fetchall()
-        # An open deadline follows a case up unless its outcome says it is already answered (FIX71).
-        if not any(followup.deadline_outcome(conn, d, today)[0] not in ("met", "answered_late")
+        # An open deadline follows a case up unless its outcome says it is already answered (FIX71), or that an
+        # extended row of the same chain has taken its date over: the chain's current row follows the case (16b-1).
+        if not any(followup.deadline_outcome(conn, d, today)[0] not in ("met", "answered_late", "extended")
                    for d in conn.execute(
                        "SELECT * FROM deadlines WHERE case_id = ? AND status = 'open'",
                        (int(row["id"]),)).fetchall())]
@@ -241,7 +242,7 @@ def _work(conn, today: _dt.date, out: list) -> None:
     marks = ", ".join("?" for _ in followup._RESPONSE_KINDS)
     frozen = sum(1 for row in conn.execute(
         "SELECT d.* FROM deadlines d JOIN cases c ON c.id = d.case_id WHERE d.status = 'open' "
-        "AND d.paused_from IS NOT NULL AND d.kind IN (" + marks + ") AND c.stage NOT LIKE 'closed%' "
+        "AND d.paused_from IS NOT NULL AND d.kind IN (" + marks + ") AND c.id IN (" + drafting.open_case_ids_sql() + ") "
         "AND c.paused_at IS NULL AND NOT EXISTS (SELECT 1 FROM human_tasks t WHERE "
         "t.case_id = d.case_id AND t.kind = 'more_info' AND t.status = 'open') "
         "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = d.case_id "

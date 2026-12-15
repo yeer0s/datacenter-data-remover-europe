@@ -356,7 +356,9 @@ def _fx_more_info(conn, task, payload, outcome, today) -> dict:
     if outcome == "declined":
         if case is not None and drafting.case_is_open(case):
             followup._set_case(conn, case, stage="escalation_ready", reason="other")
-        return {"case_stage": "escalation_ready", "reason": "other"}
+        # Report the stage the case really has (a refused move leaves it where it was).
+        now_case = _case(conn, task["case_id"])
+        return {"case_stage": None if now_case is None else now_case["stage"], "reason": "other"}
     return {"deadline": "resumes from today", "resume_on": today.isoformat()}
 
 
@@ -366,9 +368,9 @@ def _fx_erasure_draft(conn, task, payload, outcome, today) -> dict:
 
 def _resume_after_more_info(conn, task) -> int:
     """Resume the case's paused response deadlines once the task row is ``done``."""
-    if task["case_id"] is None:
-        return 0
-    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    if task["case_id"] is None or not drafting.case_id_is_open(conn, task["case_id"]):
+        return 0  # a closed case moves no deadline (FIX83)
+    marks =", ".join("?" for _ in _RESPONSE_KINDS)
     rows = conn.execute(
         "SELECT * FROM deadlines WHERE case_id = ? AND status = 'open' "
         "AND paused_from IS NOT NULL AND kind IN (" + marks + ") ORDER BY id",
@@ -386,6 +388,8 @@ def _fx_new_address(conn, task, payload, outcome, today) -> dict:
     case = _case(conn, task["case_id"])
     if case is None:
         raise UsageError(f"task {task['id']} has no case to readdress")
+    if not drafting.case_is_open(case):
+        raise UsageError(f"case {case['ref']} is closed; dismiss the task instead")
     broker_id = str(task["broker_id"] or case["broker_id"])
     contact = brokers.pick_contact(conn, broker_id)
     if contact is None:
@@ -418,14 +422,18 @@ def _fx_unknown_outcome(conn, task, payload, outcome, today) -> dict:
     action = _action_for(conn, int(request["id"]))
 
     if outcome == "not_sent":
+        # On a closed case the letter is cancelled, never put back in the send queue (FIX83).
+        closed = not drafting.case_id_is_open(conn, request["case_id"])
         conn.execute(
-            "UPDATE requests SET state = 'drafted', state_reason = ?, updated_at = ? WHERE id = ?",
-            (f"human:{task_id} confirmed not sent", now, int(request["id"])))
+            "UPDATE requests SET state = ?, state_reason = ?, updated_at = ? WHERE id = ?",
+            ("cancelled" if closed else "drafted",
+             f"human:{task_id} confirmed not sent" + ("; case closed" if closed else ""),
+             now, int(request["id"])))
         if action is not None:
             conn.execute("UPDATE actions SET state = 'failed', note = ?, updated_at = ? "
                          "WHERE action_key = ?",
                          (f"human:{task_id} confirmed not sent", now, action["action_key"]))
-        return {"request": ref, "request_state": "drafted"}
+        return {"request": ref, "request_state": "cancelled" if closed else "drafted"}
 
     sent_at = str(payload.get("claim_time") or now)
     receipt_date = routine._local_date(sent_at) or today

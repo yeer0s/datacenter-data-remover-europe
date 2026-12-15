@@ -579,7 +579,14 @@ class DryCopyRemoval(DryRunPurity):
         os.chmod(original, 0o400)
         self.addCleanup(os.chmod, original, 0o600)
         folder = Path(tempfile.mkdtemp(prefix="br-dry-"))
-        self.addCleanup(shutil.rmtree, folder, True)
+
+        def drop():  # R16-4: a read-only file keeps its folder on Windows, so make it writable first
+            for item in folder.glob("*"):
+                os.chmod(item, 0o600)
+            shutil.rmtree(folder, ignore_errors=True)
+            self.assertFalse(folder.exists(), "this test left its br-dry folder in the temp area")
+
+        self.addCleanup(drop)
         try:
             os.link(original, folder / "linked.bin")
         except (OSError, NotImplementedError, AttributeError):

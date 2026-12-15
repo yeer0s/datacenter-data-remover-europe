@@ -90,6 +90,18 @@ def case_is_open(case_or_stage) -> bool:
     return not str(stage).startswith("closed") and str(stage) not in CLOSED_SENDING_STAGES
 
 
+def case_id_is_open(conn, case_id) -> bool:
+    """The one "may a task, deadline move or letter be created for this case id" check (FIX83).
+
+    Reads the CURRENT stage (never a caller's possibly stale row). A missing case id (a task with
+    no case) is open; an id with no row is closed.
+    """
+    if case_id is None:
+        return True
+    row = conn.execute("SELECT stage FROM cases WHERE id = ?", (int(case_id),)).fetchone()
+    return row is not None and case_is_open(row)
+
+
 def open_case_ids_sql(*, and_not_paused=False) -> str:
     """SQL subquery of the ids of open cases (the SQL twin of :func:`case_is_open`)."""
     extra = " AND paused_at IS NULL" if and_not_paused else ""
@@ -478,6 +490,29 @@ def _parent_request(conn, parent_ref):
     ).fetchone()
 
 
+def _delivered_parent(conn, parent):
+    """The letter of the chain the broker actually received (FIX105 m4).
+
+    An erasure letter follows the first letter of its case; when that letter bounced and a ``readdress``
+    letter went to the new address, the broker never saw the first one, so the text cites the last
+    readdress letter that went out.  With no such letter the parent stays as it is.
+    """
+    if parent is None or _row_value(parent, "state", "") == "sent":
+        return parent
+    best, frontier, seen = parent, [_row_value(parent, "ref", "")], set()
+    while frontier:
+        ref = frontier.pop()
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        for row in conn.execute(
+                "SELECT * FROM requests WHERE parent_ref = ? AND kind = 'readdress' ORDER BY id", (ref,)):
+            frontier.append(row["ref"])
+            if row["state"] == "sent":
+                best = row
+    return best
+
+
 def _parent_sent_date(parent) -> _dt.date | None:
     if parent is None:
         return None
@@ -644,6 +679,9 @@ def render(conn, request_row, *, dry: bool) -> tuple[str, str]:
     from_address = config.load_config()["mail"]["from_address"]
     parent_ref = _row_value(request_row, "parent_ref", "") or ""
     parent = _parent_request(conn, parent_ref)
+    if kind == "erasure_objection" and parent is not None:
+        parent = _delivered_parent(conn, parent)
+        parent_ref = _row_value(parent, "ref", "") or parent_ref
 
     parent_sent = _parent_sent_date(parent)
     due = _parent_due_date(conn, parent)

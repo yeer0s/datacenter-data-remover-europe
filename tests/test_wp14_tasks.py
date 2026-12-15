@@ -29,7 +29,7 @@ from brokerrights import (
     tasks,
     util,
 )
-from brokerrights.errors import SafetyRefusal
+from brokerrights.errors import SafetyRefusal, UsageError
 from tests import helpers
 from tests.test_wp13_followup import TestEraseDraft, TestTime, _FollowupBase
 from tools.fakesmtp import FakeSMTP
@@ -763,6 +763,136 @@ class TestAgentSeesNoPersonDataPathsFix26(_FollowupBase):
         code, text = self._cli("tasks", "list")
         self.assertEqual(code, 0, text)
         self.assertIn("draft_path", text)
+
+
+class TestFix83ClosedCaseAndReaddressGate(_FollowupBase):
+    """FIX83: one closed-case helper for every task, deadline move and letter; readdress gate."""
+
+    def _close(self, stage="closed_no_data"):
+        self.conn.execute("UPDATE cases SET stage = ? WHERE id = ?", (stage, self.case["id"]))
+        return self.conn.execute("SELECT * FROM cases WHERE id = ?", (self.case["id"],)).fetchone()
+
+    def _count(self, sql, *args):
+        return int(self.conn.execute(sql, args).fetchone()[0])
+
+    def test_helper_reads_the_current_stage(self):
+        self.assertTrue(drafting.case_id_is_open(self.conn, self.case["id"]))
+        self.assertTrue(drafting.case_id_is_open(self.conn, None))
+        self._close()
+        self.assertFalse(drafting.case_id_is_open(self.conn, self.case["id"]))
+        self._close("complaint_filed")
+        self.assertFalse(drafting.case_id_is_open(self.conn, self.case["id"]))
+
+    def test_resume_after_more_info_moves_no_deadline_on_a_closed_case(self):
+        task = {"case_id": int(self.case["id"])}
+        self.conn.execute("UPDATE deadlines SET paused_from = '2027-04-01T00:00:00Z'")
+        with mock.patch.object(followup, "_resume_date", return_value=_dt_date(2027, 4, 10)), \
+                mock.patch.object(followup, "_resume_one") as resume:
+            self.assertEqual(tasks._resume_after_more_info(self.conn, task), 1)
+            self.assertEqual(resume.call_count, 1)
+            self._close()
+            self.assertEqual(tasks._resume_after_more_info(self.conn, task), 0)
+            self.assertEqual(resume.call_count, 1)
+
+    def test_new_address_task_creates_no_letter_on_a_closed_case(self):
+        task_id = tasks.open_task(self.conn, "new_address", case_id=int(self.case["id"]),
+                                  broker_id="d-pt-people-example", key=ACCESS_REF_83,
+                                  payload={"request_ref": ACCESS_REF_83})
+        self._close()
+        before = self._count("SELECT COUNT(*) FROM requests")
+        task = self.conn.execute("SELECT * FROM human_tasks WHERE id = ?", (task_id,)).fetchone()
+        with self.assertRaises(UsageError):
+            tasks._fx_new_address(self.conn, task, {"request_ref": ACCESS_REF_83}, "readdress",
+                                  _dt_date(2027, 4, 10))
+        self.assertEqual(self._count("SELECT COUNT(*) FROM requests"), before)
+
+    def test_hard_bounce_opens_no_task_on_a_closed_case(self):
+        self.conn.execute("DELETE FROM broker_contacts WHERE id != ?", (self.old_contact,))
+        self._close()
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        self.assertEqual(self._count("SELECT COUNT(*) FROM human_tasks WHERE kind = 'new_address'"), 0)
+
+    def test_hard_bounce_still_opens_the_task_on_an_open_case(self):
+        self.conn.execute("DELETE FROM broker_contacts WHERE id != ?", (self.old_contact,))
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        self.assertEqual(self._count("SELECT COUNT(*) FROM human_tasks WHERE kind = 'new_address'"), 1)
+
+    def test_recipient_check_opens_no_task_on_a_closed_case(self):
+        self._request(self.case, "reminder", "BR-ABCDEFGH-02", ACCESS_REF_83)
+        self.conn.execute("UPDATE requests SET state = 'planned' WHERE ref = 'BR-ABCDEFGH-02'")
+        self.conn.execute("UPDATE broker_contacts SET status = 'dead' WHERE id = ?",
+                          (self.old_contact,))
+        self._close()
+        request = self.conn.execute("SELECT * FROM requests WHERE ref = 'BR-ABCDEFGH-02'").fetchone()
+        with mock.patch.object(brokers, "pick_contact", return_value=None), \
+                mock.patch.object(brokers, "eligible_brokers",
+                                  return_value=[{"id": "d-pt-people-example"}]):
+            mailer._recipient_check(self.conn, self.cfg, request, dry=False)
+        self.assertEqual(self._count("SELECT COUNT(*) FROM human_tasks WHERE kind = 'new_address'"), 0)
+
+    def test_not_sent_cancels_the_letter_on_a_closed_case(self):
+        self.conn.execute("UPDATE requests SET state = 'send_unknown' WHERE id = ?",
+                          (self.request["id"],))
+        task_id = tasks.open_task(self.conn, "unknown_outcome", case_id=int(self.case["id"]),
+                                  broker_id="d-pt-people-example", key=ACCESS_REF_83,
+                                  payload={"request_ref": ACCESS_REF_83})
+        task = self.conn.execute("SELECT * FROM human_tasks WHERE id = ?", (task_id,)).fetchone()
+        self._close()
+        out = tasks._fx_unknown_outcome(self.conn, task, {"request_ref": ACCESS_REF_83},
+                                        "not_sent", _dt_date(2027, 4, 10))
+        self.assertEqual(out["request_state"], "cancelled")
+        self.assertEqual(self.conn.execute("SELECT state FROM requests WHERE id = ?",
+                                           (self.request["id"],)).fetchone()[0], "cancelled")
+
+    def test_insert_planned_plans_no_letter_on_a_closed_case(self):
+        case = self._close()
+        broker = self.conn.execute("SELECT * FROM brokers WHERE id = 'd-pt-people-example'").fetchone()
+        before = self._count("SELECT COUNT(*) FROM requests")
+        self.assertIsNone(routine.insert_planned(
+            self.conn, case_row=case, broker_row=broker, kind="readdress",
+            parent_ref=ACCESS_REF_83, contact_id=self.old_contact, dry=False))
+        self.assertEqual(self._count("SELECT COUNT(*) FROM requests"), before)
+
+    def test_more_info_declined_reports_the_stage_the_case_really_has(self):
+        self._close("complaint_filed")
+        task = {"case_id": int(self.case["id"])}
+        out = tasks._fx_more_info(self.conn, task, {}, "declined", _dt_date(2027, 4, 10))
+        self.assertEqual(out["case_stage"], "complaint_filed")
+
+    def _reminder_and_readdress(self):
+        self._request(self.case, "reminder", "BR-ABCDEFGH-02", ACCESS_REF_83)
+        self._request(self.case, "readdress", "BR-ABCDEFGH-03", "BR-ABCDEFGH-02")
+        self._request(self.case, "readdress", "BR-ABCDEFGH-04", ACCESS_REF_83)
+        get = lambda ref: self.conn.execute("SELECT * FROM requests WHERE ref = ?", (ref,)).fetchone()
+        return get("BR-ABCDEFGH-02"), get("BR-ABCDEFGH-03"), get("BR-ABCDEFGH-04")
+
+    def test_readdress_of_a_reminder_inherits_the_reminder_gate(self):
+        reminder, readdress, plain = self._reminder_and_readdress()
+        early = _dt_date(2027, 4, 6)  # the response date is 5 April: the grace has not run out
+        gate = mailer.silence_gate(self.conn, reminder, early)
+        self.assertEqual(gate[0], "held", gate)
+        self.assertEqual(mailer.silence_gate(self.conn, readdress, early), gate)
+        # a readdress of an ordinary letter is not silence-kind
+        self.assertIsNone(mailer.silence_gate(self.conn, plain, early))
+
+    def test_readdress_of_a_reminder_goes_once_the_reminder_may_go(self):
+        reminder, readdress, _plain = self._reminder_and_readdress()
+        late = _dt_date(2027, 4, 10)
+        self.assertIsNone(mailer.silence_gate(self.conn, reminder, late))
+        self.assertIsNone(mailer.silence_gate(self.conn, readdress, late))
+
+    def test_readdress_of_a_reminder_is_cancelled_when_the_parent_was_answered(self):
+        reminder, readdress, _plain = self._reminder_and_readdress()
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-06T15:00:00Z' WHERE ref = ?",
+                          (ACCESS_REF_83,))
+        self._msg("data_provided", day="2027-04-03")
+        late = _dt_date(2027, 4, 10)
+        self.assertEqual(mailer.silence_gate(self.conn, reminder, late)[0], "cancelled")
+        self.assertEqual(mailer.silence_gate(self.conn, readdress, late)[0], "cancelled")
+
+
+ACCESS_REF_83 = "BR-ABCDEFGH-01"
+_dt_date = __import__("datetime").date
 
 
 if __name__ == "__main__":  # pragma: no cover

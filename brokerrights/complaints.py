@@ -16,6 +16,7 @@ import csv
 import io
 import json
 import logging
+import re
 import string
 from pathlib import Path
 
@@ -173,8 +174,8 @@ def _facts(conn, case, requests, lang: str, today=None) -> str:
                 ref=deadline["request_ref"] or str(case["ref"]), kind=kind,
                 since=drafting.format_date(since, lang) if since else str(deadline["paused_from"]))))
             continue
-        # No text says a limit "ended" on a date after its own date (FIX71).
-        ahead = status == "extended" and due is not None and due > (today or util.today_local())
+        # No text says a limit "ended" on a date after today, whatever its outcome (FIX71, FIX83).
+        ahead = due is not None and due > (today or util.today_local())
         dated.append((str(deadline["due_date"]), 2, words["deadline_ahead" if ahead else "deadline"].format(
             ref=deadline["request_ref"] or str(case["ref"]), kind=kind,
             due=drafting.format_date(due, lang) if due else str(deadline["due_date"]), outcome=outcome)))
@@ -291,6 +292,16 @@ def build_pack(conn, case, authority) -> Path:
     lang = _complaint_language(conn, authority)
     today = util.today_local()  # one date for the text and the timeline: they cannot disagree
 
+    if pack.exists() and conn.execute(
+            "SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? AND status = 'closed'",
+            (int(case["id"]), reason)).fetchone() is not None:
+        # a new silence rebuilds the pack an extension withdrew: the withdrawn pack may already be filed
+        # outside the tool, so its folder is kept under its own name, never overwritten (FIX105 m2)
+        n = 1
+        while pack.with_name(f"{name}-withdrawn-{n}").exists():
+            n += 1
+        pack.rename(pack.with_name(f"{name}-withdrawn-{n}"))
+
     util.atomic_write(pack / "complaint.txt",
                       _render_text(conn, case, authority, requests, subject, lang,
                                    today).encode("utf-8"))
@@ -305,11 +316,21 @@ def build_pack(conn, case, authority) -> Path:
     now = util.utcnow_iso()
     pack_dir = f"complaints/{name}"
     with _transaction(conn):
-        cursor = conn.execute(
-            "INSERT INTO complaints (case_id, authority_code, reason, pack_dir, pack_sha256, status, "
-            "created_at) VALUES (?, ?, ?, ?, ?, 'ready', ?)",
-            (int(case["id"]), authority["code"], reason, pack_dir, pack_sha256, now))
-        complaint_id = int(cursor.lastrowid)
+        withdrawn = conn.execute(
+            "SELECT id FROM complaints WHERE case_id = ? AND reason = ? AND status = 'closed'",
+            (int(case["id"]), reason)).fetchone()
+        if withdrawn is not None:  # a new silence reopens the pack an extension withdrew (FIX98)
+            complaint_id = int(withdrawn["id"])
+            conn.execute(
+                "UPDATE complaints SET authority_code = ?, pack_dir = ?, pack_sha256 = ?, "
+                "status = 'ready', created_at = ? WHERE id = ?",
+                (authority["code"], pack_dir, pack_sha256, now, complaint_id))
+        else:
+            cursor = conn.execute(
+                "INSERT INTO complaints (case_id, authority_code, reason, pack_dir, pack_sha256, "
+                "status, created_at) VALUES (?, ?, ?, ?, ?, 'ready', ?)",
+                (int(case["id"]), authority["code"], reason, pack_dir, pack_sha256, now))
+            complaint_id = int(cursor.lastrowid)
         receipts.store(
             conn, "complaint_pack", index,
             {"case_ref": str(case["ref"]), "reason": reason, "authority": authority["code"],
@@ -352,9 +373,9 @@ def build_ready(ctx) -> dict:
     cases = conn.execute("SELECT * FROM cases WHERE stage = 'escalation_ready' ORDER BY id").fetchall()
     for case in cases:
         reason = _reason(case)
-        if conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND reason = ?",
-                        (int(case["id"]), reason)).fetchone():
-            continue
+        if conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? "
+                        "AND status != 'closed'", (int(case["id"]), reason)).fetchone():
+            continue  # a withdrawn (closed) pack never blocks the pack of a new silence (FIX98)
         subject = conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()
         authority = authorities.for_subject(conn, subject)
         if authority is None:
@@ -401,10 +422,22 @@ def _summary(row) -> dict:
 _SELECT = "SELECT p.*, c.ref AS case_ref FROM complaints p JOIN cases c ON c.id = p.case_id"
 
 
+_WITHDRAWN = re.compile(r"^(?P<base>.+)-withdrawn-[0-9]+$")
+
+
 def _find(conn, ref):
-    for row in conn.execute(_SELECT + " ORDER BY p.id").fetchall():
+    rows = conn.execute(_SELECT + " ORDER BY p.id").fetchall()
+    for row in rows:
         if Path(row["pack_dir"]).name == ref:
             return row
+    # A pack an extension withdrew is kept under ``<name>-withdrawn-N`` (FIX105) and its row now
+    # belongs to the pack of the new silence: the kept name resolves to that row, so a person who
+    # filed the kept pack can still record it (R16-3).
+    kept = _WITHDRAWN.match(ref)
+    if kept is not None and (paths.home() / "complaints" / ref).is_dir():
+        for row in rows:
+            if Path(row["pack_dir"]).name == kept.group("base"):
+                return row
     raise UsageError(f"no complaint {ref!r}")
 
 
@@ -430,6 +463,8 @@ def cmd_show(args) -> dict:
         row = _find(conn, args.ref)
         authority = conn.execute("SELECT * FROM authorities WHERE code = ?", (row["authority_code"],)).fetchone()
         data = _summary(row)
+        if data["ref"] != args.ref:  # the kept withdrawn folder, not the pack of the new silence
+            data.update(ref=args.ref, pack_dir=f"complaints/{args.ref}", status="withdrawn")
         data["authority_name"] = authority["name"]
         data["complaint_url"] = authority["complaint_url"]
         data["postal_address"] = authority["postal_address"]
@@ -454,18 +489,15 @@ def cmd_mark_filed(args) -> dict:
     conn = _connect()
     try:
         row = _find(conn, args.ref)
-        if row["status"] != "ready":
+        if row["status"] not in ("ready", "closed"):  # a withdrawn pack the person filed is filed
             raise UsageError(f"complaint {args.ref} is {row['status']}, not ready")
         case = conn.execute("SELECT * FROM cases WHERE id = ?", (row["case_id"],)).fetchone()
-        if not drafting.case_is_open(case):
-            raise UsageError(f"case {case['ref']} is already closed ({case['stage']}); "
-                             "a closed case never moves")
         now = util.utcnow_iso()
         with db.transaction(conn):
             conn.execute(
                 "UPDATE complaints SET status = 'filed_by_human', authority_ref = ?, filed_at = ? WHERE id = ?",
                 (authority_ref, now, int(row["id"])))
-            followup.close_case(conn, case, stage="complaint_filed", reason=None,
+            followup.close_case(conn, case, stage="complaint_filed", reason=None, human_filed=True,
                                 cancel_reason="cancelled: complaint filed; nothing automatic goes to the broker")
             conn.execute(
                 "UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? "

@@ -129,16 +129,25 @@ def _subject_label(conn, subject_id) -> str:
 
 
 def _local_date(value) -> _dt.date | None:
-    """Turn a stored UTC ISO timestamp into its local calendar date."""
+    """Turn a stored UTC ISO timestamp into its local calendar date.
+
+    A plain ``YYYY-MM-DD`` value is already a local date: it is never converted (FIX100).
+    """
     if not value:
         return None
+    text = str(value).strip()
+    if len(text) == 10:
+        try:
+            return _dt.date.fromisoformat(text)
+        except ValueError:
+            return None
     try:
-        when = _dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        when = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=_dt.timezone.utc)
-    return when.astimezone().date()
+    return when.astimezone(clock.LOCAL_TZ).date()
 
 
 def _open_task(conn, kind, *, case_id, broker_id, task_key, payload, now) -> None:
@@ -691,29 +700,50 @@ def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
     if case is None or not drafting.case_is_open(case):
         return "cancelled", "the case is closed"
     kind, parent_ref = request["kind"], str(request["parent_ref"] or "")
-    if not parent_ref or kind not in ("reminder", "erasure_objection"):
+    if not parent_ref or kind not in ("reminder", "erasure_objection", "readdress"):
         return None
     parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
                           (parent_ref, request["case_id"])).fetchone()
     if parent is None:
         return None
+    if kind == "readdress":
+        # DECIDED (FIX83): a readdress letter INHERITS its parent's gate. The re-send of a
+        # reminder exists because of silence, so it goes only when its reminder would; a
+        # readdress of any other letter is not silence-kind and goes freely.
+        if parent["kind"] != "reminder" or not str(parent["parent_ref"] or ""):
+            return None
+        kind, parent_ref = "reminder", str(parent["parent_ref"])
+        parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (parent_ref, request["case_id"])).fetchone()
+        if parent is None:
+            return None
     if kind == "erasure_objection":
+        def _root_of(ref):  # keyed on the chain root, whatever ref the row carries (FIX92)
+            row = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                               (ref, request["case_id"])).fetchone()
+            return None if row is None else int(followup._chain_root(conn, row)["id"])
+        root_id = _root_of(parent_ref)
         silent = any(
-            json.loads(row["detail_json"] or "{}").get("request_ref") == parent_ref
+            (lambda detail: (detail.get("request_ref") == parent_ref
+                             or (root_id is not None
+                                 and _root_of(detail.get("request_ref")) == root_id))
+             and not detail.get("data_driven"))(json.loads(row["detail_json"] or "{}"))
             for row in conn.execute(
                 "SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence'",
                 (request["case_id"],)).fetchall())
         if not silent:
-            return None  # planned on a reply, not on silence
+            return None  # planned on a reply, or data-driven since (FIX82): not silence
     verdict, reason = followup.silence_verdict(conn, parent, today)
     if verdict == "obsolete":
         return "cancelled", reason
     if verdict == "early":
         return "held", reason
     if kind == "erasure_objection":
-        reminder = conn.execute(
-            "SELECT id FROM requests WHERE case_id = ? AND kind = 'reminder' AND parent_ref = ? "
-            "AND state != 'cancelled' ORDER BY id DESC", (request["case_id"], parent_ref)).fetchone()
+        reminder = next(
+            (row for row in conn.execute(
+                "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' "
+                "AND state != 'cancelled' ORDER BY id DESC", (request["case_id"],)).fetchall()
+             if int(followup._chain_root(conn, row)["id"]) == int(followup._chain_root(conn, parent)["id"])), None)
         window = None if reminder is None else conn.execute(
             "SELECT due_date FROM deadlines WHERE request_id = ? AND kind = 'reminder_window' "
             "AND status != 'cancelled' ORDER BY id DESC", (int(reminder["id"]),)).fetchone()
@@ -787,18 +817,19 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
             from . import followup  # lazy: followup imports routine, which imports this module
 
             followup._set_case(conn, {"id": request["case_id"]}, stage="needs_address")
-            _open_task(
-                conn,
-                "new_address",
-                case_id=request["case_id"],
-                broker_id=request["broker_id"],
-                task_key=request["ref"],
-                payload={
-                    "request_ref": request["ref"],
-                    "broker_id": request["broker_id"],
-                },
-                now=now,
-            )
+            if drafting.case_id_is_open(conn, request["case_id"]):  # none on a closed case (FIX83)
+                _open_task(
+                    conn,
+                    "new_address",
+                    case_id=request["case_id"],
+                    broker_id=request["broker_id"],
+                    task_key=request["ref"],
+                    payload={
+                        "request_ref": request["ref"],
+                        "broker_id": request["broker_id"],
+                    },
+                    now=now,
+                )
         logger.info("request %s cancelled: no active contact", request["ref"])
         return "cancelled"
 
@@ -910,6 +941,18 @@ def _record_result(conn, request, result: SendResult, message_row_id, *, now) ->
                 "WHERE id = ?",
                 (code, response, message_row_id),
             )
+            # The last allowed attempt failed: nothing retries this letter any more, so a
+            # person must decide (FIX89, I5/I11); otherwise the case would be silent.
+            tries = conn.execute("SELECT attempts FROM requests WHERE id = ?",
+                                 (request["id"],)).fetchone()
+            if tries is not None and int(tries["attempts"]) >= MAX_TEMPFAIL_ATTEMPTS:
+                _open_task(
+                    conn, "dead_address", case_id=request["case_id"],
+                    broker_id=request["broker_id"], task_key=str(request["ref"]),
+                    payload={"request_ref": request["ref"], "contact_id": request["contact_id"],
+                             "reason": f"tempfail {code} on every one of "
+                                       f"{MAX_TEMPFAIL_ATTEMPTS} attempts"},
+                    now=stamp)
 
     elif result.status == "auth_failed":
         with db.transaction(conn):
@@ -1148,8 +1191,25 @@ def send_drafted(
             if request is None:
                 continue
 
-            # -- step 2a: recipient re-check (real and dry runs) ------------
+            # -- step 2a: the silence gate runs FIRST, so an obsolete letter never reaches the
+            # recipient check (which could open a new_address task for it) (FIX83).
             broker_label = request["broker_id"]
+            gate = silence_gate(conn, request)
+            if gate is not None:
+                action, why = gate
+                if action == "cancelled" and not dry:
+                    with db.transaction(conn):
+                        _cancel_request(conn, request, f"send gate: {why}", util.utcnow_iso())
+                    result["cancelled"] += 1
+                    result["warnings"].append(f"cancelled {request['ref']}: {why}")
+                else:  # held, or a dry run, which never cancels
+                    result["skipped"] += 1
+                    result["warnings"].append(
+                        f"{'would cancel' if action == 'cancelled' else 'held'} "
+                        f"{request['ref']}: {why}")
+                continue
+
+            # -- step 2a: recipient re-check (real and dry runs) ------------
             try:
                 outcome = _recipient_check(conn, cfg, request, dry=dry)
             except UsageError as exc:
@@ -1177,21 +1237,6 @@ def send_drafted(
                     f"cancelled {broker_label}: not eligible at send time"
                 )
                 result["cancelled"] += 1
-                continue
-
-            gate = silence_gate(conn, request)
-            if gate is not None:
-                action, why = gate
-                if action == "cancelled" and not dry:
-                    with db.transaction(conn):
-                        _cancel_request(conn, request, f"send gate: {why}", util.utcnow_iso())
-                    result["cancelled"] += 1
-                    result["warnings"].append(f"cancelled {request['ref']}: {why}")
-                else:  # held, or a dry run, which never cancels
-                    result["skipped"] += 1
-                    result["warnings"].append(
-                        f"{'would cancel' if action == 'cancelled' else 'held'} "
-                        f"{request['ref']}: {why}")
                 continue
 
             would_readdress = outcome == "would_readdress"

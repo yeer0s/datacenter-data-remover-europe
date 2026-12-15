@@ -613,6 +613,21 @@ class TestHealth(unittest.TestCase):
         self.conn.execute("UPDATE human_tasks SET status = 'done', done_at = ?", (now,))
         self.assertNotIn("H024", self._health()[1])  # done: the next run resumes the deadline
 
+    def test_fix85_h024_and_h023_use_the_open_case_predicate_so_a_filed_case_raises_neither(self):
+        case = self._silent_case("access_sent", "BR-SILENT09")
+        self._request(case, "access", "sent", "BR-SILENT09-01")
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, "
+            "paused_from, status, created_at, updated_at) VALUES (?, (SELECT id FROM requests "
+            "WHERE ref = 'BR-SILENT09-01'), 'statutory_response', '2027-03-01', '2027-04-01', "
+            "'law', '2027-03-20', 'open', ?, ?)", (case, now, now))
+        self.assertIn("H024", self._health()[1])
+        self.conn.execute("UPDATE cases SET stage = 'complaint_filed'")
+        found = self._health()[1]
+        self.assertNotIn("H024", found)
+        self.assertNotIn("H023", found)
+
     def test_fix74_h024_is_silent_while_an_id_reply_awaits_its_tempfail_retry(self):
         case = self._silent_case("access_sent", "BR-SILENT08")
         self._request(case, "access", "sent", "BR-SILENT08-01")

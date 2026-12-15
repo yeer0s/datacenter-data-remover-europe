@@ -28,13 +28,14 @@
   <sub><a href="README.pt.md">🇵🇹 Ler em português</a></sub>
 </p>
 
-> **Pre-release v0.3.0. Not for use with a real mailbox yet.** Reviews found fourteen defects in this version, including a reminder that can go out wrongly and a complaint pack that can open early. They are listed in [Known issues in this version](#known-issues-in-this-version).
+> **Pre-release (v0.3.1). Not for use with a real mailbox yet. Testing with a real mailbox has never been done.** Open defects are listed in [Known issues in this version](#known-issues-in-this-version).
 
 ---
 
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
+- **[Dec 2026]** v0.3.1 (pre-release) — fixes for the fourteen defects listed for v0.3.0, six open items listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, fourteen known defects listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
@@ -108,25 +109,16 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 
 ## Known issues in this version
 
-**Pre-release (v0.3.0). Not for use with a real mailbox yet.** Reviews found the defects below, including a reminder that can go out wrongly and a complaint pack that can open early. Fixes are being built and will arrive in a later version.
+**Pre-release (v0.3.1). Not for use with a real mailbox yet. Testing with a real mailbox has never been done.** The defects listed for v0.3.0 have fixes in this version ([changelog](CHANGELOG.md)). These are open:
 
-- **CI is red on Linux and Windows for this version** (the macOS jobs gave no result: they were cancelled or had not finished). One test (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) fails on machines whose clock is set to UTC, as the CI runners are. The fault is in the test: it uses a stale copy of the request whose send time depends on the machine's time zone, so on UTC the reply and the letter get the same timestamp. The engine rule (a reply must arrive strictly after the letter left) is as intended. A corrected test follows in the next version. This diagnosis was made on Windows and has not yet been confirmed by a green run on a UTC machine.
-- When an objection letter was sent between the access request and its reminder, and the broker then sends data without a reference, the complaint text can still say that no substantive reply was recorded.
-- On a computer whose clock is west of UTC (for example the Azores), a complaint text can show a deadline date one day early.
-- If an accepted extension is followed by a pause for more information, the follow-up window can be cancelled and nothing follows the case up after the new date.
-- After a timely extension notice, a later 'address moved' reply can make the tool send a reminder that wrongly says the legal deadline has ended, and open a complaint pack before the extended date. Fixed in the next version.
-- The send gate cancels an erasure letter the person released by hand if late data arrives for the access request.
-- The send gate cancels for good an erasure letter that a temporary mailbox failure delayed.
-- On a closed case, `complaint mark-filed` is refused, so a really filed complaint cannot be recorded.
-- `cases close` is refused on a case with a filed complaint, so one health warning (H024) never clears.
-- A reply without a reference, arriving before the erasure letter, can mark the erasure deadline as met.
-- Data sent in reply to the reminder plans no erasure; the case stalls.
-- A note-only stage change can build a second "other" complaint pack.
-- After a reminder was sent, an extension reviewed late leaves the case with no follow-up.
-- A silence-planned erasure is cancelled for good when data arrives late.
-- The automated model test is weak: it rarely reaches the filed-complaint, extension and gate-cancel states.
+- A "we moved" reply that arrives within about two days of the access request (or around the extended date) can cause two reminders for one request on the same day.
+- A reply to the erasure letter that is reviewed late can leave a complaint pack saying that no reply was recorded.
+- A reply that arrives just after a reminder window ends can leave that window marked cancelled instead of missed, and the refusal text then says the time limit was cancelled.
+- `complaint mark-filed` or `complaint show` used with the name of a withdrawn pack applies to the rebuilt pack.
+- A cosmetic date-window item (m6, recorded in `reference/OPERATIONS.md` section 10): when an extension reopens a reminder window, the old missed row is re-opened instead of a new one being created.
+- A home folder written by an earlier unreleased build, in the middle of a case in a readdress chain, is not migrated. No published release wrote such a home.
 
-**Never run by anyone:** a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside test homes, POSIX file-mode tests, legal quotes against official sources, a native read of `README.pt.md`.
+**Never run by anyone:** a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
 
 ## ⚠️ Not legal advice, and not yet field-tested
 

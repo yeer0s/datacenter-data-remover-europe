@@ -28,12 +28,13 @@
   <sub><a href="README.md">🇬🇧 Read in English</a></sub>
 </p>
 
-> **Pré-lançamento v0.3.0. Ainda não serve para uma caixa de correio real.** As revisões encontraram catorze defeitos nesta versão, incluindo um lembrete que pode sair errado e um pacote de queixa que pode abrir cedo. Estão listados em [Problemas conhecidos nesta versão](#problemas-conhecidos-nesta-versão).
+> **Pré-lançamento (v0.3.1). Ainda não serve para uma caixa de correio real. Nunca foi testado com uma caixa de correio real.** Os defeitos em aberto estão em [Problemas conhecidos nesta versão](#problemas-conhecidos-nesta-versão).
 
 ---
 
 :fire: ***Novidades*** :fire:
 
+- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, seis pontos em aberto listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
@@ -90,25 +91,16 @@ python tools/skill_lint.py
 
 ## Problemas conhecidos nesta versão
 
-**Pré-lançamento (v0.3.0). Ainda não serve para uma caixa de correio real.** As revisões encontraram os defeitos abaixo, incluindo um lembrete que pode sair errado e um pacote de queixa que pode abrir cedo. As correções estão a ser feitas e chegam numa versão posterior.
+**Pré-lançamento (v0.3.1). Ainda não serve para uma caixa de correio real. Nunca foi testado com uma caixa de correio real.** Os defeitos listados na v0.3.0 têm correção nesta versão ([changelog](CHANGELOG.md)). Continuam em aberto:
 
-- **O CI está vermelho em Linux e Windows nesta versão** (os trabalhos de macOS não deram resultado: foram cancelados ou não tinham terminado). Um teste (`test_fix73_a_late_access_reply_does_not_answer_the_erasure_request`) falha em máquinas com o relógio em UTC, como os executores de CI. A falha está no teste: usa uma cópia antiga do pedido cuja hora de envio depende do fuso horário da máquina, por isso em UTC a resposta e a carta ficam com a mesma hora. A regra do motor (uma resposta tem de chegar estritamente depois de a carta ter saído) é a pretendida. Um teste corrigido chega na próxima versão. Este diagnóstico foi feito em Windows e ainda não foi confirmado por uma execução verde numa máquina UTC.
-- Quando uma carta de oposição foi enviada entre o pedido de acesso e o respetivo lembrete, e o corretor envia depois dados sem referência, o texto da queixa pode ainda dizer que não foi registada nenhuma resposta substantiva.
-- Num computador com o relógio a oeste de UTC (por exemplo, os Açores), o texto de uma queixa pode mostrar a data de um prazo um dia mais cedo.
-- Se a uma prorrogação aceite se seguir uma pausa para mais informação, a janela de seguimento pode ser cancelada e nada acompanha o caso depois da nova data.
-- Depois de um aviso de prorrogação feito a tempo, uma resposta posterior de «morada alterada» pode fazer a ferramenta enviar um lembrete que diz erradamente que o prazo legal terminou, e abrir um pacote de queixa antes da data prorrogada. Corrigido na próxima versão.
-- A comporta de envio cancela uma carta de apagamento que a pessoa libertou à mão, se chegarem dados tardios para o pedido de acesso.
-- A comporta de envio cancela para sempre uma carta de apagamento que uma falha temporária da caixa de correio atrasou.
-- Num caso fechado, `complaint mark-filed` é recusado, por isso uma queixa realmente apresentada não pode ser registada.
-- `cases close` é recusado num caso com queixa apresentada, por isso um aviso de saúde (H024) nunca desaparece.
-- Uma resposta sem referência, que chegue antes da carta de apagamento, pode marcar o prazo de apagamento como cumprido.
-- Dados enviados em resposta ao lembrete não planeiam nenhum apagamento; o caso fica parado.
-- Uma mudança de fase só com nota pode criar um segundo pacote de queixa «outro».
-- Depois de enviado um lembrete, uma prorrogação revista tarde deixa o caso sem seguimento.
-- Um apagamento planeado por silêncio é cancelado para sempre quando chegam dados tardios.
-- O teste automático de modelo é fraco: raramente chega aos estados de queixa apresentada, prorrogação e cancelamento pela comporta.
+- Uma resposta «mudámos de morada» que chegue a cerca de dois dias do pedido de acesso (ou perto da data prorrogada) pode provocar dois lembretes para o mesmo pedido no mesmo dia.
+- Uma resposta à carta de apagamento revista tarde pode deixar um pacote de queixa a dizer que não foi registada nenhuma resposta.
+- Uma resposta que chegue logo depois do fim de uma janela de lembrete pode deixar essa janela marcada como cancelada em vez de falhada, e o texto de recusa diz então que o prazo foi cancelado.
+- `complaint mark-filed` ou `complaint show` usado com o nome de um pacote retirado aplica-se ao pacote reconstruído.
+- Um pormenor cosmético de janela de datas (m6, registado em `reference/OPERATIONS.md`, secção 10): quando uma prorrogação reabre uma janela de lembrete, a linha antiga falhada é reaberta em vez de se criar uma nova.
+- Uma pasta de dados escrita por uma versão anterior não publicada, a meio de um caso numa cadeia de reendereçamento, não é migrada. Nenhuma versão publicada escreveu uma pasta assim.
 
-**Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de casas de teste, testes de modos de ficheiro POSIX, citações legais contra as fontes oficiais, uma leitura nativa de `README.pt.md`.
+**Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de pastas temporárias, os modos de ficheiro POSIX localmente, as citações legais contra os textos oficiais, uma leitura nativa de `README.pt.md`.
 
 ## ⚠️ Não é aconselhamento jurídico, e ainda não foi testado no terreno
 

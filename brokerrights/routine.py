@@ -41,6 +41,7 @@ from typing import Any
 
 from . import (
     brokers,
+    clock,
     config,
     consent,
     db,
@@ -132,16 +133,25 @@ class _RollbackException(Exception):
 
 
 def _local_date(value) -> _dt.date | None:
-    """Turn a stored UTC ISO timestamp into its local calendar date."""
+    """Turn a stored UTC ISO timestamp into its local calendar date.
+
+    A plain ``YYYY-MM-DD`` value is already a local date: it is never converted (FIX100).
+    """
     if not value:
         return None
+    text = str(value).strip()
+    if len(text) == 10:
+        try:
+            return _dt.date.fromisoformat(text)
+        except ValueError:
+            return None
     try:
-        when = _dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        when = _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=_dt.timezone.utc)
-    return when.astimezone().date()
+    return when.astimezone(clock.LOCAL_TZ).date()
 
 
 def _resolve(target):
@@ -209,6 +219,8 @@ def insert_planned(
     """
     case_id = int(case_row["id"])
     case_ref = str(case_row["ref"])
+    if not drafting.case_id_is_open(conn, case_id):
+        return None  # no letter is planned on a closed case (FIX83)
     next_sequence = (
         int(
             conn.execute(

@@ -4,7 +4,40 @@ All notable changes to Datacenter Data remover Europe. Versions follow [Semantic
 
 **Pre-1.0, and never run against a real broker.** Every version below was tested only against a fake local mail server. Nothing has been sent to a real data broker, the legal quotes were not compared with the official texts, and the Portuguese wording has not been read by a native speaker. Each entry lists the known issues that version had, as found by later reviews.
 
+## [0.3.1] — 2026-12-15 (pre-release)
+
+Repository commit: the one tagged `v0.3.1`. Engine: product build `d387319`, plus the version number set to 0.3.1.
+
+**Pre-release (v0.3.1). Not for use with a real mailbox yet. Testing with a real mailbox has never been done.**
+
+### Fixed
+- The send gate no longer cancels an erasure letter the person released by hand, or one delayed by a temporary mailbox failure, when data arrives late. (`test_fix82_a_released_erasure_is_not_cancelled_by_the_silence_gate`, `test_fix82_late_data_does_not_cancel_a_tempfailed_erasure`)
+- A silence-planned erasure is no longer cancelled for good when data arrives late. (`test_fix82_late_data_makes_the_planned_erasure_data_driven_and_it_is_sent`)
+- `complaint mark-filed` works on a closed case. (`test_04c_mark_filed_works_on_a_case_a_reply_already_closed`)
+- A case with a filed complaint no longer leaves health warning H024 stuck. (`test_fix85_h024_and_h023_use_the_open_case_predicate_so_a_filed_case_raises_neither`)
+- A reply without a reference that arrives before the erasure letter no longer marks the erasure deadline as met. (`test_fix81_an_unlinked_data_reply_before_the_erasure_letter_never_meets_its_deadline`)
+- Data sent in reply to the reminder now plans the erasure. (`test_fix86_data_in_reply_to_the_reminder_plans_the_erasure`)
+- A note-only stage change no longer builds a second complaint pack. (`test_fix87_a_note_never_overwrites_the_reason_or_builds_a_second_pack`)
+- A reminder followed by a late-reviewed extension still escalates. (`test_fix80_a_sent_reminder_still_escalates_after_a_late_reviewed_extension`)
+- An unreferenced data reply after an objection letter is credited to the access request in the complaint text. (`test_e2_effects_and_complaint_text_credit_an_unlinked_reply_to_the_same_request`)
+- Complaint dates are no longer one day early west of UTC. (`test_fix100_complaint_text_keeps_the_stored_due_date_west_of_utc`)
+- An extension followed by a pause keeps a follow-up window. (`test_b_a_later_pause_that_moves_the_extended_date_moves_the_window_too`)
+- A "moved" reply after a timely extension no longer sends an early reminder. (`test_16b_1_a_readdress_letter_made_after_an_extension_gets_no_early_reminder`)
+- The model test now fails if filed, extension or gate-cancel states are reached in under 2% of random sequences. (`test_every_key_state_is_reached_in_at_least_two_percent_of_the_sequences`)
+- The test that failed on UTC-clock machines in 0.3.0 is corrected (CI had not run on this version when this was written). (`test_fix90_a_reply_at_the_exact_sent_at_does_not_count_one_second_later_does`)
+
+### Known issues
+- A "we moved" reply that arrives within about two days of the access request (or around the extended date) can cause two reminders for one request on the same day.
+- A reply to the erasure letter that is reviewed late can leave a complaint pack saying that no reply was recorded.
+- A reply that arrives just after a reminder window ends can leave that window marked cancelled instead of missed, and the refusal text then says the time limit was cancelled.
+- `complaint mark-filed` or `complaint show` used with the name of a withdrawn pack applies to the rebuilt pack.
+- A cosmetic date-window item (m6, recorded in `reference/OPERATIONS.md` section 10): when an extension reopens a reminder window, the old missed row is re-opened instead of a new one being created.
+- A home folder written by an earlier unreleased build, in the middle of a case in a readdress chain, is not migrated. No published release wrote such a home.
+- Never run by anyone: a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
+
 ## [0.3.0] — 2026-12-11 (pre-release)
+
+Fixes for the known issues below are in 0.3.1.
 
 Repository commit: the one tagged `v0.3.0`. Engine: product build `56a3e2a`.
 

@@ -91,6 +91,11 @@ def extension_valid(
     return notice_date <= response_due(receipt, paused_days)
 
 
+#: Time zone for turning a stored UTC timestamp into a local date; ``None`` = the machine's own.
+#: Tests set it to put the clock west of UTC (the ``TZ`` variable does not work on Windows).
+LOCAL_TZ: _dt.tzinfo | None = None
+
+
 def receipt_date_from_smtp(local_dt: _dt.datetime) -> _dt.date:
     """Return the local calendar date of the SMTP ``250`` reply to ``DATA`` (D12).
 
@@ -98,7 +103,7 @@ def receipt_date_from_smtp(local_dt: _dt.datetime) -> _dt.date:
     already local, as its name says (B04).
     """
     if local_dt.tzinfo is not None:
-        return local_dt.astimezone().date()
+        return local_dt.astimezone(LOCAL_TZ).date()
     return local_dt.date()
 
 

@@ -35,7 +35,7 @@ import ssl
 from pathlib import Path
 from typing import NamedTuple
 
-from . import db, mailer, normalise, paths, receipts, safety as safety_rules, util
+from . import db, drafting, mailer, normalise, paths, receipts, safety as safety_rules, util
 from .errors import SafetyRefusal
 
 logger = logging.getLogger(__name__)
@@ -338,6 +338,8 @@ def apply_bounce(conn, request_row, *, hard: bool, source: str) -> None:
         followup._set_case(
             conn, {"id": request_row["case_id"]}, stage="needs_address",
             reason="hard bounce, no other contact")
+        if not drafting.case_id_is_open(conn, request_row["case_id"]):
+            return  # no task on a closed case (FIX83)
         _open_task(
             conn,
             "new_address",
