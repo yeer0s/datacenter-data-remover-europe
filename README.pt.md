@@ -34,7 +34,7 @@
 
 :fire: ***Novidades*** :fire:
 
-- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, seis pontos em aberto listados ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, nove pontos em aberto listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
@@ -94,11 +94,14 @@ python tools/skill_lint.py
 **Pré-lançamento (v0.3.1). Ainda não serve para uma caixa de correio real. Nunca foi testado com uma caixa de correio real.** Os defeitos listados na v0.3.0 têm correção nesta versão ([changelog](CHANGELOG.md)). Continuam em aberto:
 
 - Uma resposta «mudámos de morada» que chegue a cerca de dois dias do pedido de acesso (ou perto da data prorrogada) pode provocar dois lembretes para o mesmo pedido no mesmo dia.
-- Uma resposta à carta de apagamento revista tarde pode deixar um pacote de queixa a dizer que não foi registada nenhuma resposta.
+- Uma resposta revista tarde que desmente o silêncio pode deixar um pacote de queixa `silence_erasure` pronto e uma tarefa de apresentação aberta, com um texto que se contradiz. Vale para uma resposta à carta de apagamento (o pacote pode dizer que não foi registada nenhuma resposta) e para uma resposta ligada à carta de acesso; uma recusa ligada à carta de acesso pode deixar um pacote de recusa pronto e um pacote de silêncio pronto. Confirme cada pacote com as suas próprias cartas antes de o apresentar.
 - Uma resposta que chegue logo depois do fim de uma janela de lembrete pode deixar essa janela marcada como cancelada em vez de falhada, e o texto de recusa diz então que o prazo foi cancelado.
 - `complaint mark-filed` ou `complaint show` usado com o nome de um pacote retirado aplica-se ao pacote reconstruído.
 - Um pormenor cosmético de janela de datas (m6, registado em `reference/OPERATIONS.md`, secção 10): quando uma prorrogação reabre uma janela de lembrete, a linha antiga falhada é reaberta em vez de se criar uma nova.
 - Uma pasta de dados escrita por uma versão anterior não publicada, a meio de um caso numa cadeia de reendereçamento, não é migrada. Nenhuma versão publicada escreveu uma pasta assim.
+- Depois de um lembrete ter saído, um formulário de corretor que você volte a submeter pode deixar o caso parado: sem mais lembretes, sem pacote de queixa, as duas datas de resposta terminam falhadas e a janela é cancelada. Não volte a submeter o formulário de um corretor depois de um lembrete ter saído; se o fez, trate esse caso à mão.
+- Um pacote `silence_erasure` pode dizer falsamente que um pedido foi cumprido (por exemplo «BR-…-02 met») depois de uma resposta «mudámos de morada» seguida de uma segunda resposta com dados e com referência. Confirme cada pacote com as suas próprias cartas antes de o apresentar.
+- O conjunto de testes não termina no macOS (os três trabalhos de macOS bloquearam no passo dos testes unitários, execução de CI 49437382802). O macOS não é suportado por agora. Ubuntu e Windows passam em Python 3.11, 3.12 e 3.13.
 
 **Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de pastas temporárias, os modos de ficheiro POSIX localmente, as citações legais contra os textos oficiais, uma leitura nativa de `README.pt.md`.
 

@@ -35,7 +35,7 @@
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
-- **[Dec 2026]** v0.3.1 (pre-release) — fixes for the fourteen defects listed for v0.3.0, six open items listed ([changelog](CHANGELOG.md))
+- **[Dec 2026]** v0.3.1 (pre-release) — fixes for the fourteen defects listed for v0.3.0, nine open items listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, fourteen known defects listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
@@ -112,11 +112,14 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 **Pre-release (v0.3.1). Not for use with a real mailbox yet. Testing with a real mailbox has never been done.** The defects listed for v0.3.0 have fixes in this version ([changelog](CHANGELOG.md)). These are open:
 
 - A "we moved" reply that arrives within about two days of the access request (or around the extended date) can cause two reminders for one request on the same day.
-- A reply to the erasure letter that is reviewed late can leave a complaint pack saying that no reply was recorded.
+- A reply that is reviewed late and disproves the silence can leave a ready `silence_erasure` complaint pack and an open filing task, with text that contradicts itself. This holds for a reply to the erasure letter (the pack can say no reply was recorded) and for a reply threaded on the access letter; a refusal threaded on the access letter can leave a ready refusal pack and a ready silence pack. Check every pack against your own letters before you file it.
 - A reply that arrives just after a reminder window ends can leave that window marked cancelled instead of missed, and the refusal text then says the time limit was cancelled.
 - `complaint mark-filed` or `complaint show` used with the name of a withdrawn pack applies to the rebuilt pack.
 - A cosmetic date-window item (m6, recorded in `reference/OPERATIONS.md` section 10): when an extension reopens a reminder window, the old missed row is re-opened instead of a new one being created.
 - A home folder written by an earlier unreleased build, in the middle of a case in a readdress chain, is not migrated. No published release wrote such a home.
+- After a reminder has gone out, a broker form that you resubmit can stall the case: no further reminder, no complaint pack, both response dates end missed and the window is cancelled. Do not resubmit a broker's form after a reminder has gone out; if you did, handle that case by hand.
+- A `silence_erasure` pack can falsely say that a request was met (for example "BR-…-02 met") after a "moved" reply followed by a second data reply with a reference. Check every pack against your own letters before you file it.
+- The test suite does not complete on macOS (all three macOS jobs hung in the unit-test step, CI run 49437382802). macOS is unsupported for now. Ubuntu and Windows pass on Python 3.11, 3.12 and 3.13.
 
 **Never run by anyone:** a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
 

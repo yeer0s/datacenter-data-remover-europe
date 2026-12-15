@@ -24,15 +24,18 @@ Repository commit: the one tagged `v0.3.1`. Engine: product build `d387319`, plu
 - An extension followed by a pause keeps a follow-up window. (`test_b_a_later_pause_that_moves_the_extended_date_moves_the_window_too`)
 - A "moved" reply after a timely extension no longer sends an early reminder. (`test_16b_1_a_readdress_letter_made_after_an_extension_gets_no_early_reminder`)
 - The model test now fails if filed, extension or gate-cancel states are reached in under 2% of random sequences. (`test_every_key_state_is_reached_in_at_least_two_percent_of_the_sequences`)
-- The test that failed on UTC-clock machines in 0.3.0 is corrected (CI had not run on this version when this was written). (`test_fix90_a_reply_at_the_exact_sent_at_does_not_count_one_second_later_does`)
+- The test that failed on UTC-clock machines in 0.3.0 is corrected (CI: Ubuntu and Windows pass on Python 3.11, 3.12 and 3.13; macOS hangs, see Known issues). (`test_fix90_a_reply_at_the_exact_sent_at_does_not_count_one_second_later_does`)
 
 ### Known issues
 - A "we moved" reply that arrives within about two days of the access request (or around the extended date) can cause two reminders for one request on the same day.
-- A reply to the erasure letter that is reviewed late can leave a complaint pack saying that no reply was recorded.
+- A reply that is reviewed late and disproves the silence can leave a ready `silence_erasure` complaint pack and an open filing task, with text that contradicts itself. This holds for a reply to the erasure letter (the pack can say no reply was recorded) and for a reply threaded on the access letter; a refusal threaded on the access letter can leave a ready refusal pack and a ready silence pack. Check every pack against your own letters before you file it.
 - A reply that arrives just after a reminder window ends can leave that window marked cancelled instead of missed, and the refusal text then says the time limit was cancelled.
 - `complaint mark-filed` or `complaint show` used with the name of a withdrawn pack applies to the rebuilt pack.
 - A cosmetic date-window item (m6, recorded in `reference/OPERATIONS.md` section 10): when an extension reopens a reminder window, the old missed row is re-opened instead of a new one being created.
 - A home folder written by an earlier unreleased build, in the middle of a case in a readdress chain, is not migrated. No published release wrote such a home.
+- After a reminder has gone out, a broker form that you resubmit can stall the case: no further reminder, no complaint pack, both response dates end missed and the window is cancelled. Do not resubmit a broker's form after a reminder has gone out; if you did, handle that case by hand.
+- A `silence_erasure` pack can falsely say that a request was met (for example "BR-…-02 met") after a "moved" reply followed by a second data reply with a reference. Check every pack against your own letters before you file it.
+- The test suite does not complete on macOS (all three macOS jobs hung in the unit-test step, CI run 49437382802). macOS is unsupported for now. Ubuntu and Windows pass on Python 3.11, 3.12 and 3.13.
 - Never run by anyone: a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
 
 ## [0.3.0] — 2026-12-11 (pre-release)
