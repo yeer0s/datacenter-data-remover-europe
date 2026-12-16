@@ -34,7 +34,7 @@
 
 :fire: ***Novidades*** :fire:
 
-- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, nove pontos em aberto listados ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, onze pontos em aberto listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
@@ -101,6 +101,8 @@ python tools/skill_lint.py
 - Uma pasta de dados escrita por uma versão anterior não publicada, a meio de um caso numa cadeia de reendereçamento, não é migrada. Nenhuma versão publicada escreveu uma pasta assim.
 - Depois de um lembrete ter saído, um formulário de corretor que você volte a submeter pode deixar o caso parado: sem mais lembretes, sem pacote de queixa, as duas datas de resposta terminam falhadas e a janela é cancelada. Não volte a submeter o formulário de um corretor depois de um lembrete ter saído; se o fez, trate esse caso à mão.
 - Um pacote `silence_erasure` pode dizer falsamente que um pedido foi cumprido (por exemplo «BR-…-02 met») depois de uma resposta «mudámos de morada» seguida de uma segunda resposta com dados e com referência. Confirme cada pacote com as suas próprias cartas antes de o apresentar.
+- Se corrigir a classe de uma resposta para uma que não responde ao pedido (por exemplo, responder à tarefa de revisão `erasure_data` com «acknowledged», ou usar `classify set`), o caso pode ficar em silêncio: sem lembrete, sem pacote de queixa, sem tarefa. Depois de uma correção destas, acompanhe esse prazo você mesmo.
+- Uma revisão tardia de uma resposta `no_data` ou `erasure_confirmed` que chegou antes de a carta de apagamento ter saído pode deixar um pacote `silence_erasure` pronto e uma tarefa de apresentação aberta no caso que essa revisão depois fecha. Confirme o pacote com as suas próprias cartas antes de o apresentar e rejeite a tarefa se o corretor já tinha respondido.
 - O conjunto de testes não termina no macOS (os três trabalhos de macOS bloquearam no passo dos testes unitários, execução de CI 49437382802). O macOS não é suportado por agora. Ubuntu e Windows passam em Python 3.11, 3.12 e 3.13.
 
 **Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de pastas temporárias, os modos de ficheiro POSIX localmente, as citações legais contra os textos oficiais, uma leitura nativa de `README.pt.md`.

@@ -35,7 +35,7 @@
 :fire: ***News*** :fire:
 
 - **[Dec 2026]** First public release: the `brokerrights` package and the `eu-broker-rights` skill, with a step-by-step pipeline for local models in `docs/PIPELINE.md`
-- **[Dec 2026]** v0.3.1 (pre-release) — fixes for the fourteen defects listed for v0.3.0, nine open items listed ([changelog](CHANGELOG.md))
+- **[Dec 2026]** v0.3.1 (pre-release) — fixes for the fourteen defects listed for v0.3.0, eleven open items listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.3.0 (pre-release) — the agent sees no broker text, dry runs on a throwaway copy, one deadline function, fourteen known defects listed ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.1 — a "Known issues in this version" block, `incidents list` marked person-only, CI line-ending fix ([changelog](CHANGELOG.md))
 - **[Dec 2026]** v0.2.0 — broker groups, draft-only erasure, `adchoices`, `scheduler-setup`, house-style files
@@ -119,6 +119,8 @@ Scope: EU/EEA residents, one person per home folder. 1,258 broker records in the
 - A home folder written by an earlier unreleased build, in the middle of a case in a readdress chain, is not migrated. No published release wrote such a home.
 - After a reminder has gone out, a broker form that you resubmit can stall the case: no further reminder, no complaint pack, both response dates end missed and the window is cancelled. Do not resubmit a broker's form after a reminder has gone out; if you did, handle that case by hand.
 - A `silence_erasure` pack can falsely say that a request was met (for example "BR-…-02 met") after a "moved" reply followed by a second data reply with a reference. Check every pack against your own letters before you file it.
+- If you correct the class of a reply to one that does not answer the request (for example you answer the `erasure_data` review task with "acknowledged", or you use `classify set`), the case can go silent: no reminder, no complaint pack, no task. After such a correction, track that deadline yourself.
+- A late review of a `no_data` or `erasure_confirmed` reply that arrived before the erasure letter left can leave a ready `silence_erasure` pack and an open filing task on the case that the review then closes. Check a pack against your own letters before you file it, and dismiss the task if the broker had already answered.
 - The test suite does not complete on macOS (all three macOS jobs hung in the unit-test step, CI run 49437382802). macOS is unsupported for now. Ubuntu and Windows pass on Python 3.11, 3.12 and 3.13.
 
 **Never run by anyone:** a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
