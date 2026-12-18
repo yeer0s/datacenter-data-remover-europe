@@ -34,7 +34,7 @@
 
 :fire: ***Novidades*** :fire:
 
-- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, dezassete pontos em aberto listados ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, dezanove pontos em aberto listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
@@ -109,6 +109,8 @@ python tools/skill_lint.py
 - Depois de uma resposta «mudámos de morada», pode sair uma carta a mais para a nova morada mesmo que o corretor já tivesse respondido à primeira carta, e pode seguir-se um lembrete. O prazo legal não se desloca. Não se conhece nenhuma solução alternativa.
 - Depois de corrigir a classe de uma resposta, a tarefa de revisão que ela abriu pode ficar aberta, e uma recusa corrigida para «acknowledged» mantém o seu pacote de recusa. Nenhuma solução alternativa foi verificada: veja você mesmo as tarefas abertas e os pacotes desse caso antes de apresentar o que quer que seja.
 - Um caso fechado nunca volta a abrir, por isso uma resposta cuja classe de fecho corrija depois (por exemplo para «acknowledged») deixa o caso fechado. A tarefa di-lo; nada o reabre. Não se conhece nenhuma solução alternativa.
+- Se corrigir a classe de uma resposta para uma que tem efeito (uma prorrogação ou um pedido de mais informação), a correção não aplica nada: a tarefa di-lo e você tem de agir à mão. Não se conhece nenhuma solução alternativa.
+- Quando corrige uma resposta de prorrogação para outra classe, um lembrete que já tinha sido enviado continua datado a partir da data prorrogada. Nenhuma solução alternativa foi verificada: confirme você mesmo as datas desse caso.
 - O conjunto de testes não termina no macOS (os três trabalhos de macOS bloquearam no passo dos testes unitários, execução de CI 49437382802). O macOS não é suportado por agora. Ubuntu e Windows passam em Python 3.11, 3.12 e 3.13.
 
 **Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de pastas temporárias, os modos de ficheiro POSIX localmente, as citações legais contra os textos oficiais, uma leitura nativa de `README.pt.md`.
