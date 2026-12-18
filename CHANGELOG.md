@@ -37,6 +37,12 @@ Repository commit: the one tagged `v0.3.1`. Engine: product build `d387319`, plu
 - A `silence_erasure` pack can falsely say that a request was met (for example "BR-…-02 met") after a "moved" reply followed by a second data reply with a reference. Check every pack against your own letters before you file it.
 - If you correct the class of a reply to one that does not answer the request (for example you answer the `erasure_data` review task with "acknowledged", or you use `classify set`), the case can go silent: no reminder, no complaint pack, no task. After such a correction, track that deadline yourself.
 - A late review of a `no_data` or `erasure_confirmed` reply that arrived before the erasure letter left can leave a ready `silence_erasure` pack and an open filing task on the case that the review then closes. Check a pack against your own letters before you file it, and dismiss the task if the broker had already answered.
+- Two reminders can go out for one response date, so a broker may get two reminders for the same date. No workaround is known.
+- A silence letter can be sent before its date plus the grace period has passed. No workaround is known.
+- If you correct the class of an extension reply to "acknowledged", a reminder can go out about 11 weeks late and cite the wrong date. No workaround is known.
+- After a "we moved" reply, one extra letter to the new address can go out even though the broker had already answered the first letter, and a reminder may follow. The legal deadline does not move. No workaround is known.
+- After you correct the class of a reply, the review task it opened can stay open, and a refusal that was corrected to "acknowledged" keeps its refusal pack. No workaround has been checked: look at the open tasks and the packs of that case yourself before you file anything.
+- A closed case never reopens, so a reply whose closing class you correct afterwards (for example to "acknowledged") leaves the case closed. The task says so; nothing reopens it. No workaround is known.
 - The test suite does not complete on macOS (all three macOS jobs hung in the unit-test step, CI run 49437382802). macOS is unsupported for now. Ubuntu and Windows pass on Python 3.11, 3.12 and 3.13.
 - Never run by anyone: a real SMTP server or mailbox, the live EDAA page, `adchoices --automated`, scheduler setup outside temporary homes, POSIX file modes locally, the legal quotes against the official texts, a native read of `README.pt.md`.
 

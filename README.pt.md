@@ -34,7 +34,7 @@
 
 :fire: ***Novidades*** :fire:
 
-- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, onze pontos em aberto listados ([changelog](CHANGELOG.md))
+- **[Dez 2026]** v0.3.1 (pré-lançamento) — correções para os catorze defeitos listados na v0.3.0, dezassete pontos em aberto listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.3.0 (pré-lançamento) — o agente não vê texto de corretores, simulações em cópia descartável, uma só função de prazos, catorze defeitos conhecidos listados ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.1 — bloco "Problemas conhecidos", `incidents list` só para pessoas, correção de CI ([changelog](CHANGELOG.md))
 - **[Dez 2026]** v0.2.0 — grupos de corretores, apagamento só em rascunho, `adchoices`, `scheduler-setup`
@@ -103,6 +103,12 @@ python tools/skill_lint.py
 - Um pacote `silence_erasure` pode dizer falsamente que um pedido foi cumprido (por exemplo «BR-…-02 met») depois de uma resposta «mudámos de morada» seguida de uma segunda resposta com dados e com referência. Confirme cada pacote com as suas próprias cartas antes de o apresentar.
 - Se corrigir a classe de uma resposta para uma que não responde ao pedido (por exemplo, responder à tarefa de revisão `erasure_data` com «acknowledged», ou usar `classify set`), o caso pode ficar em silêncio: sem lembrete, sem pacote de queixa, sem tarefa. Depois de uma correção destas, acompanhe esse prazo você mesmo.
 - Uma revisão tardia de uma resposta `no_data` ou `erasure_confirmed` que chegou antes de a carta de apagamento ter saído pode deixar um pacote `silence_erasure` pronto e uma tarefa de apresentação aberta no caso que essa revisão depois fecha. Confirme o pacote com as suas próprias cartas antes de o apresentar e rejeite a tarefa se o corretor já tinha respondido.
+- Podem sair dois lembretes para a mesma data de resposta, por isso um corretor pode receber dois lembretes para a mesma data. Não se conhece nenhuma solução alternativa.
+- Uma carta de silêncio pode ser enviada antes de a sua data mais o período de tolerância ter passado. Não se conhece nenhuma solução alternativa.
+- Se corrigir a classe de uma resposta de prorrogação para «acknowledged», pode sair um lembrete cerca de 11 semanas tarde, a citar a data errada. Não se conhece nenhuma solução alternativa.
+- Depois de uma resposta «mudámos de morada», pode sair uma carta a mais para a nova morada mesmo que o corretor já tivesse respondido à primeira carta, e pode seguir-se um lembrete. O prazo legal não se desloca. Não se conhece nenhuma solução alternativa.
+- Depois de corrigir a classe de uma resposta, a tarefa de revisão que ela abriu pode ficar aberta, e uma recusa corrigida para «acknowledged» mantém o seu pacote de recusa. Nenhuma solução alternativa foi verificada: veja você mesmo as tarefas abertas e os pacotes desse caso antes de apresentar o que quer que seja.
+- Um caso fechado nunca volta a abrir, por isso uma resposta cuja classe de fecho corrija depois (por exemplo para «acknowledged») deixa o caso fechado. A tarefa di-lo; nada o reabre. Não se conhece nenhuma solução alternativa.
 - O conjunto de testes não termina no macOS (os três trabalhos de macOS bloquearam no passo dos testes unitários, execução de CI 49437382802). O macOS não é suportado por agora. Ubuntu e Windows passam em Python 3.11, 3.12 e 3.13.
 
 **Nunca executado por ninguém:** um servidor SMTP ou caixa de correio reais, a página EDAA real, `adchoices --automated`, `scheduler-setup` fora de pastas temporárias, os modos de ficheiro POSIX localmente, as citações legais contra os textos oficiais, uma leitura nativa de `README.pt.md`.
