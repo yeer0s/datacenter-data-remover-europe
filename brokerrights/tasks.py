@@ -22,7 +22,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import (brokers, classify, clock, db, drafting, followup, inbound, mailer, receipts, replysafety,
+from . import (brokers, classify, clock, db, drafting, followup, health, inbound, mailer, receipts, replysafety,
                routine, safety, util)
 from .errors import UsageError
 
@@ -228,6 +228,376 @@ def _hide_person_data_paths(value, case_ref):
     return value
 
 
+def _letter_is_stuck(row) -> bool:
+    """Will the program never send this letter (R29 T3, R30 U2)?  Failed on a ``tempfail`` with every attempt used, or
+    ``bounced`` with a ``smtp 5xx`` reason (the mail server rejected the send, mailer.py).  A letter bounced by MAIL has the
+    reason ``hard bounce (...)`` and is not stuck here."""
+    reason = str(row["state_reason"] or "")
+    if row["state"] == "failed":
+        return reason.startswith("tempfail") and int(row["attempts"] or 0) >= mailer.MAX_TEMPFAIL_ATTEMPTS
+    if row["state"] == "bounced":
+        return reason.startswith("smtp 5")
+    return False
+
+
+def _stuck_letter(conn, task):
+    """The letter row a ``dead_address`` task is about when that letter is stuck, else ``None`` (R29, T3; FIX172, U1).
+
+    Stuck means all of: the task is a ``dead_address`` task keyed on a letter reference (mailer.py; the
+    hard-bounce tasks of heal.py are keyed on a contact); that letter of the task's case is ``failed`` with
+    every allowed attempt used and a ``tempfail`` reason; the case is open and not held; and nothing else of
+    the program's follows the case (``_something_follows``).  While another letter of the case waits to go,
+    an open date whose passing still makes the program act is there (R31), a resumed case still owes its held
+    reminder or a complaint pack is ready, the case is live and the task closes as in v0.3.1.  Read from the
+    rows, never from the payload text.
+    """
+    if task["kind"] != "dead_address" or task["case_id"] is None:
+        return None
+    row = conn.execute("SELECT ref, kind, state, state_reason, attempts FROM requests "
+                       "WHERE case_id = ? AND ref = ?", (int(task["case_id"]), str(task["task_key"]))).fetchone()
+    if row is None or not _letter_is_stuck(row):
+        return None
+    if not drafting.case_id_is_open(conn, task["case_id"]) or followup.case_is_held(conn, task["case_id"]):
+        return None
+    if _something_follows(conn, task["case_id"], row["ref"]):
+        return None
+    return row
+
+
+#: R31: the outcomes of an open date whose passing still makes the program act: not yet passed, or passed unanswered.
+#: A met, answered-late, extended, paused or cancelled date changes nothing when it passes (``followup.deadline_outcome``).
+_LIVE_OUTCOMES = ("open", "missed")
+#: The reason ``followup.silence_verdict`` gives when a paused response date holds a silence letter (R23, I2).
+_HELD_BY_PAUSE = "the response date is paused"
+#: The states of a letter that is still on its way (point (a) of ``_something_follows``, besides a tempfail with tries left).
+_ON_ITS_WAY = ("planned", "drafted", "sending", "send_unknown", "form_pending")
+
+
+def _letter_waits(row) -> bool:
+    """A letter row the program will still try to send: the rows point (a) of ``_something_follows`` counts (R31)."""
+    if row["state"] in _ON_ITS_WAY:
+        return True
+    return (row["state"] == "failed" and str(row["state_reason"] or "").startswith("tempfail")
+            and int(row["attempts"] or 0) < mailer.MAX_TEMPFAIL_ATTEMPTS)
+
+
+def _reminder_acts(conn, case, request, deadline) -> bool:
+    """Can a reminder for this current response date still go out, or its silence still reach a complaint pack (R31)?
+
+    The rules of ``followup._remind`` and ``followup._chase_missed_dates``, read now instead of when the date has passed.
+    One reminder exists per letter (the request key), so with none yet the run plans it once the date has passed, unless a
+    reminder of another letter of the chain chases this very date (``followup._date_reminded``, R23).  A reminder still on
+    its way follows.  One that never goes out (stuck: ``_letter_is_stuck``; bounced by mail; cancelled by a person) leaves
+    the date with nothing: no second reminder is planned and no window opens.  A reminder that went out after the date
+    covers it: its own reminder_window follows the silence, not this row.  A reminder that went out before the date (a date
+    opened after it, R18-A) gets a window for this date from ``_chase_missed_dates`` unless a window of it has already run;
+    an open window of it is moved to the date or ended and replaced by the next run (``_end_or_move_window``).
+    """
+    reminders = conn.execute(
+        "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' AND parent_ref = ? "
+        "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%') ORDER BY id",
+        (int(case["id"]), str(request["ref"]))).fetchall()  # a reminder the send gate cancelled is planned again
+    if not reminders:
+        return not followup._date_reminded(conn, case, request, deadline)  # R31: none yet, and no other letter's reminder
+    unsent = [row for row in reminders if row["state"] != "sent"]
+    if unsent:
+        return all(_letter_waits(row) for row in unsent)  # R31: stuck, rejected, bounced or cancelled: it never goes out
+    due = followup._date(deadline["due_date"])
+    if due is None or any(followup._date(row["receipt_date"]) is None or followup._date(row["receipt_date"]) > due
+                          for row in reminders):
+        return False  # R31: the reminder went out after this date; its own window follows the silence
+    windows = [str(row[0]) for row in conn.execute(
+        "SELECT status FROM deadlines WHERE kind = 'reminder_window' AND status != 'cancelled' AND request_id IN ("
+        + ", ".join("?" for _ in reminders) + ")", [int(row["id"]) for row in reminders])]
+    return not windows or "open" in windows  # R31: a window opens for this date, or the open one is moved to it
+
+
+def _response_date_follows(conn, case, deadline) -> bool:
+    """A response date follows the case only as the current response row of its chain whose reminder can still act (R31)."""
+    request = None if deadline["request_id"] is None else conn.execute(
+        "SELECT * FROM requests WHERE id = ?", (int(deadline["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    current = followup.chain_current_response(conn, request)
+    if current is None or int(current["id"]) != int(deadline["id"]):
+        return False  # R31 (R17-1): another row holds the chain's date; this one is never reminded
+    return _reminder_acts(conn, case, request, deadline)
+
+
+def _window_follows(conn, case, window, today) -> bool:
+    """A reminder_window follows the case while the silence of the letter its reminder reminded can still escalate (R31).
+
+    ``followup._escalate`` reads ``silence_verdict`` of that letter: ``ok`` escalates; ``early`` because a date has not
+    passed yet waits and then escalates; ``early`` because a paused date holds it never ends while the pause stands;
+    ``obsolete`` because the request was answered ends the window missed.  ``obsolete`` because the response date moved
+    (extended or superseded) moves or ends the window: that date's own row decides, as a response date of the case.
+    """
+    reminder = None if window["request_id"] is None else conn.execute(
+        "SELECT * FROM requests WHERE id = ?", (int(window["request_id"]),)).fetchone()
+    reminded = None if reminder is None else conn.execute(
+        "SELECT * FROM requests WHERE ref = ? AND case_id = ?", (str(reminder["parent_ref"]), int(case["id"]))).fetchone()
+    if reminded is None:
+        return True  # R31: no reminded letter to read (the program writes no such window): counted as before, never refused
+    verdict, why = followup.silence_verdict(conn, reminded, today)
+    if verdict == "early":
+        return why != _HELD_BY_PAUSE  # R31: not over yet follows; held by a pause it never ends while the pause stands
+    return verdict == "ok"  # R31: answered, it stays missed; moved, the moved date's own row decides
+
+
+def _date_follows(conn, case, deadline, today) -> bool:
+    """Does the passing of this open date still make the program act (R31)?
+
+    Its outcome must be open or missed (``_LIVE_OUTCOMES``: not met, answered late, extended, paused or cancelled); then a
+    response date must be the current row of its chain with a reminder that can still act (``_response_date_follows``),
+    and a reminder_window a silence that can still escalate (``_window_follows``).
+    """
+    if followup.deadline_outcome(conn, deadline, today)[0] not in _LIVE_OUTCOMES:
+        return False
+    if deadline["kind"] == "reminder_window":
+        return _window_follows(conn, case, deadline, today)
+    return _response_date_follows(conn, case, deadline)
+
+
+def _resume_owes_reminder(conn, case_id) -> bool:
+    """R36 (review 35, finding 2): what ``followup._resume_case`` will still mark when this paused case resumes.  A scope or
+    disable pause holds ``_remind``, and a response date that passes during the pause is written ``missed`` on its date; when
+    the broker is back in scope the run resumes the case by itself (``followup._scope_pauses``), marks each missed response
+    date (not paused by a ``more_info`` task) for which ``followup._held_reminder_due`` holds, and the reminder, then its
+    window and a complaint pack, follow.  The same rows and the same rule, read now."""
+    return any(followup._held_reminder_due(conn, row) for row in conn.execute(
+        "SELECT * FROM deadlines WHERE deadlines.case_id = ? AND deadlines.status = 'missed'"
+        " AND deadlines.paused_from IS NULL AND deadlines.kind IN ('statutory_response', 'extended_response')"
+        " ORDER BY deadlines.id", (int(case_id),)).fetchall())
+
+
+def _something_follows(conn, case_id, letter_ref) -> bool:
+    """Whether anything else of the program's still follows the case of a stuck letter (FIX172, U1; R31).
+
+    Follows means any of: (a) another letter of the case (a ref other than *letter_ref*) still waiting to go:
+    planned, drafted, sending, send_unknown or form_pending, or failed on a ``tempfail`` with attempts left
+    (fewer than ``mailer.MAX_TEMPFAIL_ATTEMPTS``); (b) an open date of the case whose passing still makes the
+    program act (R31, ``_date_follows``): a statutory_response or extended_response date that is not paused, not
+    answered and not extended, is the current response row of its chain, and can still get its reminder or reach
+    a complaint pack through the window of a sent reminder; a reminder_window whose silence can still escalate
+    (not held by a pause, not answered; when the response date moved, that date's own row decides); or a resumed
+    case whose held reminder is still owed (the rule of health's H023, ``health._held_reminder_owed``); or (R36) a case
+    paused now (``paused_at``: its broker is out of scope or disabled) with a date that passed and will owe its reminder
+    when the case resumes (``_resume_owes_reminder``); (c) a ready complaint pack of the case.  Other open tasks do not
+    count.  Read from the rows, never from payload text.  The dates are read on today's local date (``util.today_local``).
+    """
+    case_id, letter_ref = int(case_id), str(letter_ref)
+    today = util.today_local()
+    waiting = conn.execute(
+        "SELECT 1 FROM requests WHERE requests.case_id = ? AND requests.ref <> ? AND ("
+        "requests.state IN ('planned', 'drafted', 'sending', 'send_unknown', 'form_pending')"
+        " OR (requests.state = 'failed'"
+        " AND requests.state_reason LIKE 'tempfail%'"
+        " AND COALESCE(requests.attempts, 0) < ?)"
+        ") LIMIT 1",
+        (case_id, letter_ref, mailer.MAX_TEMPFAIL_ATTEMPTS)).fetchone()
+    if waiting is not None:
+        return True
+    case = _case(conn, case_id)
+    # R31: a paused date reads "paused" in deadline_outcome, so _date_follows leaves it out (no separate SQL filter)
+    dated = next((row for row in conn.execute(
+        "SELECT * FROM deadlines WHERE deadlines.case_id = ?"
+        " AND deadlines.status = 'open'"
+        " AND deadlines.kind IN ('statutory_response', 'extended_response', 'reminder_window')"
+        " ORDER BY deadlines.id",
+        (case_id,)).fetchall() if case is not None and _date_follows(conn, case, row, today)), None)
+    if dated is not None:
+        return True
+    if health._held_reminder_owed(conn, case_id):  # R31: the next run plans the reminder a resumed case still owes
+        return True
+    if case is not None and case["paused_at"] is not None and _resume_owes_reminder(conn, case_id):
+        return True  # R36: the resume will owe that reminder (and its pack); the case is not left
+    pack = conn.execute(
+        "SELECT 1 FROM complaints WHERE complaints.case_id = ?"
+        " AND complaints.status = 'ready'"
+        " LIMIT 1",
+        (case_id,)).fetchone()
+    return pack is not None
+
+
+#: R32 (F1): said with every advice to close the case; a closed case never moves (``followup._set_case``).
+_NO_REOPEN = "a closed case cannot be opened again"
+
+#: R33: closing the case is never advised before one more real run.  A task worked just now (a declined ``more_info``, a
+#: ``review_reply`` answered ``refused`` or ``data_provided``) can leave work only the next real run does: it builds the
+#: complaint pack of an ``escalation_ready`` case (``complaints.build_ready``) or queues the erasure letter.  Then something
+#: follows the case and this task closes.  Closed before that run, the case never gets that pack or letter.
+#: R35 (probe 34): the program itself decides when that run has happened (``_run_reached_followup``), instead of the person
+#: reading exit codes.  Until then the refusal names no closing at all; it asks for the next real run, after fixing what
+#: ``health`` shows stops a run before ``followup``: KILL (H014) stops ``preflight``; no valid consent (H004), no mail password
+#: (H005, ``password_from_env`` in the send gate), templates changed since the last sample review (H015, a warn: the send
+#: gate raises ``NotReady`` when no sample review matches the current templates; R36, review 35 finding 3) and no scheduler
+#: proof (H022) stop a ``--send`` run in ``preflight``/``send_gate``; an error finding (H001 to H003) stops ``preflight``
+#: too.  A run without ``--send`` is a dry run on a throwaway copy and does not count.
+#: R37 (review 36, finding 2): a step that fails AFTER ``preflight`` on every run (``classify``, or ``followup`` through an
+#: uncaught error of the complaint hook) also keeps a case from counting, and none of those findings names it; the run
+#: report names the failed step (H010 warns once no run has succeeded for some days), so the person is told to read it.
+_NEXT_RUN = ("let the next real run of the program happen (`python -m brokerrights auto --send`, or the scheduled daily run) "
+             "after fixing what `python -m brokerrights health` shows stops a run before the follow-up step (H014: KILL is "
+             "present; H004: no valid consent; H005: the mail password is not set for the run; H015: the templates changed "
+             "since the last sample review; H022: no scheduler proof; or an error finding), and check that the latest run "
+             "report names no failed step (H010 also warns when runs keep failing), then try this task again")
+
+#: R35: said before the closing advice, which is given only when ``_run_reached_followup`` holds and no other task is named
+#: (R34, F2: a task a run opened, for example an ``erasure_draft`` or a ``no_authority`` task, is worked first).
+_RUN_SEEN = ("a real run of the program reached the follow-up step after this case last changed, and nothing of the "
+             "program's follows the case any more; ")
+
+#: R36 (review 35, finding 1): said in place of the closing advice while the case still owes its complaint pack
+#: (``complaints.pack_owed``) although a real run reached the follow-up step after the case last changed: that run tried to
+#: build the pack and could not (``complaints.build_ready`` logs and reports it; no health finding covers it).  The words
+#: quoted are those of the run report's warning and of the log line, which gives the cause after them.
+#: R37 (review 36, finding 1): it must not contain the opening of ``_RUN_SEEN`` ("a real run of the program reached the
+#: follow-up step after this case last changed"): the only signal to close the case is that the refusal names ``cases
+#: close``, and a person reading for that older sentence would close a case still owed its pack (``build_ready`` then never
+#: builds it, and a closed case cannot be opened again).
+_PACK_NOT_BUILT = ("after this case last changed, a real run of the program could not build the complaint pack this case "
+                   "is owed (the report of that run warns \"complaint pack for {case} failed\", and the program's log line "
+                   "\"complaint pack for {case} failed: ...\" gives the cause); fix that cause, then ")
+
+
+def _instant(text):
+    """An ISO-8601 stamp as an aware UTC datetime (a stamp with no zone is read as UTC), or ``None`` if it cannot be read."""
+    try:
+        value = _dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return value.replace(tzinfo=_dt.timezone.utc) if value.tzinfo is None else value.astimezone(_dt.timezone.utc)
+
+
+def _last_change(conn, case_id):
+    """R35: the instant the case last changed, read from its own rows: the latest of the case row's ``updated_at`` (every
+    stage move, stage note, pause and resume, ``followup._set_case``), the ``done_at`` of every task of the case that is no
+    longer open (the declined ``more_info`` task, the answered ``review_reply`` task: whatever a person worked), and the
+    ``updated_at`` of every letter of the case (a letter queued, sent, failed or cancelled, the stuck letter's last attempt
+    included).  ``None`` when a stamp cannot be read: then no run counts (``_run_reached_followup``)."""
+    case_id = int(case_id)
+    stamps = [row[0] for row in conn.execute(
+        "SELECT updated_at FROM cases WHERE id = ?"
+        " UNION ALL SELECT done_at FROM human_tasks WHERE case_id = ? AND status <> 'open' AND done_at IS NOT NULL"
+        " UNION ALL SELECT updated_at FROM requests WHERE case_id = ?", (case_id, case_id, case_id)).fetchall()]
+    instants = [_instant(stamp) for stamp in stamps]
+    if not instants or any(value is None for value in instants):
+        return None
+    return max(instants)
+
+
+def _run_reached_followup(conn, case_id) -> bool:
+    """R35: has a real run reached the follow-up step, without failing there, after the case last changed?
+
+    True when a ``runs`` row with ``mode = 'send'`` and ``followup_ok = 1`` (set by ``routine._mark_followup`` only when its
+    followup step and its complaint hook returned without an error; R36: a pack that could not be built is judged per case,
+    ``complaints.pack_owed`` in ``_stuck_advice``, not per run) has a ``started_at`` strictly
+    after ``_last_change``.  A run that started after the last change read the case in its followup as it is now: whatever a
+    worked task left for the program (a pack to build, an erasure letter to queue) was done in that run, so if nothing follows
+    the case now, the program will do nothing more for it on its own.  A change the run made itself is stamped after its
+    start, so that run does not count and the next one decides; a stamp in the same second as the start does not count
+    either.  A run stopped in ``preflight`` or the send gate (KILL, consent, password, templates, scheduler proof), a run whose
+    followup failed, and a dry run (``mode = 'dry'``, on a throwaway copy) never count.  R36b: nor does any run while a reply
+    of the case is stored that the next run will apply (``_reply_to_apply``): no run has applied it yet."""
+    last = _last_change(conn, case_id)
+    if last is None:
+        return False
+    for (started,) in conn.execute("SELECT started_at FROM runs WHERE mode = 'send' AND followup_ok = 1").fetchall():
+        value = _instant(started)
+        if value is not None and value > last:
+            return not _reply_to_apply(conn, case_id)  # R36b: the run that applies that reply decides
+    return False
+
+
+def _reply_to_apply(conn, case_id) -> bool:
+    """R36b: is a reply of the case stored that no run has applied yet and that does not wait for a person's review?
+
+    The selection of ``followup.handle_messages`` (an inbound reply of the case with no ``handled_at``), with the replies
+    still to be classified (``classification IS NULL``: the next ``classify`` step reads them first) and without the replies
+    waiting for review (``needs_review = 1``: they keep a ``review_reply`` task open, reopened by every run, and
+    ``_other_open_tasks`` names it).  Health's H023 reads the classified ones the same way.  Such a reply can be there while
+    a run counts: the ``ingest`` step stores it and stamps no row ``_last_change`` reads, so an earlier run still counts; when
+    the ``classify`` step of that run fails with an error that does not stop the run (only a ``BrError`` or a failed
+    ``preflight`` stops it), its follow-up step still ends without failing (``followup_ok = 1``) but skips the unclassified
+    reply, and ``classify set`` on that reply stamps nothing either.  The next run that applies it may build a complaint pack
+    (a refusal) or queue the erasure letter (data in answer to the access letter), so closing the case before is wrong.  Read
+    per case, like ``complaints.pack_owed``: one case's reply never holds back another case."""
+    return conn.execute(
+        "SELECT 1 FROM messages WHERE messages.case_id = ? AND messages.direction = 'in' AND messages.handled_at IS NULL"
+        " AND (messages.classification IS NULL OR messages.needs_review = 0) LIMIT 1", (int(case_id),)).fetchone() is not None
+
+
+def _other_open_tasks(conn, task) -> list:
+    """The other open human tasks of the case of a refused ``dead_address`` task, as ``(id, kind)`` in id order (R32, F1).
+
+    Read from the rows only (``human_tasks``: open, the same case, another id), never from payload text, and read-only.  A
+    ``dead_address`` task keyed on a letter that is itself stuck (``_letter_is_stuck`` on its own letter row, no call of
+    ``_stuck_letter``) is left out: it would send the person round in a circle.  Working one of the others may make the program
+    act on the case again (an answered ``more_info`` task lets its paused date run again, ``_resume_after_more_info``), and then
+    this task closes as in v0.3.1.
+    """
+    out = []
+    for other in conn.execute(
+            "SELECT id, kind, task_key FROM human_tasks WHERE human_tasks.case_id = ?"
+            " AND human_tasks.status = 'open'"
+            " AND human_tasks.id <> ? ORDER BY human_tasks.id",
+            (int(task["case_id"]), int(task["id"]))).fetchall():
+        if other["kind"] == "dead_address":
+            letter = conn.execute("SELECT state, state_reason, attempts FROM requests WHERE case_id = ? AND ref = ?",
+                                  (int(task["case_id"]), str(other["task_key"]))).fetchone()
+            if letter is not None and _letter_is_stuck(letter):
+                continue  # R32 (F1): a stuck twin is no way out
+        out.append((int(other["id"]), str(other["kind"])))
+    return out
+
+
+def _stuck_sentence(row, case_ref, others=(), run_seen=False, pack_owed=False) -> str:
+    """The refusal of a task of a stuck letter (R29 T3), in the program's own words only: letter ref and kind, task ids and kinds,
+    the case ref, health codes.  The program decides, from its own rows, whether closing the case is safe (R35):
+
+    * with *others* (``_other_open_tasks``) those tasks come first (R32, F1), then the next real run (``_NEXT_RUN``), then this
+      task again; closing is never named, because working another task changes the case and needs a run after it (R34, F2);
+    * with no other task and *run_seen* false (``_run_reached_followup``: no real run has reached the follow-up step since the
+      case last changed) the next real run, then this task again (R33); closing is not named;
+    * with no other task, *run_seen* true and *pack_owed* true (``complaints.pack_owed``: that run could not build the
+      case's complaint pack), what stops it (``_PACK_NOT_BUILT``: the report warning and the log line), then the next real
+      run, then this task again (R36); closing is not named;
+    * with no other task, *run_seen* true and no pack owed, closing the case is advised (``_RUN_SEEN``), with the warning that
+      a closed case cannot be opened again (R32)."""
+    why = ""
+    if row["state"] == "bounced":  # R30 U2: whose server answered is not known (the person's own can answer 5xx too)
+        why = f"the mail server rejected it ({row['state_reason']}); "
+    if others:
+        named = ", ".join(f"task {task_id} ({kind})" for task_id, kind in others)
+        advice = (f"first work the other open task(s) of case {case_ref}, each as you decide "
+                  f"(`python -m brokerrights tasks show ID` says what it asks): {named}; then " + _NEXT_RUN)
+    elif run_seen and pack_owed:
+        advice = _PACK_NOT_BUILT.format(case=case_ref) + _NEXT_RUN  # R36: the pack is owed to this case, not lost
+    elif run_seen:
+        advice = (_RUN_SEEN + f"write to the broker yourself, then `python -m brokerrights cases close {case_ref} "
+                  f"--reason TEXT` ({_NO_REOPEN}); after that this task can be closed")
+    else:
+        advice = _NEXT_RUN  # R35: no closing until a real run has reached the follow-up step after the last change
+    return f"letter {row['ref']} ({row['kind']}) was NOT sent and the program will not send it; {why}" + advice
+
+
+def _stuck_advice(conn, task, row) -> str:
+    """The refusal sentence of a stuck letter's task, with what it is computed from read here (R32 others, R35 run, R36 the
+    case's own owed pack)."""
+    from . import complaints  # here, not at the top: complaints imports routine and followup, which tasks' importers load
+    others = _other_open_tasks(conn, task)
+    run_seen = _run_reached_followup(conn, task["case_id"])  # read also with others: _stuck_sentence puts others first
+    pack_owed = complaints.pack_owed(conn, task["case_id"])  # R36: per case, never another case's failed pack
+    return _stuck_sentence(row, _case(conn, task["case_id"])["ref"], others, run_seen, pack_owed)
+
+
+def _refuse_stuck(conn, task) -> None:
+    """Refuse ``done`` and ``dismiss`` while the task is the only trace of a letter that never left (R29, T3)."""
+    row = _stuck_letter(conn, task)
+    if row is not None:
+        raise UsageError(f"task {task['id']} stays open: " + _stuck_advice(conn, task, row))
+
+
 def _task_summary(conn, task, today: _dt.date) -> dict:
     case = _case(conn, task["case_id"])
     agent = replysafety.agent_mode()
@@ -246,6 +616,16 @@ def _task_summary(conn, task, today: _dt.date) -> dict:
                 key = "" if internal is None else str(internal)
     else:
         shown = _agent_payload(conn, task, _payload(task))
+    command = done_command(int(task["id"]), task["kind"], None if case is None else str(case["ref"]))
+    stuck = _stuck_letter(conn, task)
+    if stuck is not None:
+        others = _other_open_tasks(conn, task)  # R32 (F1): while the person can still act, the first step is not cases close
+        # R33: nor without other tasks: the first step is then this task's own retry; R35: also when closing is advised
+        # (a real run reached the follow-up step after the case last changed), the line never starts with cases close
+        first = (f"python -m brokerrights tasks show {others[0][0]}" if others else
+                 f"python -m brokerrights tasks done {task['id']}")
+        command = (f"{first}  # "
+                   f"{_stuck_advice(conn, task, stuck)}: python -m brokerrights tasks done {task['id']}")
     return {
         "id": int(task["id"]),
         "kind": task["kind"],
@@ -256,8 +636,7 @@ def _task_summary(conn, task, today: _dt.date) -> dict:
         "created_at": task["created_at"],
         "age_days": _age_days(task["created_at"], today),
         "payload": _defang(shown, [] if case is None else classify._subject_values(conn, case["id"])),
-        "done_command": done_command(int(task["id"]), task["kind"],
-                                     None if case is None else str(case["ref"])),
+        "done_command": command,
     }
 
 
@@ -423,17 +802,28 @@ def _fx_unknown_outcome(conn, task, payload, outcome, today) -> dict:
 
     if outcome == "not_sent":
         # On a closed case the letter is cancelled, never put back in the send queue (FIX83).
+        # A held case sends no letter of its own accord either (R24, F3): it is cancelled too.
+        held = followup.case_is_held(conn, request["case_id"])
         closed = not drafting.case_id_is_open(conn, request["case_id"])
+        stop = closed or held
         conn.execute(
             "UPDATE requests SET state = ?, state_reason = ?, updated_at = ? WHERE id = ?",
-            ("cancelled" if closed else "drafted",
-             f"human:{task_id} confirmed not sent" + ("; case closed" if closed else ""),
+            ("cancelled" if stop else "drafted",
+             f"human:{task_id} confirmed not sent" + ("; case closed" if closed else "; case on hold" if held else ""),
              now, int(request["id"])))
         if action is not None:
             conn.execute("UPDATE actions SET state = 'failed', note = ?, updated_at = ? "
                          "WHERE action_key = ?",
                          (f"human:{task_id} confirmed not sent", now, action["action_key"]))
-        return {"request": ref, "request_state": "cancelled" if closed else "drafted"}
+        result = {"request": ref, "request_state": "cancelled" if stop else "drafted"}
+        if held and not closed:
+            followup.note_letter_not_sent(conn, request["case_id"])
+            result["note"] = (f"{ref} was not sent and is cancelled, because case {_case(conn, request['case_id'])['ref']} is on hold "
+                              "(a person corrected a reply class): no letter of this case goes out by itself. "
+                              "tasks letter orders an objection_dm or withdraw_consent letter by hand, on an open task of this case "
+                              "(its hold task while that is open; when none is open, classify set on a reply of this case opens a "
+                              "new hold task). It orders no other kind of letter.")
+        return result
 
     sent_at = str(payload.get("claim_time") or now)
     receipt_date = routine._local_date(sent_at) or today
@@ -493,6 +883,7 @@ def _fx_review_reply(conn, task, payload, outcome, today) -> dict:
     if message_id is None:
         raise UsageError(f"task {task['id']} names no stored message")
     previous = classify.set_class(conn, message_id, outcome)
+    followup.settle_response_rows(conn, today or util.today_local())  # R20-B: the rows read the class just set
     return {"message_id": message_id, "class": outcome, "previous": previous}
 
 
@@ -553,6 +944,7 @@ def done(conn, task_id: int, *, outcome=None, proof=None, confirmation=None, tod
 
     with db.transaction(conn):
         task = _open_row(conn, task_id)
+        _refuse_stuck(conn, task)  # R29 T3: done
         payload = _payload(task)
         _check_outcome(task, payload, outcome)
         now = util.utcnow_iso()
@@ -590,6 +982,7 @@ def dismiss(conn, task_id: int, reason: str) -> dict:
         raise UsageError("tasks dismiss needs --reason TEXT")
     with db.transaction(conn):
         task = _open_row(conn, task_id)
+        _refuse_stuck(conn, task)  # R29 T3: dismiss
         conn.execute(
             "UPDATE human_tasks SET status = 'dismissed', decision_json = ?, done_at = ? "
             "WHERE id = ?",
@@ -709,6 +1102,9 @@ def cmd_tasks_done(args) -> dict:
         conn.close()
     if not cli._wants_json(args):
         print(f"task {data['id']} ({data['kind']}) done")
+        note = (data.get("effect") or {}).get("note")
+        if note:  # R25, N6: what a person must know is not only in --json
+            print(note)
     return data
 
 

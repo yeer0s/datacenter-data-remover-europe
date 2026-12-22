@@ -313,6 +313,46 @@ def _has_case_in_current_round(conn, subject_id, broker_id) -> bool:
     return row is not None
 
 
+SCOPE_CANCELLED = "not eligible at send time"  # the reason ``mailer._recipient_check`` gives a first letter it cancels
+
+
+def _revive_scope_cancelled(conn, subject_id, broker_id) -> int:
+    """Plan again the first letter that the scope check cancelled, once its broker is back in scope (R23, I11).
+
+    A case that never sent a letter (stage ``new``) is not paused when its broker leaves the scope: the
+    first request is cancelled at send time.  Nothing else ever planned that letter again, so the case sat in
+    ``new`` for good.  Only that reason is revived, never a letter the person cancelled; the caller owns the
+    transaction and only calls it for a broker that is eligible now.  Returns the number of letters revived.
+    """
+    current = _current_round(conn, subject_id, broker_id)
+    if current is None:
+        return 0
+    revived = 0
+    for case in conn.execute(
+        "SELECT id FROM cases WHERE subject_id = ? AND broker_id = ? AND round = ? "
+        "AND stage = 'new' AND paused_at IS NULL",
+        (subject_id, broker_id, current),
+    ).fetchall():
+        if conn.execute(
+            "SELECT 1 FROM requests WHERE case_id = ? AND state != 'cancelled'", (int(case["id"]),)
+        ).fetchone() is not None:
+            continue  # a letter is still on its way, or the person's own act cancelled the rest
+        row = conn.execute(
+            "SELECT id FROM requests WHERE case_id = ? AND kind = 'access' AND parent_ref = '' "
+            "AND state = 'cancelled' AND state_reason = ? ORDER BY id DESC LIMIT 1",
+            (int(case["id"]), SCOPE_CANCELLED),
+        ).fetchone()
+        if row is None:
+            continue
+        conn.execute(
+            "UPDATE requests SET state = 'planned', state_reason = NULL, attempts = 0, body_sha256 = NULL, "
+            "updated_at = ? WHERE id = ?",
+            (util.utcnow_iso(), int(row["id"])),
+        )
+        revived += 1
+    return revived
+
+
 def _insert_case(conn, subject_id, broker_id, *, stage, round_no=1):
     """Insert one case and return its row, or ``None`` on a duplicate."""
     now = util.utcnow_iso()
@@ -470,6 +510,9 @@ def plan_new(ctx: RunContext) -> dict:
         for broker_row in ordered:
             broker_id = str(broker_row["id"])
             if _has_case_in_current_round(conn, subject_id, broker_id):
+                if not dry:
+                    with db.transaction(conn):
+                        _revive_scope_cancelled(conn, subject_id, broker_id)
                 continue
 
             new_today = _new_planned_today(conn, ctx.today)
@@ -1005,6 +1048,8 @@ def _execute_run(*, send, home, allow_network, offline, leftover):
                 elif not isinstance(result, dict):
                     result = {"value": result}
                 ctx.results[name] = result
+                if name == "followup" and ctx.send and _followup_clean(result):
+                    _mark_followup(conn, run_id)
                 if name == "report":
                     report_path = str(result.get("path") or "") or None
 
@@ -1079,6 +1124,33 @@ def _report_data(ctx: RunContext, report_path: str | None) -> dict:
         return report.snapshot(ctx)
     except Exception:
         return {}
+
+
+def _followup_clean(result) -> bool:
+    """R35: did the followup step return without failing there?  No ``error`` of the step, and no ``error`` of the complaint
+    hook (``followup.step`` ``hooks``, key ``brokerrights.complaints``).  R36 (review 35, finding 1): the hook's ``failed``
+    count is not read.  ``complaints.build_ready`` counts a pack that could not be built over every case of the run, so one
+    case whose pack fails on every run would keep every run unmarked and hold back the closing advice of every other case.
+    A pack still owed is a property of its own case instead (``complaints.pack_owed``, read by ``tasks._stuck_advice``).
+    The breach hook is not read: a failed breach lookup leaves no work on a case."""
+    if not isinstance(result, dict) or _recorded_error(result):
+        return False
+    hooks = result.get("hooks") or {}
+    packs = hooks.get("brokerrights.complaints") if isinstance(hooks, dict) else None
+    if isinstance(packs, dict) and packs.get("error"):
+        return False
+    return True
+
+
+def _mark_followup(conn, run_id: int) -> None:
+    """R35: mark the run row once its followup step returned without an error in a send run (``followup_ok = 1``, migration
+    0010; the steps list in ``summary_json`` also names a failed step).  ``tasks._run_reached_followup`` reads it with the
+    run's ``started_at``: a stuck letter's task advises ``cases close`` only after such a run started after the case last
+    changed.  A failure here is logged and leaves the flag 0, which only delays that advice."""
+    try:
+        conn.execute("UPDATE runs SET followup_ok = 1 WHERE id = ?", (run_id,))
+    except Exception as exc:
+        logger.error("could not mark the run row: %s", util.redact(str(exc)))
 
 
 def _finish_run(*, conn, run_id, exit_code, report_path, results) -> None:

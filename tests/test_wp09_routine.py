@@ -375,6 +375,51 @@ class TestRoutine(unittest.TestCase):
             self.assertEqual(routine.run(send=True, offline=True), 10)
             self.assertEqual(len(server.messages), 4)
 
+    def test_fix143_a_first_letter_the_scope_cancelled_is_planned_again_when_the_broker_is_back(self):
+        """I11: the first request of a case that never sent a letter is cancelled at send time while its broker is out
+        of scope; nothing planned it again, so the case sat in ``new`` for good."""
+        with temp_home() as home:
+            server = self._fake_server()
+            self._prepare(server=server)
+            self.assertEqual(routine.run(send=True, offline=True), 10)
+            self.assertEqual(len(server.messages), 4)
+            broker = "d-es-lists-example"  # not the pt-people address, which the alias broker shares
+            with database() as conn:  # the state the send-time scope check leaves: first request cancelled, case in new
+                request = conn.execute("SELECT * FROM requests WHERE broker_id = ?", (broker,)).fetchone()
+                for table in ("deadlines", "messages", "actions"):
+                    conn.execute(f"DELETE FROM {table} WHERE request_id = ?", (request["id"],))
+                conn.execute("UPDATE requests SET state = 'cancelled', state_reason = ?, sent_at = NULL, "
+                             "receipt_date = NULL WHERE id = ?", (routine.SCOPE_CANCELLED, request["id"]))
+                conn.execute("UPDATE cases SET stage = 'new' WHERE id = ?", (request["case_id"],))
+                conn.commit()
+            self.assertEqual(routine.run(send=True, offline=True), 10)
+            with database() as conn:
+                after = conn.execute("SELECT state, state_reason FROM requests WHERE broker_id = ?", (broker,)).fetchone()
+                stage = conn.execute("SELECT stage FROM cases WHERE broker_id = ?", (broker,)).fetchone()[0]
+            self.assertEqual(tuple(after), ("sent", None))
+            self.assertEqual(stage, "access_sent")
+            self.assertEqual(len(server.messages), 5)
+
+    def test_fix143_a_first_letter_the_person_cancelled_is_not_planned_again(self):
+        with temp_home() as home:
+            server = self._fake_server()
+            self._prepare(server=server)
+            self.assertEqual(routine.run(send=True, offline=True), 10)
+            broker = "d-es-lists-example"  # not the pt-people address, which the alias broker shares
+            with database() as conn:
+                request = conn.execute("SELECT * FROM requests WHERE broker_id = ?", (broker,)).fetchone()
+                for table in ("deadlines", "messages", "actions"):
+                    conn.execute(f"DELETE FROM {table} WHERE request_id = ?", (request["id"],))
+                conn.execute("UPDATE requests SET state = 'cancelled', state_reason = ?, sent_at = NULL, "
+                             "receipt_date = NULL WHERE id = ?", ("cancelled by a person (cases cancel-pending)", request["id"]))
+                conn.execute("UPDATE cases SET stage = 'new' WHERE id = ?", (request["case_id"],))
+                conn.commit()
+            self.assertEqual(routine.run(send=True, offline=True), 10)
+            with database() as conn:
+                state = conn.execute("SELECT state FROM requests WHERE broker_id = ?", (broker,)).fetchone()[0]
+            self.assertEqual(state, "cancelled")
+            self.assertEqual(len(server.messages), 4)
+
     # -- test 4 ------------------------------------------------------------
 
     def test_04_kill_switch_stops_the_run_and_still_reports(self):

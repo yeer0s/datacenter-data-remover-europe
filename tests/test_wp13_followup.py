@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from brokerrights import (classify, cli, config, db, drafting, followup, inbound, paths, routine,
+from brokerrights import (classify, cli, clock, config, db, drafting, followup, inbound, paths, routine,
                           safety, subjects, tasks, util)
 from brokerrights.errors import UsageError
 from tools.fakesmtp import FakeSMTP
@@ -25,6 +25,14 @@ from tests import helpers
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "replies"
 RECEIPT = "2027-03-05"
 MID_DAY = "T12:00:00Z"
+
+
+def _stamp(day: str) -> str:
+    """FIX126 (R19 4d): the UTC stamp of 12:00 LOCAL on *day*, as the injected clock reads it (``util.now_local`` is 12:00
+    local on the test day), so a reply is never stamped in the future of the clock whatever the zone (UTC+13 included)."""
+    noon = _dt.datetime.combine(_dt.date.fromisoformat(day), _dt.time(12, 0))
+    noon = noon.replace(tzinfo=clock.LOCAL_TZ) if clock.LOCAL_TZ is not None else noon.astimezone()
+    return noon.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class _FollowupBase(unittest.TestCase):
@@ -112,7 +120,7 @@ class _FollowupBase(unittest.TestCase):
             "excerpt, links_json, attachments_json, created_at) VALUES ('in', ?, ?, "
             "'d-pt-people-example', ?, ?, 100, 'in_reply_to', ?, 0.9, ?, ?, ?, '[]', ?)",
             (self.request["id"], self.case["id"], f"<in{self.n}@pt-people.example>",
-             day + MID_DAY, cls, needs_review, excerpt, json.dumps(links or []), now))
+             _stamp(day), cls, needs_review, excerpt, json.dumps(links or []), now))
         return cur.lastrowid
 
     def _ctx(self):
@@ -938,7 +946,9 @@ class TestTime(_FollowupBase):
         self.conn.execute("UPDATE requests SET parent_ref = 'BR-ABCDEFGH-02' WHERE id = ?",
                           (erasure["id"],))  # a letter planned on the readdress ref
         erasure = self._rows("SELECT * FROM requests WHERE id = ?", erasure["id"])[0]
-        self.assertEqual(mailer.silence_gate(self.conn, erasure, _dt.date(2027, 4, 21))[0], "held")
+        gate = mailer.silence_gate(self.conn, erasure, _dt.date(2027, 4, 21))
+        self.assertIsNotNone(gate)  # the incident is keyed on the root, the letter on the readdress ref (OE4)
+        self.assertEqual(gate[0], "held")
         self.assertIsNone(mailer.silence_gate(self.conn, erasure, _dt.date(2027, 4, 23)))
 
     # -- FIX93: the stage claims a queued erasure only when a letter exists ---------
@@ -1153,7 +1163,9 @@ class TestTime(_FollowupBase):
 
     # -- F3 ---------------------------------------------------------------------
     def test_13_a_reply_before_the_request_left_does_not_answer_it(self):
-        self.conn.execute("UPDATE deadlines SET status = 'met'")
+        # the access row is met by the reply below (R20-B: a row stored met with no reply on file is not trusted, so the
+        # fixture no longer forces it; the access letter left before that reply)
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
         erasure = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-02", ACCESS_REF,
                                 receipt="2027-03-06")
         # The access reply arrived on the day the erasure letter left, but before it.
@@ -1206,8 +1218,11 @@ class TestTime(_FollowupBase):
             self.conn, int(self.case["id"]), self.request))
 
     def test_fix90_a_reply_at_the_exact_sent_at_does_not_count_one_second_later_does(self):
-        # fixed UTC values on both sides, so the result cannot depend on the machine time zone
-        self._msg("data_provided", day="2027-04-10")  # received_at 2027-04-10T12:00:00Z
+        # both sides read the one injected-clock stamp (``_stamp``), so the result cannot depend on the machine time zone
+        self._msg("data_provided", day="2027-04-10")  # received_at = 12:00 local on the day, as UTC
+        stamp = _stamp("2027-04-10")
+        one_second_before = (_dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+                             - _dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         case_id = int(self.case["id"])
 
         def request_sent_at(value):
@@ -1216,12 +1231,11 @@ class TestTime(_FollowupBase):
             return self.conn.execute("SELECT * FROM requests WHERE id = ?",
                                      (self.request["id"],)).fetchone()
 
-        same = request_sent_at("2027-04-10T12:00:00Z")
+        same = request_sent_at(stamp)
         self.assertEqual(followup._substantive_replies(self.conn, case_id, same), [])
         self.assertFalse(followup._substantive_reply(self.conn, case_id, same))
-        before = request_sent_at("2027-04-10T11:59:59Z")
-        self.assertEqual(followup._substantive_replies(self.conn, case_id, before),
-                         ["2027-04-10" + MID_DAY])
+        before = request_sent_at(one_second_before)
+        self.assertEqual(followup._substantive_replies(self.conn, case_id, before), [stamp])
         self.assertTrue(followup._substantive_reply(self.conn, case_id, before))
 
     def test_fix73_an_erasure_reminder_is_sent_and_the_complaint_says_so_per_request(self):
@@ -1246,10 +1260,8 @@ class TestTime(_FollowupBase):
         case_id = int(self.case["id"])
         access = self.conn.execute("SELECT * FROM requests WHERE id = ?",
                                    (self.request["id"],)).fetchone()
-        self.assertEqual(followup._substantive_replies(self.conn, case_id, access),
-                         ["2027-03-10" + MID_DAY])
-        self.assertEqual(followup._substantive_replies(self.conn, case_id, erasure),
-                         ["2027-03-25" + MID_DAY])
+        self.assertEqual(followup._substantive_replies(self.conn, case_id, access), [_stamp("2027-03-10")])
+        self.assertEqual(followup._substantive_replies(self.conn, case_id, erasure), [_stamp("2027-03-25")])
 
     def test_fix73_a_reply_that_names_the_erasure_request_answers_it_not_the_access(self):
         erasure, edl = self._access_and_erasure()
@@ -1524,7 +1536,7 @@ class TestEraseDraft(_FollowupBase):
         self.assertEqual(self._requests("erasure_objection"), [])
         self.assertEqual(len(self._draft_tasks()), 1)
         self.assertTrue((self.home / "outbox" / "drafts" / "BR-ABCDEFGH.eml").is_file())
-        self.assertNotEqual(self._case_now()["stage"], "erasure_queued")
+        self.assertEqual(self._case_now()["stage"], "erasure_queued")  # FIX143 (I5): the held letter's task follows the case up
         # A second late reply while the draft is open creates no second draft.
         self._msg("data_provided", day="2027-04-02")
         followup.handle_messages(self._ctx())
@@ -2579,8 +2591,10 @@ class TestWindowAttribution(_FollowupBase):
         reminder = self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
         self.conn.execute("UPDATE requests SET sent_at = '2027-04-08T10:00:00Z' WHERE id = ?", (reminder["id"],))
         self.mid = self._msg(cls, day=reply_day, needs_review=1 if late else 0)
-        self._step(reply_day)
-        self._step("2027-04-23")
+        # a late-reviewed reply is read by the run in the order the days came: one received after the escalation day
+        # reaches the case after the silence escalated (R18-C2); on file before the run (late=False) it is read first
+        for day in (sorted([reply_day, "2027-04-23"]) if late else [reply_day, "2027-04-23"]):
+            self._step(day)
         if late:
             case = self._case_now()
             self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
@@ -2648,6 +2662,51 @@ class TestWindowAttribution(_FollowupBase):
         window = self._rows("SELECT * FROM deadlines WHERE kind = 'reminder_window'")[0]
         self.assertNotEqual(window["status"], "met")
         self.assertNotEqual(followup.deadline_outcome(self.conn, window, _dt.date(2027, 4, 25))[0], "met")
+        # missed stays missed (R17 minor 3): the run that reads the late reply does not cancel the window
+        self.assertEqual(window["status"], "missed")
+        self.assertEqual(followup.deadline_outcome(self.conn, window, _dt.date(2027, 4, 25))[0], "missed")
+
+    def _late_erasure_reply(self, reply_day, cls):
+        """An erasure letter (04-09) and its reminder (05-14, window to 05-28); *reply_day*'s reply to the erasure
+        letter is reviewed after the silence run of 05-29 escalated the erasure silence."""
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        erasure = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-02", ACCESS_REF, receipt="2027-04-09")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-04-09T10:00:00Z' WHERE id = ?", (erasure["id"],))
+        self._deadline(self.case, erasure, "2027-05-10")
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE request_id = ?", (erasure["id"],))
+        reminder = self._sent_reminder("BR-ABCDEFGH-02", "2027-05-14", "2027-05-28")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-05-14T10:00:00Z' WHERE id = ?", (reminder["id"],))
+        self.mid = self._msg(cls, day=reply_day, needs_review=1)
+        self.conn.execute("UPDATE messages SET request_id = ? WHERE id = ?", (erasure["id"], self.mid))
+        for day in sorted([reply_day, "2027-05-29"]):  # the days in the order they came (R18-C2)
+            self._step(day)
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_erasure"))
+        self.conn.execute("UPDATE messages SET needs_review = 0 WHERE id = ?", (self.mid,))
+        self._today("2027-05-31")
+        followup.handle_messages(self._ctx())
+
+    def _silence_erasure_left(self):
+        return (self._rows("SELECT 1 FROM complaints WHERE reason = 'silence_erasure' AND status = 'ready'"),
+                self._rows("SELECT 1 FROM human_tasks WHERE kind = 'complaint_filing' "
+                           "AND task_key = 'silence_erasure' AND status = 'open'"))
+
+    def test_r17_2_a_late_reviewed_reply_to_the_erasure_letter_in_the_window_leaves_no_silence_pack(self):
+        for cls in ("erasure_confirmed", "no_data", "refused"):
+            with self.subTest(cls=cls):
+                self.setUp()
+                self._late_erasure_reply("2027-05-20", cls)
+                self.assertEqual(self._silence_erasure_left(), ([], []))
+                self.assertEqual(self._silence_access_left(), ([], []))
+
+    def test_r17_2_a_late_reviewed_reply_to_the_erasure_letter_after_the_window_keeps_the_silence_pack(self):
+        for cls in ("erasure_confirmed", "no_data", "refused"):
+            with self.subTest(cls=cls):
+                self.setUp()
+                self._late_erasure_reply("2027-05-30", cls)  # after the run of 05-29: the silence was real when it escalated
+                ready, filing = self._silence_erasure_left()
+                self.assertEqual((len(ready), len(filing)), (1, 1))
 
     def test_the_window_read_met_is_closed_by_the_escalation_run(self):
         self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
@@ -2754,14 +2813,1215 @@ class TestWindowAttribution(_FollowupBase):
             self.assertEqual(row["request_id"], self.request["id"])
             self.assertEqual(followup._reply_request(self.conn, self.case["id"], row)["ref"], answered, method)
 
-    def test_at6_a_statutory_row_read_extended_makes_the_letter_obsolete_not_early(self):
+    def _moved_chain(self, receipt):
+        """The access letter (response date 04-05) and a readdress letter made on *receipt* with its own, later date."""
         self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
-        row = self._rows("SELECT * FROM deadlines WHERE request_id = ?", self.request["id"])[0]
-        with mock.patch.object(followup, "chain_current_response", return_value=row), \
-                mock.patch.object(followup, "deadline_outcome", return_value=("extended", None)):
-            verdict, reason = followup.silence_verdict(self.conn, self.request, _dt.date(2027, 4, 10))
+        return self._readdress(receipt, receipt)
+
+    def test_r17_1_a_later_date_of_the_chain_makes_the_early_letter_obsolete_by_its_row_count_alone(self):
+        readdress = self._moved_chain("2027-03-10")  # its own date is later than the access letter's 04-05
+        current = followup.chain_current_response(self.conn, self.request)
+        self.assertEqual(current["request_id"], readdress["id"])
+        # the access letter has ONE row; only the chain's current row (not its own count) says the date moved on (N2)
+        self.assertEqual(len(self._rows("SELECT 1 FROM deadlines WHERE request_id = ?", self.request["id"])), 1)
+        verdict, reason = followup.silence_verdict(self.conn, self.request, _dt.date(2027, 4, 8))
         self.assertEqual(verdict, "obsolete")
-        self.assertIn("moved to", reason)
+        self.assertIn(f"moved to {current['due_date']}", reason)
+
+    def test_r17_1_the_gate_cancels_the_access_letters_reminder_when_the_readdress_row_is_missed(self):
+        readdress = self._moved_chain("2027-03-06")  # own date 2027-04-06
+        day = _dt.date(2027, 4, 9)  # past both dates plus the grace
+        self.assertEqual(followup.silence_verdict(self.conn, self.request, day)[0], "ok")  # the date is the chain's
+        verdict, reason = followup.silence_verdict(self.conn, self.request, day, reminder=True)
+        self.assertEqual(verdict, "obsolete")
+        self.assertIn("another letter of the chain", reason)
+        self.assertEqual(followup.silence_verdict(self.conn, readdress, day, reminder=True)[0], "ok")
+
+    def test_d4_the_send_gate_asks_for_the_reminder_verdict_of_a_reminder_letter(self):
+        from brokerrights import mailer
+        readdress = self._moved_chain("2027-03-06")  # own date 2027-04-06
+        day = _dt.date(2027, 4, 9)
+        old = self._request(self.case, "reminder", "BR-ABCDEFGH-03", ACCESS_REF, receipt="2027-04-09")
+        new = self._request(self.case, "reminder", "BR-ABCDEFGH-04", readdress["ref"], receipt="2027-04-09")
+        gate = mailer.silence_gate(self.conn, old, day)  # the chain's date belongs to the readdress letter, not this one
+        self.assertIsNotNone(gate)
+        self.assertEqual(gate[0], "cancelled")
+        self.assertIn("another letter of the chain", gate[1])
+        self.assertIsNone(mailer.silence_gate(self.conn, new, day))
+
+    def test_r17_1_one_reminder_per_chain_for_a_moved_reply_in_the_planning(self):
+        readdress = self._moved_chain("2027-03-06")
+        self._step("2027-04-08")  # the access letter is past its grace, the readdress letter is not
+        self.assertEqual(self._requests("reminder"), [])
+        self._step("2027-04-09")
+        (reminder,) = self._requests("reminder")
+        self.assertEqual(reminder["parent_ref"], readdress["ref"])
+        self._step("2027-04-10")
+        self.assertEqual(len(self._requests("reminder")), 1)
+        self.assertEqual(sorted(r["status"] for r in self._rows(
+            "SELECT status FROM deadlines WHERE kind = 'statutory_response'")), ["missed", "missed"])
+
+    def test_r17_1_a_resumed_case_owes_one_reminder_per_chain(self):
+        readdress = self._moved_chain("2027-03-06")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        for row in self._rows("SELECT id FROM deadlines"):
+            self.conn.execute("INSERT INTO meta (key, value) VALUES (?, '1')",
+                              (followup._HELD_REMINDER_PREFIX + str(row["id"]),))
+        self._today("2027-04-12")
+        self.assertEqual(followup._remind_held(self._ctx(), frozenset()), 1)
+        (reminder,) = self._requests("reminder")
+        self.assertEqual(reminder["parent_ref"], readdress["ref"])
+
+    def test_r17_1_the_send_path_sends_one_reminder_per_chain(self):
+        server = FakeSMTP()
+        server.start()
+        self.addCleanup(server.stop)
+        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
+        self.conn.execute("UPDATE brokers SET country = 'PT'")
+        readdress = self._moved_chain("2027-03-06")
+        self.conn.commit()
+        for day in ("2027-04-08", "2027-04-09", "2027-04-10", "2027-04-11"):
+            os.environ["BR_TODAY"] = day
+            routine.run(send=True, offline=True)
+        reminders = self._requests("reminder")
+        self.assertEqual([(r["parent_ref"], r["state"]) for r in reminders], [(readdress["ref"], "sent")])
+        self.assertEqual(len(server.messages), 1)
+
+    def test_r16_n4_a_later_dated_letter_is_not_read_extended_by_an_earlier_extension(self):
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self._msg("extension", day="2027-03-20")
+        self._step("2027-03-20")  # extended to 2027-06-07 on the access letter
+        readdress = self._readdress("2027-05-20", "2027-05-20")  # its own date is later than the extended one
+        own = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'statutory_response'",
+                         readdress["id"])[0]
+        self.assertGreater(own["due_date"], "2027-06-07")
+        self.assertEqual(followup.deadline_outcome(self.conn, own, _dt.date(2027, 6, 10))[0], "open")
+        self.assertEqual(followup.deadline_outcome(self.conn, own, _dt.date(2027, 7, 1))[0], "missed")
+
+    def test_r16_n12_a_cancelled_row_is_never_the_chains_current_response(self):
+        readdress = self._moved_chain("2027-03-10")  # its own date is later than the access letter's 04-05
+        own = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'statutory_response'",
+                         readdress["id"])[0]
+        self.assertEqual(followup.chain_current_response(self.conn, self.request)["id"], own["id"])
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (own["id"],))
+        current = followup.chain_current_response(self.conn, self.request)
+        self.assertEqual(current["request_id"], self.request["id"])
+        self.assertEqual([r["id"] for r in followup._chain_response_rows(self.conn, self.request)], [current["id"]])
+
+
+class TestResubmissionAfterReminder(_FollowupBase):
+    """FIX119 (R18-A): a form resubmitted after the reminder went out never leaves the new date unchased."""
+
+    _today = TestTime._today
+    _step = TestTime._step
+    _window = TestTime._window
+    _sent_reminder = TestTime._sent_reminder
+    _readdress = TestWindowAttribution._readdress
+    _moved_chain = TestWindowAttribution._moved_chain
+
+    def _resubmitted(self, window=True):
+        """Date 04-05 missed, reminder sent on 04-08 (window to 04-22), a form resubmitted on 04-12 (new date 05-12)."""
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        reminder = self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
+        if not window:
+            self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE kind = 'reminder_window'")
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, status, created_at, "
+            "updated_at) VALUES (?, ?, 'statutory_response', '2027-04-12', '2027-05-12', 'L03;E03', 'open', ?, ?)",
+            (self.case["id"], self.request["id"], now, now))
+        return reminder
+
+    def test_r18_a_the_window_follows_the_newer_statutory_date_and_the_silence_after_it_escalates(self):
+        self._resubmitted()
+        self._step("2027-04-23")  # the window's last day has passed, the new date has not
+        window, = self._rows("SELECT * FROM deadlines WHERE kind = 'reminder_window'")
+        self.assertEqual((window["status"], window["due_date"]), ("open", "2027-05-14"))
+        self.assertEqual(self._case_now()["stage"], "access_sent")
+        self._step("2027-05-14")
+        self.assertEqual(self._case_now()["stage"], "access_sent")  # not yet after the new date plus the grace
+        self._step("2027-05-15")
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+        self.assertEqual(len(self._requests("reminder")), 1)  # one reminder letter exists per chain
+
+    def test_r18_a_a_home_whose_window_was_already_cancelled_gets_one_for_the_missed_date(self):
+        self._resubmitted(window=False)
+        self._step("2027-05-15")
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
+        self.assertEqual(len(self._requests("erasure_objection")), 1)
+
+    def test_r18_a_no_window_is_opened_for_a_date_a_reminder_went_out_after_or_that_is_still_ahead(self):
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE kind = 'reminder_window'")
+        self._step("2027-04-10")  # the reminder (04-08) went out after the date (04-05): it covers it
+        self.assertEqual(self._deadline_windows(), ["cancelled"])
+
+    def _deadline_windows(self):
+        return [r["status"] for r in self._rows("SELECT status FROM deadlines WHERE kind = 'reminder_window'")]
+
+    def test_r18_a_the_send_path_ends_a_resubmission_in_the_erasure_letter(self):
+        server = FakeSMTP()
+        server.start()
+        self.addCleanup(server.stop)
+        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
+        self.conn.execute("UPDATE brokers SET country = 'PT'")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self.conn.commit()
+        day = _dt.date(2027, 4, 5)
+        subjects_sent = []
+        seen = 0
+        while day <= _dt.date(2027, 5, 25):
+            os.environ["BR_TODAY"] = day.isoformat()
+            if day == _dt.date(2027, 4, 12):
+                case = self._case_now()
+                task_id = tasks.open_task(
+                    self.conn, "web_form", case_id=int(case["id"]), broker_id=case["broker_id"], key=ACCESS_REF,
+                    payload={"broker_id": case["broker_id"], "request_id": int(self.request["id"]),
+                             "request_ref": ACCESS_REF, "kind": "access", "origin": "reply_redirect"})
+                self.conn.commit()
+                out = io.StringIO()
+                with helpers.human_gate_passes(), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(cli.main(["--json", "tasks", "done", str(task_id), "--outcome", "submitted"]), 0)
+            routine.run(send=True, offline=True)
+            for message in server.messages[seen:]:
+                subjects_sent.append((day.isoformat(),
+                                      str(email.message_from_bytes(message["data_bytes"],
+                                                                   policy=email.policy.default)["subject"])))
+            seen = len(server.messages)
+            day += _dt.timedelta(days=1)
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["sent"])
+        erasure, = self._requests("erasure_objection")
+        self.assertEqual(erasure["state"], "sent")
+        self.assertEqual(len(subjects_sent), 2, subjects_sent)  # the reminder, then the erasure letter after 05-14
+        self.assertEqual(subjects_sent[0][0], "2027-04-08")
+        self.assertGreaterEqual(subjects_sent[1][0], "2027-05-15")
+        self.assertNotEqual(self._case_now()["stage"], "access_sent")  # no stall
+
+    def test_d4_a_reminder_planned_for_a_letter_that_lost_the_chains_current_date_is_cancelled_at_send(self):
+        server = FakeSMTP()
+        server.start()
+        self.addCleanup(server.stop)
+        helpers.make_send_ready(self.conn, self.home, server.port, lock=False)
+        self.conn.execute("UPDATE brokers SET country = 'PT'")
+        readdress = self._moved_chain("2027-03-06")  # the chain's current date is 04-06, on the readdress letter
+        stale = self._request(self.case, "reminder", "BR-ABCDEFGH-03", ACCESS_REF, receipt=None)
+        self.conn.execute("UPDATE requests SET state = 'planned', sent_at = NULL, receipt_date = NULL WHERE id = ?",
+                          (stale["id"],))
+        self.conn.commit()
+        os.environ["BR_TODAY"] = "2027-04-09"
+        routine.run(send=True, offline=True)
+        stale = self._rows("SELECT * FROM requests WHERE id = ?", stale["id"])[0]
+        self.assertEqual(stale["state"], "cancelled")
+        self.assertTrue(stale["state_reason"].startswith("send gate:"), stale["state_reason"])
+        sent = [r for r in self._requests("reminder") if r["state"] == "sent"]
+        self.assertEqual([r["parent_ref"] for r in sent], [readdress["ref"]])
+        self.assertEqual(len(server.messages), 1)
+
+
+class TestSilencePackByItsGround(_FollowupBase):
+    """FIX120 (R18-B, R18-C): each silence pack is judged by its own ground, and a late review equals a review on arrival."""
+
+    _today = TestTime._today
+    _step = TestTime._step
+    _window = TestTime._window
+    _sent_reminder = TestTime._sent_reminder
+
+    def _erasure_state(self):
+        """Access letter 03-05 (date missed), erasure letter 04-09 (date 05-10 missed), its reminder 05-14 (window to 05-28)."""
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        erasure = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-02", ACCESS_REF, receipt="2027-04-09")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-04-09T10:00:00Z' WHERE id = ?", (erasure["id"],))
+        self._deadline(self.case, erasure, "2027-05-10")
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE request_id = ?", (erasure["id"],))
+        reminder = self._sent_reminder("BR-ABCDEFGH-02", "2027-05-14", "2027-05-28")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-05-14T10:00:00Z' WHERE id = ?", (reminder["id"],))
+        return erasure, reminder
+
+    def _threaded_on(self, kind, erasure, reminder):
+        """The letter of *kind* a reply is threaded on: the chains' own letters, else one made for the cell."""
+        if kind == "access":
+            return self.request
+        if kind == "erasure_objection":
+            return erasure
+        if kind == "reminder":
+            return reminder
+        parent = erasure["ref"] if kind in ("id_wall_reply", "readdress") else ""  # follow-ups continue a letter
+        letter = self._request(self.case, kind, "BR-ABCDEFGH-03", parent, receipt="2027-04-09")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-04-09T10:00:00Z' WHERE id = ?", (letter["id"],))
+        return letter
+
+    def _cell(self, cls, kind, late, reply_day="2027-05-20"):
+        """One reply of *cls* threaded on a letter of *kind*, inside the erasure window; reviewed on arrival or late."""
+        self.setUp()
+        erasure, reminder = self._erasure_state()
+        letter = self._threaded_on(kind, erasure, reminder)
+        for day in sorted({reply_day, "2027-05-29"}):  # the reply is on file from its own day, not before
+            if day == reply_day:
+                mid = self._msg(cls, day=reply_day, needs_review=1 if late else 0)
+                self.conn.execute("UPDATE messages SET request_id = ? WHERE id = ?", (letter["id"], mid))
+            self._step(day)
+        if late:
+            self.conn.execute("UPDATE messages SET needs_review = 0 WHERE id = ?", (mid,))
+            self._today("2027-05-31")
+            followup.handle_messages(self._ctx())
+        self._step("2027-06-01")
+        return self._state()
+
+    def _state(self):
+        # what is still owed or standing: the packs not closed, every window's status, the tasks still open (a pack that
+        # was made and closed, and a review task that was done, are the late run's history, not an obligation)
+        return {
+            "packs": sorted((r["reason"], r["status"]) for r in self._rows(
+                "SELECT * FROM complaints WHERE status != 'closed'")),
+            # the rescan date of a closed case is a year from the day it closed, so it is the review's own day (not compared)
+            "windows": sorted((r["kind"], r["status"], r["due_date"]) for r in self._rows(
+                "SELECT * FROM deadlines WHERE kind != 'rescan_due'")),
+            "tasks": sorted((t["kind"], t["task_key"]) for t in self._rows(
+                "SELECT * FROM human_tasks WHERE status = 'open'")),
+        }
+
+    def _access_reply(self, cls, late, reply_day):
+        """The access reminder went on 04-08 (window to 04-22); *cls* received on *reply_day*, reviewed on arrival or late."""
+        self.setUp()
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z'")
+        self.conn.execute("UPDATE deadlines SET status = 'missed'")
+        reminder = self._sent_reminder(ACCESS_REF, "2027-04-08", "2027-04-22")
+        self.conn.execute("UPDATE requests SET sent_at = '2027-04-08T10:00:00Z' WHERE id = ?", (reminder["id"],))
+        for day in sorted({reply_day, "2027-04-23"}):  # the reply is on file from its own day, not before
+            if day == reply_day:
+                mid = self._msg(cls, day=reply_day, needs_review=1 if late else 0)
+            self._step(day)
+        if late:
+            self.conn.execute("UPDATE messages SET needs_review = 0 WHERE id = ?", (mid,))
+            self._today("2027-04-27")
+            followup.handle_messages(self._ctx())
+        self._step("2027-04-28")
+        return self._state()
+
+    def test_r18_c1_a_window_the_closed_case_leaves_behind_is_missed_for_every_reply_class(self):
+        for cls in ("no_data", "erasure_confirmed", "data_provided", "refused"):
+            with self.subTest(cls=cls):
+                self._access_reply(cls, False, "2027-04-23")  # the day after the window's last day
+                window = self._rows("SELECT status FROM deadlines WHERE kind = 'reminder_window'")
+                self.assertEqual([r["status"] for r in window], ["missed"])
+                self.assertEqual(self._case_now()["stage"] in ("closed_no_data", "closed_claimed_erased"),
+                                 cls in ("no_data", "erasure_confirmed"))
+
+    def test_r18_c2_a_reply_on_the_escalation_day_reviewed_late_leaves_what_a_review_on_arrival_leaves(self):
+        for cls in ("data_provided", "refused", "no_data", "erasure_confirmed"):
+            with self.subTest(cls=cls):
+                early, late = self._access_reply(cls, False, "2027-04-23"), self._access_reply(cls, True, "2027-04-23")
+                self.assertEqual(late, early)
+                self.assertNotIn(("silence_access", "ready"), late["packs"])
+                self.assertNotIn(("complaint_filing", "silence_access"), late["tasks"])
+
+    def test_r18_c2_a_reply_after_the_escalation_day_leaves_the_pack_whenever_it_is_reviewed(self):
+        for cls in ("data_provided", "refused", "no_data", "erasure_confirmed"):
+            with self.subTest(cls=cls):
+                early, late = self._access_reply(cls, False, "2027-04-24"), self._access_reply(cls, True, "2027-04-24")
+                self.assertEqual(late, early)
+                self.assertIn(("silence_access", "ready"), late["packs"])  # the silence was real when it escalated
+                self.assertIn(("complaint_filing", "silence_access"), late["tasks"])
+
+    def test_r18_b_a_reply_threaded_on_the_access_letter_after_the_erasure_window_keeps_the_erasure_pack(self):
+        for cls in sorted(followup._CASE_WIDE):
+            with self.subTest(cls=cls):
+                late = self._cell(cls, "access", True, reply_day="2027-05-30")  # after the run of 05-29
+                self.assertEqual(late, self._cell(cls, "access", False, reply_day="2027-05-30"))
+                self.assertIn(("silence_erasure", "ready"), late["packs"])
+
+    def test_the_table_of_reply_class_by_letter_kind_by_timing_is_generated_and_every_cell_agrees(self):
+        # the cells come from the code: the classifier's classes and the letter kinds the requests table allows; a
+        # class or kind added to either fails here until the table below handles it
+        import re
+        schema = (Path(followup.__file__).parent / "migrations" / "0001_init.sql").read_text(encoding="utf-8")
+        kinds = re.search(r"CREATE TABLE requests.*?kind\s+TEXT NOT NULL CHECK \(kind IN \(([^)]*)\)", schema, re.S)
+        kinds = set(re.findall(r"'(\w+)'", kinds.group(1)))
+        handled_kinds = {"access", "erasure_objection", "objection_dm", "withdraw_consent", "reminder", "id_wall_reply",
+                         "readdress"}
+        handled_classes = {"bounce", "auto_reply", "acknowledged", "extension", "id_request", "more_info_request",
+                           "use_form", "verify_link", "moved", "no_data", "data_provided", "erasure_confirmed",
+                           "refused", "unknown"}
+        self.assertEqual(kinds, handled_kinds)
+        self.assertEqual(set(classify.CLASSES), handled_classes)
+        for cls in sorted(classify.CLASSES):
+            for kind in sorted(kinds):
+                with self.subTest(cls=cls, kind=kind):
+                    early, late = self._cell(cls, kind, False), self._cell(cls, kind, True)
+                    self.assertEqual(late, early)
+                    if cls in followup._CASE_WIDE:  # a reply that settles the case, in time for the erasure date
+                        self.assertNotIn(("silence_erasure", "ready"), late["packs"])
+                        self.assertNotIn(("complaint_filing", "silence_erasure"), late["tasks"])
+
+
+class TestReaddressKeepsItsDate(_FollowupBase):
+    """R20-A: a readdress letter whose request was answered before it left keeps its date and its reminders; only the
+    complaint text says that the reply was recorded before the letter was re-sent (wording only)."""
+
+    _today = TestTime._today
+    _step = TestTime._step
+    _readdress = TestWindowAttribution._readdress
+
+    def _letter(self):
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
+        return self._readdress("2027-03-07", "2027-03-07")  # left on 03-07 with its own date 2027-04-07
+
+    def _reply_before(self, cls="data_provided", needs_review=0, day="2027-03-06"):
+        return self._msg(cls, day=day, needs_review=needs_review)
+
+    def _live_rows(self, request):
+        return self._rows("SELECT * FROM deadlines WHERE request_id = ? AND status != 'cancelled'", request["id"])
+
+    def _pack_lines(self, lang="en"):
+        from brokerrights import complaints
+        case = self._case_now()
+        facts = complaints._facts(self.conn, case, complaints._sent_requests(self.conn, int(case["id"])), lang,
+                                  _dt.date(2027, 4, 20))
+        return [line for line in facts.splitlines() if "BR-ABCDEFGH-02 (" in line]
+
+    def test_the_letter_keeps_its_response_date_and_the_chain_reads_it(self):
+        letter = self._letter()
+        self._reply_before()
+        self._step("2027-03-21")
+        rows = self._live_rows(letter)
+        self.assertEqual([row["due_date"] for row in rows], ["2027-04-07"])
+        self.assertEqual(followup.deadline_outcome(self.conn, rows[0], _dt.date(2027, 3, 21))[0], "met")
+        self.assertEqual(followup.chain_current_response(self.conn, letter)["request_id"], letter["id"])
+        self.assertEqual(self._rows("SELECT state FROM requests WHERE id = ?", letter["id"])[0]["state"], "sent")
+
+    def test_the_pack_says_the_reply_was_recorded_before_the_letter_was_re_sent(self):
+        self._letter()
+        self._reply_before()
+        lines = self._pack_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("a reply was recorded in time", lines[0])
+        self.assertIn("recorded on 6 March 2027, before this letter was re-sent", lines[0])
+
+    def test_the_portuguese_pack_says_it_in_portuguese(self):
+        self._letter()
+        self._reply_before()
+        lines = self._pack_lines("pt")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("foi registada uma resposta dentro do prazo", lines[0])
+        self.assertIn("antes de esta carta ser reenviada", lines[0])
+
+    def test_no_such_sentence_for_a_reply_after_the_letter_left_or_one_not_yet_reviewed(self):
+        self._letter()
+        late = self._reply_before(day="2027-03-10")  # three days after the letter left (03-07)
+        pending = self._reply_before(needs_review=1)
+        self.assertEqual(len(self._pack_lines()), 1)
+        self.assertNotIn("re-sent", self._pack_lines()[0])
+        self.conn.execute("DELETE FROM messages WHERE id = ?", (late,))
+        self.assertNotIn("re-sent", self._pack_lines()[0])
+        self.conn.execute("UPDATE messages SET needs_review = 0 WHERE id = ?", (pending,))
+        self.assertIn("re-sent", self._pack_lines()[0])
+
+    def test_the_sentence_is_only_for_a_readdress_letter(self):
+        self._letter()
+        self._reply_before()
+        case = self._case_now()
+        from brokerrights import complaints
+        facts = complaints._facts(self.conn, case, complaints._sent_requests(self.conn, int(case["id"])), "en",
+                                  _dt.date(2027, 4, 20))
+        self.assertEqual(sum("before this letter was re-sent" in line for line in facts.splitlines()), 1)
+
+    def test_a_reply_stamped_the_second_a_letter_left_answers_the_earlier_request(self):  # R19, item 4a: the one boundary
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
+        mid = self._reply_before(day="2027-03-05")
+        self.conn.execute("UPDATE messages SET received_at = '2027-03-05T10:00:00Z' WHERE id = ?", (mid,))
+        request = self._rows("SELECT * FROM requests WHERE id = ?", self.request["id"])[0]
+        case_id = int(self.case["id"])
+        self.assertFalse(followup._substantive_reply(self.conn, case_id, request))  # in hand when the letter went
+        self.conn.execute("UPDATE messages SET received_at = '2027-03-05T10:00:01Z' WHERE id = ?", (mid,))
+        self.assertTrue(followup._substantive_reply(self.conn, case_id, request))
+
+    def test_the_send_gate_holds_back_no_readdress_letter_whatever_its_state(self):  # R19 m-1: drafted and tempfailed alike
+        from brokerrights import mailer
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
+        letter = self._request(self.case, "readdress", "BR-ABCDEFGH-02", ACCESS_REF, receipt="2027-03-07")
+        self._reply_before(day="2027-03-08")
+        self._today("2027-03-09")
+        for state, reason in (("drafted", None), ("planned", None), ("failed", "tempfail 451")):
+            self.conn.execute("UPDATE requests SET state = ?, state_reason = ?, attempts = 1, sent_at = NULL, "
+                              "receipt_date = NULL WHERE id = ?", (state, reason, letter["id"]))
+            row = self._rows("SELECT * FROM requests WHERE id = ?", letter["id"])[0]
+            self.assertIsNone(mailer.silence_gate(self.conn, row), state)
+
+    def test_a_form_resubmission_on_a_readdress_letter_leaves_one_open_date(self):  # R19 M-1
+        from brokerrights import tasks
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
+        letter = self._readdress("2027-03-07", "2027-03-07")
+        mid = self._msg("use_form", day="2027-03-10")
+        self.conn.execute("UPDATE messages SET request_id = ? WHERE id = ?", (letter["id"], mid))
+
+        def run(day):
+            self._today(day)
+            ctx = self._ctx()
+            ctx.send = True
+            followup.step(ctx)
+        run("2027-03-10")
+        (task,) = self._tasks("web_form")
+        tasks.done(self.conn, int(task["id"]), outcome="submitted", today=_dt.date(2027, 3, 12))
+        for day in ("2027-03-13", "2027-04-10", "2027-04-20"):
+            run(day)
+        rows = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND status = 'open' "
+                          "AND kind = 'statutory_response'", letter["id"])
+        self.assertLessEqual(len(rows), 1)  # the date the form replaced is not brought back beside the new one
+
+    def test_the_reply_holds_back_nothing(self):
+        letter = self._letter()
+        self.conn.execute("UPDATE deadlines SET status = 'open' WHERE request_id = ?", (letter["id"],))
+        self._reply_before(day="2027-03-06")
+        self._step("2027-04-30")
+        self.assertEqual(self._rows("SELECT state FROM requests WHERE id = ?", letter["id"])[0]["state"], "sent")
+        self.assertEqual(len(self._live_rows(letter)), 1)
+
+
+class TestResponseRowFollowsItsClasses(_FollowupBase):
+    """R20-B: a response row is stored as the CURRENT classes of its replies read it, in both directions, and a
+    person's class (``tasks done`` on a review, ``classify set``) is read at once, not at the next run."""
+
+    _today = TestTime._today
+    _step = TestTime._step
+
+    def setUp(self):
+        super().setUp()
+        self.conn.execute("UPDATE requests SET sent_at = '2027-03-05T10:00:00Z' WHERE id = ?", (self.request["id"],))
+        self.request = self.conn.execute("SELECT * FROM requests WHERE id = ?", (self.request["id"],)).fetchone()
+
+    def _status(self):
+        return self._rows("SELECT status FROM deadlines WHERE id = ?", self.deadline)[0]["status"]
+
+    def _data_reply_applied(self):
+        pk = self._msg("data_provided", day="2027-04-01")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self._status(), "met")
+        return pk
+
+    def _correct(self, pk, cls="acknowledged"):
+        with db.transaction(self.conn):
+            classify.set_class(self.conn, pk, cls)  # what a person's answer stores, and nothing else
+
+    def test_a_met_row_whose_class_was_corrected_is_held_and_not_chased(self):  # FIX141: was "chased at the next run"
+        pk = self._data_reply_applied()
+        self._correct(pk)
+        self.assertEqual(self._status(), "met")  # nothing read the class yet
+        self._step("2027-04-10")  # five days after the response date
+        self.assertEqual(self._status(), "met")  # the held case's rows are not read again
+        self.assertEqual(self._requests("reminder"), [])  # and no reminder is made
+        self.assertEqual(self._rows("SELECT due_date FROM deadlines WHERE id = ?", self.deadline)[0][0], "2027-04-05")
+
+    def test_a_met_row_whose_class_was_corrected_before_its_date_stays_met_on_its_date(self):  # FIX141: was "open"
+        pk = self._data_reply_applied()
+        self._correct(pk)
+        self._step("2027-04-03")
+        self.assertEqual(self._status(), "met")
+        self.assertEqual(self._requests("reminder"), [])
+        self.assertEqual(self._rows("SELECT due_date FROM deadlines WHERE id = ?", self.deadline)[0][0], "2027-04-05")
+
+    def test_a_class_corrected_back_to_a_substantive_one_leaves_the_held_row_as_it_is(self):  # FIX141
+        pk = self._data_reply_applied()
+        self._correct(pk)
+        self._step("2027-04-03")
+        self.assertEqual(self._status(), "met")
+        self._correct(pk, "data_provided")
+        self._step("2027-04-03")
+        self.assertEqual(self._status(), "met")
+
+    def test_a_row_stored_open_that_the_replies_meet_is_met(self):
+        self._msg("data_provided", day="2027-04-01")
+        self.assertEqual(self._status(), "open")
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 3))
+        self.assertEqual(self._status(), "met")
+
+    # -- an UNHELD case still reads its rows from the classes (FIX141: a held case does not, the tests above) ---------------
+    def test_an_unheld_row_stored_met_with_no_reply_to_support_it_is_opened_again(self):
+        self.conn.execute("UPDATE deadlines SET status = 'met' WHERE id = ?", (self.deadline,))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 3))
+        self.assertEqual(self._status(), "open")  # no reply meets it, and its date has not come
+        self.conn.execute("UPDATE deadlines SET status = 'met' WHERE id = ?", (self.deadline,))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 10))
+        self.assertEqual(self._status(), "open")  # also after its date: it is opened, and the run then chases it
+        self._step("2027-04-10")
+        self.assertEqual(self._status(), "missed")
+
+    _window = TestTime._window
+    _sent_reminder = TestTime._sent_reminder
+
+    def test_an_unheld_reminder_window_stored_open_that_a_reply_meets_is_met(self):  # R21: the window row reads classes too
+        self._sent_reminder(ACCESS_REF, "2027-04-06", "2027-04-27")
+        pk = self._msg("data_provided", day="2027-04-10")
+        self.conn.execute("UPDATE messages SET handled_at = ? WHERE id = ?", (util.utcnow_iso(), pk))
+        window = lambda: self._rows("SELECT status FROM deadlines WHERE kind = 'reminder_window'")[0]["status"]
+        self.assertEqual(window(), "open")
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 12))
+        self.assertEqual(window(), "met")
+
+    def test_an_unheld_missed_row_that_no_reminder_covers_is_opened_so_a_reminder_is_planned(self):  # R21
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self.deadline,))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 10))
+        self.assertEqual(self._status(), "open")
+
+    def test_an_unheld_missed_row_that_a_sent_reminder_covers_stays_missed(self):  # R21
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self.deadline,))
+        self._sent_reminder(ACCESS_REF, "2027-04-06", "2027-04-27")
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 10))
+        self.assertEqual(self._status(), "missed")
+
+    def test_a_met_row_stored_without_a_reply_on_a_closed_unheld_case_is_left_alone(self):
+        self.conn.execute("UPDATE deadlines SET status = 'met' WHERE id = ?", (self.deadline,))
+        self.conn.execute("UPDATE cases SET stage = 'closed_no_data' WHERE id = ?", (self.case["id"],))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 3))
+        self.assertEqual(self._status(), "met")
+
+    def test_a_run_reads_the_classes_into_the_rows_of_an_unheld_case(self):
+        pk = self._msg("data_provided", day="2027-04-01")
+        self.conn.execute("UPDATE messages SET handled_at = ? WHERE id = ?", (util.utcnow_iso(), pk))  # handled: no effect left
+        self.assertEqual(self._status(), "open")
+        self._step("2027-04-03")
+        self.assertEqual(self._status(), "met")  # only the run's own settling reads the class into the row
+
+    def test_a_late_review_of_a_waiting_reply_reads_its_class_into_the_row_at_once_and_holds_nothing(self):
+        pk = self._msg("unknown", day="2027-04-01", needs_review=1)
+        followup._open_task(self.conn, "review_reply", self.case, f"{pk}:erasure_data", {"message_id": pk})
+        task = self._tasks("review_reply")[0]
+        tasks.done(self.conn, int(task["id"]), outcome="data_provided")
+        self.assertEqual(self._status(), "met")
+        self.assertIsNone(self._case_now()["held_at"])  # a late review is no correction: it behaves as an on-arrival class
+
+    def test_classify_set_on_a_waiting_reply_reads_its_class_into_the_row_at_once_and_holds_nothing(self):
+        pk = self._msg("unknown", day="2027-04-01", needs_review=1)
+        with helpers.human_gate_passes():
+            classify.cmd_set(SimpleNamespace(message_id=pk, cls="data_provided"))
+        self.assertEqual(self._status(), "met")
+        self.assertIsNone(self._case_now()["held_at"])
+
+    def test_a_missed_row_stays_missed_whatever_the_replies_read(self):
+        self._msg("data_provided", day="2027-04-08")  # after the response date
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self.deadline,))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 10))
+        self.assertEqual(self._status(), "missed")
+        self._step("2027-04-10")
+        self.assertEqual(self._status(), "missed")
+
+    def test_a_met_row_of_a_closed_case_is_left_alone(self):
+        pk = self._data_reply_applied()
+        self._correct(pk)
+        self.conn.execute("UPDATE cases SET stage = 'closed_no_data' WHERE id = ?", (self.case["id"],))
+        followup.settle_response_rows(self.conn, _dt.date(2027, 4, 10))
+        self.assertEqual(self._status(), "met")
+
+    def test_classify_set_reads_the_class_at_once(self):
+        pk = self._data_reply_applied()
+        with helpers.human_gate_passes():
+            classify.cmd_set(SimpleNamespace(message_id=pk, cls="acknowledged"))
+        self.assertEqual(self._status(), "met")  # FIX141: held, the row is not read again (was "open")
+        self.assertIsNotNone(self._case_now()["held_at"])
+
+    def test_a_review_task_answer_reads_the_class_at_once(self):
+        pk = self._data_reply_applied()
+        followup._open_task(self.conn, "review_reply", self.case, f"{pk}:erasure_data", {"message_id": pk})
+        task = self._tasks("review_reply")[0]
+        tasks.done(self.conn, int(task["id"]), outcome="acknowledged")
+        self.assertEqual(self._status(), "met")  # FIX141: held, the row is not read again (was "open")
+        self.assertIsNotNone(self._case_now()["held_at"])
+
+
+class TestReplyProvesLetterLeft(_FollowupBase):
+    """R20-C: a reply In-Reply-To a letter in send_unknown proves it left and closes THAT letter's unknown_outcome
+    task (found by its exact ref, never by a substring of another ref); each guard of ``_reply_proves_left`` is pinned."""
+
+    CLAIM = "2027-04-01T09:00:00Z"
+
+    def _unknown(self, ref):
+        letter = self._request(self.case, "erasure_objection", ref, "parent-of-" + ref)
+        self.conn.execute("UPDATE requests SET state = 'send_unknown', sent_at = NULL, receipt_date = NULL, "
+                          "updated_at = ? WHERE id = ?", (self.CLAIM, letter["id"]))
+        tasks.open_task(self.conn, "unknown_outcome", case_id=int(self.case["id"]), broker_id="d-pt-people-example",
+                        key=ref, payload={"request_ref": ref, "claim_time": self.CLAIM, "reason": "interrupted run"})
+        return self._rows("SELECT * FROM requests WHERE ref = ?", ref)[0]
+
+    def _reply_to(self, letter, cls="data_provided", day="2027-04-02", method="in_reply_to"):
+        pk = self._msg(cls, day=day)
+        self.conn.execute("UPDATE messages SET request_id = ?, match_method = ? WHERE id = ?",
+                          (letter["id"], method, pk))
+        followup.handle_messages(self._ctx())
+        return pk
+
+    def _state(self, ref):
+        return self._rows("SELECT state, sent_at FROM requests WHERE ref = ?", ref)[0]
+
+    def _task_status(self, ref):
+        return self._rows("SELECT status FROM human_tasks WHERE kind = 'unknown_outcome' AND task_key = ?", ref)[0]["status"]
+
+    def test_the_task_of_a_ref_that_contains_another_ref_is_left_alone(self):
+        longer = self._unknown("BR-ABCDEFGH-100")  # its payload holds "BR-ABCDEFGH-10" as a substring
+        shorter = self._unknown("BR-ABCDEFGH-10")
+        self.conn.execute("DELETE FROM human_tasks WHERE task_key = 'BR-ABCDEFGH-10'")  # the shorter letter has no task
+        self._reply_to(shorter)
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "sent")
+        self.assertEqual(self._state(longer["ref"])["state"], "send_unknown")
+        self.assertEqual(self._task_status(longer["ref"]), "open")
+
+    def test_each_of_two_refs_one_inside_the_other_closes_its_own_task(self):
+        longer = self._unknown("BR-ABCDEFGH-100")
+        shorter = self._unknown("BR-ABCDEFGH-10")
+        self._reply_to(shorter)
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "sent")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "done")
+        self.assertEqual(self._state(longer["ref"])["state"], "send_unknown")
+        self.assertEqual(self._task_status(longer["ref"]), "open")
+
+    def test_the_letter_is_sent_at_its_own_claim_time_and_its_task_is_closed(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self._reply_to(letter)
+        row = self._state("BR-ABCDEFGH-10")
+        self.assertEqual((row["state"], row["sent_at"]), ("sent", self.CLAIM))
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "done")
+        self.assertEqual(len(self._rows("SELECT id FROM deadlines WHERE request_id = ?", letter["id"])), 1)
+
+    def test_a_bounce_proves_nothing_about_the_letter(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self._reply_to(letter, cls="bounce")
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "send_unknown")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "open")
+
+    def test_a_reply_that_is_not_threaded_on_the_letter_proves_nothing(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self._reply_to(letter, method="ref_and_domain")
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "send_unknown")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "open")
+
+    def test_a_reply_from_before_the_claim_is_left_to_the_person(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self._reply_to(letter, day="2027-03-30")
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "send_unknown")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "open")
+
+    def test_a_closed_case_gets_the_letter_marked_sent_and_no_response_date(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self.conn.execute("UPDATE cases SET stage = 'closed_by_human' WHERE id = ?", (self.case["id"],))
+        self._reply_to(letter)
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["state"], "sent")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "done")
+        self.assertEqual(self._rows("SELECT id FROM deadlines WHERE request_id = ?", letter["id"]), [])
+
+    def test_a_reply_to_a_letter_that_is_not_in_send_unknown_changes_nothing(self):
+        letter = self._unknown("BR-ABCDEFGH-10")
+        self.conn.execute("UPDATE requests SET state = 'sent', sent_at = '2027-03-30T09:00:00Z' WHERE id = ?",
+                          (letter["id"],))
+        self._reply_to(letter)
+        self.assertEqual(self._state("BR-ABCDEFGH-10")["sent_at"], "2027-03-30T09:00:00Z")
+        self.assertEqual(self._task_status("BR-ABCDEFGH-10"), "open")
+
+
+class TestCaseHold(_FollowupBase):
+    """FIX141 (R23): a person corrects the class of a handled reply, so the case is HELD: no automatic letter, no pack,
+    the unsent letters are cancelled, the dates keep their dates, one task per case, and closing it resumes nothing."""
+
+    def _step(self, day):
+        os.environ["BR_TODAY"] = day
+        return followup.step(self._ctx())
+
+    def _handled(self, cls="data_provided"):
+        pk = self._msg(cls)
+        self.conn.execute("UPDATE messages SET handled_at = ? WHERE id = ?", (util.utcnow_iso(), pk))
+        return pk
+
+    def _correct(self, pk, cls):
+        with db.transaction(self.conn):
+            return classify.set_class(self.conn, pk, cls)
+
+    def _hold_tasks(self, status="open"):
+        return self._rows("SELECT * FROM human_tasks WHERE kind = 'review_reply' AND task_key = 'hold' AND status = ? "
+                          "ORDER BY id", status)
+
+    def _note(self, task):
+        return json.loads(task["payload_json"])["note"]
+
+    def test_a_correction_holds_the_case_and_cancels_the_letters_not_yet_sent_in_the_same_transaction(self):
+        pk = self._handled()
+        planned = self._request(self.case, "reminder", "BR-ABCDEFGH-02", "BR-ABCDEFGH-01")
+        self.conn.execute("UPDATE requests SET state = 'planned' WHERE id = ?", (planned["id"],))
+        drafted = self._request(self.case, "readdress", "BR-ABCDEFGH-03", "BR-ABCDEFGH-01")
+        self.conn.execute("UPDATE requests SET state = 'drafted' WHERE id = ?", (drafted["id"],))
+        retry = self._request(self.case, "id_wall_reply", "BR-ABCDEFGH-04", "BR-ABCDEFGH-01")
+        self.conn.execute("UPDATE requests SET state = 'failed', state_reason = 'tempfail 451', attempts = 1 WHERE id = ?",
+                          (retry["id"],))
+        sending = self._request(self.case, "objection_dm", "BR-ABCDEFGH-05", "BR-ABCDEFGH-01")
+        self.conn.execute("UPDATE requests SET state = 'sending' WHERE id = ?", (sending["id"],))
+        self.assertIsNone(self._case_now()["held_at"])
+        self._correct(pk, "acknowledged")
+        self.assertIsNotNone(self._case_now()["held_at"])
+        states = {r["ref"]: r["state"] for r in self._rows("SELECT ref, state FROM requests")}
+        self.assertEqual([states[f"BR-ABCDEFGH-0{n}"] for n in (2, 3, 4)], ["cancelled"] * 3)
+        self.assertEqual(states["BR-ABCDEFGH-05"], "sending")  # it may already have left: left alone
+        self.assertEqual(states["BR-ABCDEFGH-01"], "sent")
+        self.assertEqual(self._rows("SELECT due_date, status FROM deadlines")[0]["due_date"], "2027-04-05")
+
+    def test_n6_a_correction_after_the_hold_task_was_closed_opens_a_new_hold_task_that_names_tasks_letter(self):
+        pk = self._handled("data_provided")
+        self._correct(pk, "acknowledged")
+        (task,) = self._hold_tasks()
+        self.conn.execute("UPDATE human_tasks SET status = 'done' WHERE id = ?", (task["id"],))
+        self.assertEqual(self._hold_tasks(), [])
+        self._correct(pk, "no_data")  # what ``classify set`` does
+        (new,) = self._hold_tasks()
+        self.assertNotEqual(new["id"], task["id"])
+        self.assertIn(f"tasks letter {new['id']} --kind objection_dm", self._note(new))
+
+    def test_n3_the_note_of_a_second_correction_names_what_the_engine_handled_not_the_first_correction(self):
+        pk = self._handled("data_provided")
+        self._correct(pk, "acknowledged")
+        self._correct(pk, "no_data")
+        (task,) = self._hold_tasks()
+        note = self._note(task)
+        self.assertIn(f"message {pk} was handled as data_provided; you set no_data", note)
+        self.assertNotIn("handled as acknowledged", note)
+        self.assertEqual(json.loads(task["payload_json"])["handled"], {str(pk): "data_provided"})  # kept for the next correction
+
+    def test_n3_a_class_set_back_to_the_one_the_engine_applied_says_again_and_not_applied_is_not_claimed(self):
+        pk = self._handled("data_provided")
+        self._correct(pk, "acknowledged")
+        self._correct(pk, "data_provided")
+        (task,) = self._hold_tasks()
+        note = self._note(task)
+        self.assertIn(f"message {pk} was handled as data_provided; you set data_provided again.", note)
+        self.assertNotIn("Not applied for data_provided", note)  # it WAS applied, at arrival
+
+    def test_a_held_case_plans_no_reminder_and_builds_no_pack_however_long_it_waits(self):
+        pk = self._handled()
+        self._correct(pk, "acknowledged")
+        for day in ("2027-04-20", "2027-06-01", "2027-09-01"):
+            self._step(day)
+        self.assertEqual(self._requests("reminder"), [])
+        self.assertEqual(self._rows("SELECT * FROM complaints"), [])
+        row = self._rows("SELECT due_date, status FROM deadlines WHERE kind = 'statutory_response'")[0]
+        self.assertEqual((row["due_date"], row["status"]), ("2027-04-05", "missed"))  # the date stays, and stays missed
+
+    def test_a_held_case_that_was_ready_for_a_pack_builds_none(self):
+        pk = self._handled()
+        self._correct(pk, "acknowledged")
+        self.conn.execute("UPDATE cases SET stage = 'escalation_ready' WHERE id = ?", (self.case["id"],))
+        from brokerrights import complaints
+        self.assertEqual(complaints.build_ready(self._ctx())["built"], 0)
+        self.assertEqual(self._rows("SELECT * FROM complaints"), [])
+
+    def test_f4_a_held_closed_case_rescans_into_a_new_unheld_case_and_the_row_is_met(self):
+        pk = self._msg("no_data", day="2027-04-02")
+        self._step("2027-04-10")
+        self.assertEqual(self._case_now()["stage"], "closed_no_data")
+        self._correct(pk, "acknowledged")
+        self.assertIsNotNone(self._case_now()["held_at"])
+        self._step("2028-04-09")
+        self.assertEqual(self._rows("SELECT 1 FROM cases WHERE round = 2"), [])
+        result = self._step("2028-04-10")
+        self.assertEqual(result["time"]["rescans"], 1)
+        new = self._rows("SELECT * FROM cases WHERE round = 2")
+        self.assertEqual(len(new), 1)
+        self.assertIsNone(new[0]["held_at"])  # the new case is not held
+        self.assertIsNotNone(self._case_now()["held_at"])  # the old one stays held
+        self.assertEqual(self._rows("SELECT status FROM deadlines WHERE kind = 'rescan_due' AND case_id = ?",
+                                    self.case["id"])[0]["status"], "met")  # no silent overdue row
+        self.assertEqual(len(self._rows("SELECT 1 FROM requests WHERE case_id = ? AND kind = 'access'", new[0]["id"])), 1)
+
+    def test_a_reply_that_arrives_on_a_held_case_makes_no_letter(self):
+        self._correct(self._handled(), "acknowledged")
+        self._msg("id_request", day="2027-04-08")
+        self._step("2027-04-10")
+        self.assertEqual(self._requests("id_wall_reply"), [])
+
+    def test_n4_an_id_request_on_a_held_case_opens_a_more_info_task_and_answering_it_restarts_the_clock(self):
+        self._correct(self._handled(), "acknowledged")
+        self._msg("id_request", day="2027-04-08")
+        self._step("2027-04-10")
+        row = self._rows("SELECT * FROM deadlines WHERE kind = 'statutory_response'")[0]
+        self.assertIsNotNone(row["paused_from"])  # the demand pauses the date
+        (task,) = self._tasks("more_info")  # nothing else could restart it: a held case sends no id_wall letter
+        payload = json.loads(task["payload_json"])
+        self.assertEqual(payload["paused_from"], row["paused_from"])
+        self.assertIn(f"tasks done", payload["note"])
+        self.assertIn("answered_by_human", payload["note"])
+        self.assertIsNotNone(self._case_now()["held_at"])
+        os.environ["BR_TODAY"] = "2027-04-12"
+        tasks.done(self.conn, int(task["id"]), outcome="answered_by_human", today=util.today_local())
+        row = self._rows("SELECT * FROM deadlines WHERE kind = 'statutory_response'")[0]
+        self.assertIsNone(row["paused_from"])  # the clock restarted
+        self.assertGreater(row["paused_days"], 0)
+
+    def test_p2_the_note_after_correcting_the_new_id_request_of_a_held_case_says_only_what_the_engine_did(self):
+        self._correct(self._handled(), "acknowledged")
+        pk = self._msg("id_request", day="2027-04-08")
+        self._step("2027-04-10")  # the engine pauses the date and opens a more_info task; it plans no id_wall letter
+        self.assertEqual(self._rows("SELECT id FROM requests WHERE kind = 'id_wall_reply'"), [])
+        self._correct(pk, "more_info_request")
+        note = self._note(self._hold_tasks()[0])
+        self.assertNotIn("id_wall letter was cancelled", note)  # none existed
+        self.assertIn("the pause it took stays until its more_info task is answered", note)
+        self.assertNotIn("no pause was taken", note)  # the date is paused
+        self.assertIn("no new pause was taken", note)
+
+    def test_p2_the_note_says_no_new_more_info_task_was_opened_while_a_pause_stands_on_one(self):
+        self._correct(self._handled(), "acknowledged")
+        pk = self._msg("id_request", day="2027-04-08")
+        self._step("2027-04-10")
+        self._correct(pk, "more_info_request")
+        note = self._note(self._hold_tasks()[0])
+        self.assertIn("no new more_info task was opened", note)
+        self.assertNotIn("no more_info task was opened", note)
+
+    def test_p2_a_letter_cancelled_is_not_said_to_be_the_id_wall_letter_when_the_case_has_none(self):
+        self._correct(self._handled(), "acknowledged")
+        case = self._rows("SELECT * FROM cases")[0]
+        self.assertEqual(self._rows("SELECT id FROM requests WHERE kind = 'id_wall_reply'"), [])
+        self.assertEqual(followup._stands(self.conn, case, "id_request", ["BR-ABCDEFGH-09"]), "")  # another letter was cancelled
+        self.conn.execute("UPDATE requests SET state = 'cancelled' WHERE case_id = ? AND id = (SELECT MIN(id) FROM requests)",
+                          (int(case["id"]),))
+        self.conn.execute("UPDATE requests SET kind = 'id_wall_reply' WHERE case_id = ? AND id = (SELECT MIN(id) FROM requests)",
+                          (int(case["id"]),))
+        self.assertEqual(followup._stands(self.conn, case, "id_request", ["BR-ABCDEFGH-01"]), "its id_wall letter was cancelled above")
+
+    def test_q8_a_second_correction_does_not_say_cancelled_above_when_no_cancel_line_is_above(self):
+        self._correct(self._handled(), "acknowledged")
+        case = self._rows("SELECT * FROM cases")[0]
+        self.conn.execute("UPDATE requests SET state = 'cancelled', kind = 'id_wall_reply' WHERE case_id = ? "
+                          "AND id = (SELECT MIN(id) FROM requests)", (int(case["id"]),))  # the first correction cancelled it
+        followup._open_task(self.conn, "more_info", case, "", {"paused_from": "2027-04-08", "note": "answer the broker"})
+        now = util.utcnow_iso()  # FIX174: the pause the task answers is a response date that really stands paused
+        self.conn.execute("INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, paused_from, status, created_at, updated_at) "
+                          "VALUES (?, ?, 'extended_response', '2027-04-05', '2027-06-07', 'L03;E05', '2027-04-08', 'open', ?, ?)",
+                          (int(case["id"]), int(self.request["id"]), now, now))
+        later = followup._stands(self.conn, case, "id_request", [])  # the second correction cancels nothing: no cancel line
+        self.assertNotIn("cancelled above", later)
+        self.assertIn("the pause it took stays until its more_info task is answered", later)
+        first = followup._stands(self.conn, case, "id_request", ["BR-ABCDEFGH-01"])  # this correction cancelled it: the line is above
+        self.assertTrue(first.startswith("its id_wall letter was cancelled above; the pause it took stays"))
+
+    def test_a_moved_reply_on_a_held_case_plans_no_readdress_letter(self):
+        self._correct(self._handled(), "acknowledged")
+        same =self._reply_fixture(
+            "moved_same_domain_en",
+            (b"From: Privacy Team <privacy@pt-people.example>",
+             b"From: Privacy Team <noreply@pt-people.example>"),
+            (b"dpo@pt-people.example", b"privacy@pt-people.example"))
+        pk = self._ingest(same)
+        self.assertEqual(self._rows("SELECT classification FROM messages WHERE id = ?", pk)[0][0], "moved")
+        followup.handle_messages(self._ctx())
+        self.assertEqual(self._requests("readdress"), [])  # the new address is read; no letter goes to it by itself
+
+    def test_one_task_per_case_a_second_correction_rewrites_its_note_and_names_the_class_now(self):
+        pk = self._handled()
+        self._correct(pk, "acknowledged")
+        (task,) = self._hold_tasks()
+        self.assertIn("acknowledged", self._note(task))
+        other = self._handled("no_data")
+        self._correct(pk, "refused")
+        self._correct(other, "extension")
+        (again,) = self._hold_tasks()
+        self.assertEqual(again["id"], task["id"])
+        note = self._note(again)
+        self.assertIn(f"tasks done {task['id']} --outcome extension", note)
+        self.assertNotIn("--outcome acknowledged", note)
+        self.assertEqual(json.loads(again["payload_json"])["message_id"], other)
+
+    def test_the_command_the_note_names_closes_the_task_and_the_case_stays_held(self):
+        pk = self._handled("more_info_request")
+        self._correct(pk, "acknowledged")
+        (task,) = self._hold_tasks()
+        self.assertIn(f"tasks done {task['id']} --outcome acknowledged", self._note(task))
+        self.assertNotIn("answered_by_human", self._note(task))  # the old note's command would set the class back
+        tasks.done(self.conn, int(task["id"]), outcome="acknowledged", today=util.today_local())
+        self.assertEqual(self._hold_tasks(), [])
+        self.assertEqual(self.conn.execute("SELECT classification FROM messages WHERE id = ?", (pk,)).fetchone()[0],
+                         "acknowledged")
+        self.assertIsNotNone(self._case_now()["held_at"])  # closing does not resume anything
+        self._step("2027-06-01")
+        self.assertEqual(self._requests("reminder"), [])
+        self.assertEqual(self._hold_tasks("open"), [])  # and the close is not itself a correction
+
+    def test_a_late_review_of_a_reply_that_still_waits_is_not_a_correction(self):
+        pk = self._msg("unknown", needs_review=1)
+        self._correct(pk, "acknowledged")
+        self.assertIsNone(self._case_now()["held_at"])
+        self.assertEqual(self._hold_tasks(), [])
+
+    def test_setting_the_class_a_message_already_has_holds_nothing(self):
+        pk = self._handled()
+        self._correct(pk, "data_provided")
+        self.assertIsNone(self._case_now()["held_at"])
+
+
+class TestWrongLettersFix142(_FollowupBase):
+    """FIX142 (R23, old faults): one reminder per response date for the letters of one parent chain (I26), and no silence
+    letter while the date of the letter it answers is paused (I2)."""
+
+    def _step(self, day):
+        os.environ["BR_TODAY"] = day
+        return followup.step(self._ctx())
+
+    def _letter(self, kind, ref, receipt):
+        from brokerrights import mailer
+        letter = self._request(self.case, kind, ref, ACCESS_REF, receipt=receipt)
+        self.conn.execute("UPDATE requests SET sent_at = ? WHERE id = ?", (receipt + "T10:00:00Z", letter["id"]))
+        mailer._open_deadline(self.conn, self._rows("SELECT * FROM requests WHERE id = ?", letter["id"])[0],
+                              _dt.date.fromisoformat(receipt))
+        return self._rows("SELECT * FROM requests WHERE id = ?", letter["id"])[0]
+
+    def _after_silence(self, readdress_receipt):
+        """The access letter's own date is over; an erasure letter (date 05-19) and a readdress letter hang on it."""
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-02", "2027-04-19")
+        readdress = self._letter("readdress", "BR-ABCDEFGH-03", readdress_receipt)
+        return erasure, readdress
+
+    def test_i26_the_erasure_letter_and_the_readdress_letter_of_one_date_are_each_reminded(self):
+        # R27 (Q3, D2): the erasure letter is its own request, so its date and the access readdress's equal date get a reminder each
+        erasure, readdress = self._after_silence("2027-04-19")
+        self.assertEqual({r["due_date"] for r in self._rows("SELECT due_date FROM deadlines WHERE status = 'open'")},
+                         {"2027-05-19"})
+        self._step("2027-05-24")
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), sorted([erasure["ref"], readdress["ref"]]))
+        self.assertEqual(sorted(r["status"] for r in self._rows(
+            "SELECT status FROM deadlines WHERE kind = 'statutory_response' AND status != 'cancelled'")),
+            ["missed", "missed"])
+        followup.settle_response_rows(self.conn, _dt.date(2027, 5, 24))  # a reminded row is not opened again for a reminder
+        covered = self._rows("SELECT status FROM deadlines WHERE request_id = ?", readdress["id"])[0]["status"]
+        self.assertEqual(covered, "missed")
+        self._step("2027-05-25")  # the next run plans nothing either
+        self.assertEqual(len(self._requests("reminder")), 2)
+
+    def test_i26_a_readdress_letter_with_its_own_later_date_is_reminded_on_its_own_date(self):
+        erasure, readdress = self._after_silence("2027-05-02")  # its date is 06-02
+        self._step("2027-05-24")
+        self.assertEqual([r["parent_ref"] for r in self._requests("reminder")], [erasure["ref"]])
+        self._step("2027-06-05")
+        self.assertEqual([r["parent_ref"] for r in self._requests("reminder")], [erasure["ref"], readdress["ref"]])
+
+    def test_i26_a_letter_by_hand_is_its_own_chain_and_is_reminded_though_its_date_equals_the_access_date(self):
+        dm = self._letter("objection_dm", "BR-ABCDEFGH-02", RECEIPT)  # sent on the access day: the same response date
+        self.assertEqual({r["due_date"] for r in self._rows("SELECT due_date FROM deadlines WHERE status = 'open'")},
+                         {"2027-04-05"})
+        self._step("2027-04-20")
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), [ACCESS_REF, dm["ref"]])
+        self._step("2027-04-21")  # the next run plans nothing either
+        self.assertEqual(len(self._requests("reminder")), 2)
+
+    def test_i2_a_paused_date_of_the_letter_holds_the_silence_letter_whichever_date_is_current(self):
+        readdress = self._letter("readdress", "BR-ABCDEFGH-02", "2027-04-05")  # a later, running date: 05-05
+        self.conn.execute("UPDATE deadlines SET paused_from = '2027-04-03' WHERE id = ?", (self.deadline,))
+        day = _dt.date(2027, 6, 14)  # far past both dates plus the grace
+        self.assertEqual(followup.chain_current_response(self.conn, self.request)["request_id"], readdress["id"])
+        verdict, reason = followup.silence_verdict(self.conn, self.request, day)
+        self.assertEqual((verdict, reason), ("early", "the response date is paused"))
+        self.assertEqual(followup.silence_verdict(self.conn, readdress, day)[0], "ok")  # its own date runs
+        self.conn.execute("UPDATE deadlines SET paused_from = NULL WHERE id = ?", (self.deadline,))
+        self.assertEqual(followup.silence_verdict(self.conn, self.request, day)[0], "ok")  # resumed: silence again
+
+    def test_i2_the_send_gate_holds_a_silence_erasure_while_the_access_date_is_paused(self):
+        from brokerrights import mailer
+        self._letter("readdress", "BR-ABCDEFGH-02", "2027-04-05")
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-03", "2027-06-14")
+        self.conn.execute(
+            "INSERT INTO incidents (subject_id, broker_id, case_id, kind, source, detail_json, opened_at) VALUES "
+            "(?, 'd-pt-people-example', ?, 'silence', 'deadline', ?, ?)",
+            (self.subject_id, self.case["id"], json.dumps({"request_ref": ACCESS_REF, "reason": "silence_access"}),
+             util.utcnow_iso()))
+        self.conn.execute("UPDATE deadlines SET paused_from = '2027-04-03' WHERE id = ?", (self.deadline,))
+        gate = mailer.silence_gate(self.conn, erasure, _dt.date(2027, 6, 14))
+        self.assertEqual(gate, ("held", "the response date is paused"))
+
+
+class TestSilentCasesFix143(_FollowupBase):
+    """FIX143 (R23, old faults): a case that waits on a held erasure draft, a second silence or a letter the person
+    cancelled says so in its stage, so the task or the pack follows it up (I5, I16)."""
+
+    def test_i5_a_data_reply_in_draft_mode_queues_the_erasure_stage_so_its_draft_task_follows_the_case_up(self):
+        self.cfg["routine"]["draft_erasure_on_silence"] = True
+        self._msg("data_provided", day="2027-04-02")
+        followup.handle_messages(self._ctx())
+        task, = self._tasks("erasure_draft")
+        self.assertTrue(task["task_key"].startswith("erasure_draft:"))
+        self.assertEqual(self._requests("erasure_objection"), [])
+        self.assertEqual(self._case_now()["stage"], "erasure_queued")
+
+    def _two_packs(self, *, second):
+        """Escalated on the access silence (04-23); the erasure silence has its own ready pack when *second*."""
+        authority = self.conn.execute("SELECT code FROM authorities ORDER BY code").fetchone()
+        if authority is None:
+            from brokerrights import authorities
+            authorities.load(self.conn)
+            authority = self.conn.execute("SELECT code FROM authorities ORDER BY code").fetchone()
+        self.conn.execute("UPDATE cases SET stage = 'escalation_ready', stage_reason = 'silence_access' WHERE id = ?",
+                          (self.case["id"],))
+        self.conn.execute(
+            "INSERT INTO incidents (subject_id, broker_id, case_id, kind, source, detail_json, opened_at) VALUES "
+            "(?, 'd-pt-people-example', ?, 'silence', 'deadline', ?, '2027-04-23T09:00:00Z')",
+            (self.subject_id, self.case["id"], json.dumps({"request_ref": ACCESS_REF, "reason": "silence_access"})))
+        for reason in ("silence_access",) + (("silence_erasure",) if second else ()):
+            self.conn.execute(
+                "INSERT INTO complaints (case_id, authority_code, reason, pack_dir, pack_sha256, status, created_at) "
+                "VALUES (?, ?, ?, 'pack', 'x', 'ready', '2027-04-23T09:00:00Z')",
+                (self.case["id"], authority["code"], reason))
+        self.conn.execute(
+            "INSERT INTO human_tasks (kind, case_id, broker_id, task_key, payload_json, status, created_at) VALUES "
+            "('complaint_filing', ?, 'd-pt-people-example', 'silence_access', '{}', 'open', '2027-04-23T09:00:00Z')",
+            (self.case["id"],))
+
+    def test_i5_a_reply_that_withdraws_one_silence_pack_leaves_the_case_escalated_on_the_other(self):
+        self._two_packs(second=True)
+        followup._withdraw_silence_pack(self.conn, self._case_now(), self.request, "2027-04-12T10:00:00Z")
+        case = self._case_now()
+        self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_erasure"))
+        self.assertEqual([r["reason"] for r in self._rows("SELECT reason FROM complaints WHERE status = 'ready'")],
+                         ["silence_erasure"])
+        self.assertEqual(self._tasks("complaint_filing"), [])
+
+    def test_i5_a_reply_that_withdraws_the_only_silence_pack_still_moves_the_case_back(self):
+        self._two_packs(second=False)
+        followup._withdraw_silence_pack(self.conn, self._case_now(), self.request, "2027-04-12T10:00:00Z")
+        self.assertEqual(self._case_now()["stage"], "access_sent")
+
+    def _erasure_queued(self, *, letter_state=None, draft=False):
+        self.conn.execute("UPDATE cases SET stage = 'erasure_queued' WHERE id = ?", (self.case["id"],))
+        if letter_state:
+            letter = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-02", ACCESS_REF)
+            self.conn.execute("UPDATE requests SET state = ? WHERE id = ?", (letter_state, letter["id"]))
+        if draft:
+            self.conn.execute(
+                "INSERT INTO human_tasks (kind, case_id, broker_id, task_key, payload_json, status, created_at) VALUES "
+                "('erasure_draft', ?, 'd-pt-people-example', ?, '{}', 'open', '2027-04-23T09:00:00Z')",
+                (self.case["id"], f"erasure_draft:{ACCESS_REF}"))
+        with helpers.human_gate_passes(), contextlib.redirect_stdout(io.StringIO()),                 contextlib.redirect_stderr(io.StringIO()):
+            self.addCleanup(cli._close_logging)
+            return cli.main(["cases", "cancel-pending", "BR-ABCDEFGH"])
+
+    def test_i16_cancelling_the_queued_erasure_letter_does_not_leave_a_stage_that_claims_it(self):
+        self.assertEqual(self._erasure_queued(letter_state="planned"), 0)
+        case = self._case_now()
+        self.assertEqual(case["stage"], "access_sent")
+        self.assertEqual(self._rows("SELECT state FROM requests WHERE kind = 'erasure_objection'")[0]["state"], "cancelled")
+
+    def test_i16_cancelling_leaves_the_stage_while_a_draft_task_or_a_sent_letter_stands_behind_it(self):
+        self.assertEqual(self._erasure_queued(draft=True), 0)
+        self.assertEqual(self._case_now()["stage"], "erasure_queued")
+
+    def test_i16_cancelling_with_a_sent_erasure_letter_leaves_the_stage_alone(self):
+        self.assertEqual(self._erasure_queued(letter_state="sent"), 0)
+        self.assertEqual(self._case_now()["stage"], "erasure_queued")
+
+
+class TestOldFaultsFix149(_FollowupBase):
+    """FIX149 (R24): one reminder for the one current date of a parent chain even when two letters' dates differ by two days
+    (I26, seed 22845), and a hard bounce never leaves a case with a missed date and nothing to do (I28, seed 22705)."""
+
+    def _step(self, day):
+        os.environ["BR_TODAY"] = day
+        return followup.step(self._ctx())
+
+    def _letter(self, kind, ref, receipt, parent=ACCESS_REF):
+        from brokerrights import mailer
+        letter = self._request(self.case, kind, ref, parent, receipt=receipt)
+        self.conn.execute("UPDATE requests SET sent_at = ? WHERE id = ?", (receipt + "T10:00:00Z", letter["id"]))
+        mailer._open_deadline(self.conn, self._rows("SELECT * FROM requests WHERE id = ?", letter["id"])[0],
+                              _dt.date.fromisoformat(receipt))
+        return self._rows("SELECT * FROM requests WHERE id = ?", letter["id"])[0]
+
+    def test_i26_two_letters_of_dates_two_days_apart_get_one_reminder_on_the_newest_date(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("readdress", "BR-ABCDEFGH-02", "2027-04-19")  # date 05-19 (ONE request: two readdress letters, R26)
+        readdress = self._letter("readdress", "BR-ABCDEFGH-03", "2027-04-21", erasure["ref"])  # date 05-21, a reply moved the request
+        self._step("2027-05-26")  # both are past the grace on this one run
+        self.assertEqual([r["parent_ref"] for r in self._requests("reminder")], [readdress["ref"]])
+        self.assertEqual(sorted(r["status"] for r in self._rows(
+            "SELECT status FROM deadlines WHERE kind = 'statutory_response' AND status != 'cancelled'")),
+            ["missed", "missed"])
+        self._step("2027-05-27")  # the older row is not opened again for a reminder it never gets
+        self.assertEqual(len(self._requests("reminder")), 1)
+        self.assertEqual(self._rows("SELECT status FROM deadlines WHERE request_id = ?", erasure["id"])[0]["status"], "missed")
+
+    def test_i26_settling_the_rows_does_not_open_the_older_date_again_while_a_later_date_of_the_chain_is_due(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("readdress", "BR-ABCDEFGH-02", "2027-04-19")
+        self._letter("readdress", "BR-ABCDEFGH-03", "2027-04-21", erasure["ref"])
+        self._step("2027-05-26")  # both dates are missed; the reminder is planned for the newer one
+        self.conn.execute("UPDATE requests SET state = 'cancelled', state_reason = 'send gate: test' WHERE kind = 'reminder'")
+        followup.settle_response_rows(self.conn, _dt.date(2027, 5, 27))  # no live reminder covers the chain now
+        self.assertEqual(self._rows("SELECT status FROM deadlines WHERE request_id = ?", erasure["id"])[0]["status"], "missed")
+
+    def test_d2_the_erasure_letter_and_a_readdress_two_days_later_are_two_requests_each_reminded_on_its_own_date(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-02", "2027-04-19")  # date 05-19
+        readdress = self._letter("readdress", "BR-ABCDEFGH-03", "2027-04-21")  # date 05-21
+        self._step("2027-05-26")  # both are past the grace on this one run: one reminder each, never one for ONE date twice
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), sorted([erasure["ref"], readdress["ref"]]))
+        self._step("2027-05-27")
+        self.assertEqual(len(self._requests("reminder")), 2)
+
+    def test_d2_a_readdress_date_is_not_held_back_by_a_later_erasure_date_of_the_same_chain(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        readdress = self._letter("readdress", "BR-ABCDEFGH-02", "2027-04-19")  # date 05-19
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-03", "2027-04-21")  # date 05-21
+        self._step("2027-05-26")
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), sorted([readdress["ref"], erasure["ref"]]))
+
+    def test_i26_a_later_date_still_inside_its_grace_does_not_hold_the_older_date_back(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-02", "2027-04-19")  # date 05-19, grace to 05-21
+        self._letter("readdress", "BR-ABCDEFGH-03", "2027-04-21")  # date 05-21, grace to 05-23
+        self._step("2027-05-22")  # the older date is past its grace, the newer one is not: the older is reminded on its own date
+        self.assertEqual([r["parent_ref"] for r in self._requests("reminder")], [erasure["ref"]])
+
+    def test_i26_a_letter_by_hand_is_its_own_chain_so_its_later_date_does_not_hold_the_older_date_back(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-02", "2027-04-19")
+        by_hand = self._letter("objection_dm", "BR-ABCDEFGH-03", "2027-04-21")  # a letter by hand: its own chain
+        self._step("2027-05-26")
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), sorted([erasure["ref"], by_hand["ref"]]))
+
+    def test_n1_a_date_weeks_later_does_not_take_the_erasure_letters_own_reminder_whatever_the_run_spacing(self):
+        self.conn.execute("UPDATE deadlines SET status = 'cancelled' WHERE id = ?", (self.deadline,))
+        erasure = self._letter("erasure_objection", "BR-ABCDEFGH-02", "2027-04-19")  # date 05-19
+        self._letter("readdress", "BR-ABCDEFGH-03", "2027-06-20")  # date 07-20, a review moved the access date weeks later
+        self._step("2027-07-30")  # one run after a gap: both dates are past the grace
+        self.assertEqual(sorted(r["parent_ref"] for r in self._requests("reminder")), sorted([erasure["ref"], "BR-ABCDEFGH-03"]))
+
+    def _missed_with_the_reminder(self, state, reason=None):
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self.deadline,))
+        reminder = self._request(self.case, "reminder", "BR-ABCDEFGH-02", ACCESS_REF)
+        self.conn.execute("UPDATE requests SET state = ?, state_reason = ? WHERE id = ?", (state, reason, reminder["id"]))
+        self._contact("privacy@pt-people.example", "privacy_email")  # another address: the bounce does not mark needs_address
+
+    def test_i28_a_hard_bounce_after_the_person_cancelled_the_only_reminder_opens_a_task(self):
+        self._missed_with_the_reminder("cancelled", "cancelled by a person (cases cancel-pending)")
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        tasks_open = self._tasks("new_address")
+        self.assertEqual([t["case_id"] for t in tasks_open], [self.case["id"]])
+        self.assertEqual(json.loads(tasks_open[0]["payload_json"])["request_ref"], ACCESS_REF)
+        self.assertEqual(self._case_now()["stage"], "access_sent")  # another address exists: not needs_address
+        followup.task_if_stalled_after_bounce(self.conn, self.request)  # asking again opens no second task
+        self.assertEqual(len(self._tasks("new_address")), 1)
+        tasks.done(self.conn, tasks_open[0]["id"], outcome="readdress")  # the way out: the letter to the other address
+        self.assertEqual([r["state"] for r in self._requests("readdress")], ["planned"])
+
+    def test_i28_no_task_while_a_reminder_is_on_its_way_or_a_date_is_open_or_the_case_is_held(self):
+        self._missed_with_the_reminder("planned")
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        self.assertEqual(self._tasks("new_address"), [])  # the planned reminder follows the case up
+        self.conn.execute("UPDATE requests SET state = 'cancelled' WHERE kind = 'reminder'")
+        self.conn.execute("UPDATE deadlines SET status = 'open' WHERE id = ?", (self.deadline,))
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        self.assertEqual(self._tasks("new_address"), [])  # the date is still open: it will be missed and reminded
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self.deadline,))
+        self.conn.execute("UPDATE cases SET held_at = '2027-04-09T09:00:00Z' WHERE id = ?", (self.case["id"],))
+        inbound.apply_bounce(self.conn, self.request, hard=True, source="test")
+        self.assertEqual(self._tasks("new_address"), [])  # a held case is the person's own: nothing opens by itself
 
 
 if __name__ == "__main__":

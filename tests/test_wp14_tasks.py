@@ -844,6 +844,25 @@ class TestFix83ClosedCaseAndReaddressGate(_FollowupBase):
         self.assertEqual(self.conn.execute("SELECT state FROM requests WHERE id = ?",
                                            (self.request["id"],)).fetchone()[0], "cancelled")
 
+    def test_n6_not_sent_on_a_held_case_prints_its_note_in_plain_output_with_advice_for_a_closed_hold_task(self):
+        self.conn.execute("UPDATE requests SET state = 'send_unknown' WHERE id = ?", (self.request["id"],))
+        self.conn.execute("UPDATE cases SET held_at = ? WHERE id = ?", (util.utcnow_iso(), self.case["id"]))
+        task_id = tasks.open_task(self.conn, "unknown_outcome", case_id=int(self.case["id"]),
+                                  broker_id="d-pt-people-example", key=ACCESS_REF_83,
+                                  payload={"request_ref": ACCESS_REF_83})
+        self.conn.commit()
+        out = io.StringIO()
+        with helpers.human_gate_passes(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["tasks", "done", str(task_id), "--outcome", "not_sent"])
+        self.assertEqual(code, 0, out.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 2, lines)  # the done line and the note
+        self.assertEqual(lines[0], f"task {task_id} (unknown_outcome) done")
+        self.assertIn("is cancelled, because case", lines[1])
+        self.assertIn("tasks letter orders an objection_dm or withdraw_consent letter by hand, on an open task of this case", lines[1])
+        self.assertIn("classify set on a reply of this case opens a new hold task", lines[1])  # when the hold task is closed
+        self.assertIn("It orders no other kind of letter.", lines[1])
+
     def test_insert_planned_plans_no_letter_on_a_closed_case(self):
         case = self._close()
         broker = self.conn.execute("SELECT * FROM brokers WHERE id = 'd-pt-people-example'").fetchone()

@@ -15,6 +15,7 @@ jobs:
   tests:
     name: ${{ matrix.os }} · py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -30,7 +31,7 @@ jobs:
       - name: No dependencies to install
         run: python -c "import sys; print(sys.version)"
       - name: Unit tests
-        run: python -m unittest discover -s tests -t .
+        run: python -u -X faulthandler -m unittest discover -s tests -t . -v
       - name: Skill lint
         run: python tools/skill_lint.py
       - name: Leak check

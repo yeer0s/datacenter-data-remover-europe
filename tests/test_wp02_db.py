@@ -302,7 +302,7 @@ class TestDatabase(unittest.TestCase):
 
             conn = db.connect()
             try:
-                self.assertEqual(db.migrate(conn), [5, 6, 7])
+                self.assertEqual(db.migrate(conn), [5, 6, 7, 8, 9, 10])
                 row = conn.execute("SELECT task_key, case_id FROM human_tasks").fetchone()
                 self.assertEqual((row["task_key"], row["case_id"]), ("k-dangling", None))
                 self.assertTrue(db.integrity_ok(conn))

@@ -1435,6 +1435,63 @@ class TestMailer(unittest.TestCase):
         self.assertIsNotNone(task)
         self.assertEqual(task["task_key"], es_plan["ref"])
 
+    def test_21b_readdressing_a_letter_that_waits_for_its_retry_keeps_it_retryable(self):  # I16 (FIX122)
+        brokers.import_seed(self.conn, path=FIXTURE)
+        subject_id = self._subject()
+        self._ready()
+        contact = brokers.pick_contact(self.conn, "d-pt-people-example")
+        plan = _plan_request(self.conn, subject_id, "d-pt-people-example", contact_id=contact["id"])
+        self.conn.execute("UPDATE requests SET state = 'failed', state_reason = 'tempfail 451', attempts = 1 "
+                          "WHERE ref = ?", (plan["ref"],))
+        with human_gate_passes():
+            code, _output = _run_cli(["brokers", "set-contact", "d-pt-people-example", "--email",
+                                      "privacy2@pt-people.example", "--evidence-url", "https://pt-people.example/privacy"])
+        self.assertEqual(code, 0)
+        self.assertEqual(mailer._recipient_check(self.conn, config.load_config(), _request(self.conn, plan["ref"]),
+                                                 dry=False), "readdressed")
+        after = _request(self.conn, plan["ref"])
+        self.assertNotEqual(after["contact_id"], contact["id"])  # it was readdressed
+        self.assertEqual((after["state"], after["state_reason"]), ("failed", "tempfail 451"))  # and still waits for its retry
+
+    def _readdress_after_access(self, reply_class=None, *, needs_review=0, linked=True):
+        """An access letter sent on 03-01 and a planned readdress letter; optionally a reply recorded on 03-03."""
+        brokers.import_seed(self.conn, path=FIXTURE)
+        subject_id = self._subject()
+        self._ready()
+        contact = brokers.pick_contact(self.conn, "d-pt-people-example")
+        access = _plan_request(self.conn, subject_id, "d-pt-people-example", contact_id=contact["id"])
+        self.conn.execute("UPDATE requests SET state = 'sent', sent_at = '2027-03-01T10:00:00Z', "
+                          "receipt_date = '2027-03-01' WHERE id = ?", (access["id"],))
+        cursor = self.conn.execute(
+            "INSERT INTO requests (ref, case_id, subject_id, broker_id, kind, round, parent_ref, contact_id, language, "
+            "template_id, template_sha256, state, created_at, updated_at) SELECT ?, case_id, subject_id, broker_id, "
+            "'readdress', round, ref, contact_id, language, ?, ?, 'planned', ?, ? FROM requests WHERE id = ?",
+            (f"{access['case_ref']}-02", "en/readdress", drafting.template_sha256("en", "readdress"), NOW, NOW,
+             access["id"]))
+        if reply_class is not None:
+            self.conn.execute(
+                "INSERT INTO messages (direction, request_id, case_id, broker_id, message_id_hdr, received_at, "
+                "size_bytes, match_method, classification, confidence, needs_review, excerpt, links_json, "
+                "attachments_json, created_at) VALUES ('in', ?, ?, 'd-pt-people-example', '<in1@pt-people.example>', "
+                "'2027-03-03T10:00:00Z', 100, 'in_reply_to', ?, 0.9, ?, 'x', '[]', '[]', ?)",
+                (access["id"] if linked else None, access["case_id"], reply_class, needs_review, NOW))
+        self.assertEqual(self._draft(), 1)
+        return access, _request(self.conn, f"{access['case_ref']}-02"), int(cursor.lastrowid)
+
+    def _goes_out_with_its_own_date(self, reply_class, needs_review=0):
+        _access, letter, _ = self._readdress_after_access(reply_class, needs_review=needs_review)
+        result = self._send(dry=False)
+        self.assertEqual((result["sent"], result["cancelled"]), (1, 0), result)
+        self.assertEqual(_request(self.conn, letter["ref"])["state"], "sent")
+        self.assertEqual(_count(self.conn, "SELECT COUNT(*) FROM deadlines WHERE request_id = ? "
+                                "AND kind = 'statutory_response'", (letter["id"],)), 1)
+
+    def test_21c_a_readdress_letter_whose_request_was_already_answered_is_still_sent_with_its_date(self):  # R20-A
+        self._goes_out_with_its_own_date("data_provided")
+
+    def test_21e_a_readdress_letter_with_no_earlier_reply_goes_with_its_own_date(self):  # control
+        self._goes_out_with_its_own_date(None)
+
     def test_21a_a_dry_run_shows_the_letter_a_real_run_would_send_to_a_changed_address(self):
         brokers.import_seed(self.conn, path=FIXTURE)
         subject_id = self._subject()

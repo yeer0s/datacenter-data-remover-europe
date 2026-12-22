@@ -479,27 +479,36 @@ def set_class(conn, message_id, cls) -> str | None:
     """Give an inbound message a human-chosen class; return the previous class.
 
     The caller owns the transaction and the human gate.  Shared by ``classify
-    set`` and ``tasks done`` on a ``review_reply`` task (PLAN.md WP14).
+    set`` and ``tasks done`` on a ``review_reply`` task (PLAN.md WP14).  A message
+    not yet handled is handled by the next run under the class set.  A message
+    already handled under another class is NOT handled again: effects are not safe
+    to apply twice (R22), so ONE human task says what the earlier handling left
+    standing and what the new class would have done (``followup.note_class_correction``).
     """
     if cls not in CLASSES:
         raise UsageError(f"unknown class {cls!r}; choose one of: {', '.join(CLASSES)}")
     row = _message_row(conn, message_id)
     conn.execute(
-        "UPDATE messages SET classification = ?, needs_review = 0, "
-        "rule_ids_json = ? WHERE id = ?",
+        "UPDATE messages SET classification = ?, needs_review = 0, rule_ids_json = ? WHERE id = ?",
         (cls, json.dumps(["human"]), row["id"]))
     receipts.store(
         conn, "human_decision", None,
         {"decision": "classify_set", "message_id": int(row["id"]),
          "class": cls, "previous": row["classification"]},
         ref_table="messages", ref_id=int(row["id"]))
+    if row["handled_at"] is not None and row["classification"] != cls:
+        from . import followup
+
+        followup.note_class_correction(conn, row, cls)
     return row["classification"]
 
 
 def cmd_set(args) -> dict:
-    """Human-only: set a message's class; WP13 applies the effect on its next run."""
+    """Human-only: set a message's class.  WP13 applies the effect of the class on its next run for a message not yet
+    handled.  A message already handled under another class keeps what that handling did: nothing is re-applied, and one
+    human task names what stands and what the new class would have done (R22)."""
     safety.require_human("classify set", "SET CLASS")
-    from . import cli
+    from . import cli, followup, util
 
     if args.cls not in CLASSES:
         raise UsageError(f"unknown class {args.cls!r}; choose one of: {', '.join(CLASSES)}")
@@ -507,6 +516,7 @@ def cmd_set(args) -> dict:
     try:
         with db.transaction(conn):
             previous = set_class(conn, args.message_id, args.cls)
+            followup.settle_response_rows(conn, util.today_local())  # R20-B: the rows read the class just set
     finally:
         conn.close()
     data = {"message_id": int(args.message_id), "class": args.cls, "previous": previous}

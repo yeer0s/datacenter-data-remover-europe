@@ -667,7 +667,7 @@ class TestReceiptKindMigration(unittest.TestCase):
                     rows_before = conn.execute(
                         "SELECT * FROM receipts ORDER BY seq").fetchall()
 
-                    self.assertEqual(db.migrate(conn), [4, 5, 6, 7])
+                    self.assertEqual(db.migrate(conn), [4, 5, 6, 7, 8, 9, 10])
                     self.assertEqual(conn.execute("SELECT * FROM receipts ORDER BY seq").fetchall(),
                                      rows_before)
                     self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])

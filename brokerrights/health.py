@@ -152,7 +152,8 @@ def _freshness(conn, today: _dt.date, out: list) -> None:
             "H008", "warn",
             f"{dead} of {total} email contacts of in-scope brokers are dead "
             f"({dead / total:.0%}, limit {DEAD_SHARE_OVER:.0%})",
-            "run 'refresh' and work the 'dead_address' tasks"))
+            "run 'refresh' and work the 'dead_address' tasks; one about a letter that never left closes as usual while something "
+            "else follows its case; only when it is refused, do as H009 says"))
 
     try:
         if legal.review_overdue(today):
@@ -182,7 +183,15 @@ def _work(conn, today: _dt.date, out: list) -> None:
     if old:
         out.append(_finding("H009", "warn",
                             f"{len(old)} human task(s) open for more than {TASK_MAX_DAYS} days",
-                            "run 'tasks list' and finish or dismiss them"))
+                            "run 'tasks list' and finish or dismiss them; a 'dead_address' task of a letter that never left is refused while nothing "
+                            "else follows its case: first work the other open tasks of that case, if any ('tasks list' shows them); then let "
+                            "the next real run happen ('auto --send' or the scheduled daily run) after fixing what this check shows stops a run "
+                            "before the follow-up step (H014, H004, H005, H015, H022, or an error finding), check that the latest run "
+                            "report names no failed step (H010 also warns when runs keep failing), and try the task again; "
+                            "close the case only when the refusal itself names 'cases close' (no other sentence of the refusal is a "
+                            "signal to close, for example one saying the complaint pack could not be built): then run 'cases show REF', "
+                            "write to the broker yourself, close the case with "
+                            "'cases close REF --reason TEXT' (a closed case cannot be opened again), then finish the task"))
 
     last = conn.execute(
         "SELECT MAX(finished_at) FROM runs WHERE finished_at IS NOT NULL AND exit_code IN (?, ?)",
@@ -212,6 +221,7 @@ def _work(conn, today: _dt.date, out: list) -> None:
         "SELECT c.id FROM cases c WHERE c.id IN (" + drafting.open_case_ids_sql() + ") "
         "AND c.stage NOT IN ('new', 'escalation_ready') "
         "AND c.paused_at IS NULL "
+        "AND c.held_at IS NULL "  # a held case is not silent: a person took it over (R23)
         "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = c.id "
         "AND (r.state IN ('planned', 'drafted', 'sending', 'send_unknown') "
         "OR (r.state = 'failed' AND r.state_reason LIKE 'tempfail%' AND r.attempts < 3))) "  # awaits its retry (FIX77)
@@ -233,8 +243,8 @@ def _work(conn, today: _dt.date, out: list) -> None:
             "H023", "warn",
             f"{silent} open case(s) have no open deadline, no pending request and no open "
             "human task: nothing will ever follow them up",
-            "run 'cases show' on each open case; close it only if nothing is left to do, "
-            "otherwise re-open its deadline; report it as a bug if it happened without "
+            "run 'cases show REF' on each open case; close it with 'cases close REF --reason TEXT' only if nothing is left to do, "
+            "otherwise follow it yourself (no command re-opens a deadline); report it as a bug if it happened without "
             "your doing"))
 
     # A dismissed (not done) more_info task never resumes the deadline (_resume_date accepts only
@@ -255,7 +265,8 @@ def _work(conn, today: _dt.date, out: list) -> None:
             f"{frozen} response deadline(s) are paused for an ID demand with no open task to "
             "answer it: the clock will never restart",
             "run 'cases show' on the case; create the answer (or 'tasks done' a more_info task) "
-            "so the deadline resumes, or close the case"))
+            "so the deadline resumes, or close the case, but if a 'dead_address' task of the case is refused, "
+            "only once that refusal names 'cases close'"))
 
     stuck = conn.execute(
         "SELECT (SELECT COUNT(*) FROM actions WHERE state IN ('unknown', 'claimed')), "

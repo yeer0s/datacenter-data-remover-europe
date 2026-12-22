@@ -447,3 +447,64 @@ class FakeHTTP:
         self.stop()
 
 
+# FIX117: a hang must fail with a name.  The v0.3.1 macOS jobs sat for about six hours in "Unit tests" with no test
+# named in the log.  Worker pools use one start method on every system, wait on a future only with a time limit, print
+# every thread's stack when a limit passes (faulthandler), and are shut down with their workers killed.
+POOL_LIMIT = 1200  # seconds a small pool test may wait; the two-worker runs of the harness take about 2 minutes
+
+
+def pool_context():
+    """The same start method on Linux, macOS and Windows (macOS and Windows spawn by default, Linux forks)."""
+    import multiprocessing
+    return multiprocessing.get_context("spawn")
+
+
+def watch_worker(limit):
+    """Pool initializer: print this worker's stacks once *limit* seconds after it started, and go on running."""
+    import faulthandler
+    faulthandler.dump_traceback_later(limit, repeat=False, exit=False)
+
+
+def watchdog_start(limit):
+    """Print every thread's stack of this process once, *limit* seconds from now (it does not stop the process)."""
+    import faulthandler
+    faulthandler.dump_traceback_later(limit, repeat=False, exit=False)
+
+
+def watchdog_stop():
+    import faulthandler
+    faulthandler.cancel_dump_traceback_later()
+
+
+class PoolTimeout(AssertionError):
+    """A pool job did not finish in time; the message names the job, so the failure is a test failure with a name."""
+
+
+def result_within(future, limit, name):
+    """``future.result()`` with a time limit: on a timeout raise ``PoolTimeout`` naming *name* and the limit."""
+    import concurrent.futures
+    try:
+        return future.result(timeout=max(limit, 0))
+    except concurrent.futures.TimeoutError:
+        raise PoolTimeout(f"{name}: no result after the {limit:.0f} s limit (worker stuck or dead; "
+                          f"faulthandler printed the stacks to stderr)") from None
+
+
+def shutdown_pool(pool):
+    """Cancel pending jobs, do not wait, and kill the workers that still run (a stuck worker is an orphan otherwise)."""
+    workers = list((getattr(pool, "_processes", None) or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for process in workers:
+        if process.is_alive():
+            process.terminate()
+    for process in workers:
+        process.join(timeout=5)
+
+
+def sleeper(seconds):
+    """A pool job that does not finish in time (used to prove that the limit fires)."""
+    import time
+    time.sleep(seconds)
+    return seconds
+
+

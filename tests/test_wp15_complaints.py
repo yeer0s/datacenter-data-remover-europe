@@ -9,6 +9,7 @@ import io
 import json
 import os
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -338,8 +339,8 @@ class TestComplaints(wp13._FollowupBase):
         self._step("2027-06-10")  # the extended date passed in silence
         case = self._case_now()
         self.assertEqual((case["stage"], case["stage_reason"]), ("escalation_ready", "silence_access"))
-        rows = self.conn.execute("SELECT status FROM complaints").fetchall()
-        self.assertEqual([r["status"] for r in rows], ["ready"])
+        rows = self.conn.execute("SELECT status FROM complaints ORDER BY id").fetchall()
+        self.assertEqual([r["status"] for r in rows], ["withdrawn", "ready"])  # FIX115: own row each
         self.assertEqual(len(self._tasks("complaint_filing")), 1)
         self.assertTrue((self._pack() / "complaint.txt").is_file())
 
@@ -353,8 +354,9 @@ class TestComplaints(wp13._FollowupBase):
         self.assertTrue(kept.is_dir(), kept)
         self.assertEqual((kept / "complaint.txt").read_bytes(), old)
         self.assertNotEqual(marker.read_bytes(), old)
-        self.assertEqual(self.conn.execute("SELECT pack_dir FROM complaints").fetchone()[0],
-                         f"complaints/{first.name}")
+        self.assertEqual(self.conn.execute(
+            "SELECT pack_dir FROM complaints WHERE status = 'ready'").fetchone()[0],
+            f"complaints/{first.name}")
 
     def test_fix98_mark_filed_works_on_a_pack_an_extension_withdrew(self):
         self._withdrawn()
@@ -373,10 +375,129 @@ class TestComplaints(wp13._FollowupBase):
         with helpers.human_gate_passes():
             code = self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-7")
         self.assertEqual(code, 0)
-        row = self.conn.execute("SELECT * FROM complaints").fetchone()
-        self.assertEqual((row["status"], row["authority_ref"]), ("filed_by_human", "CNPD-7"))
+        rows = {r["pack_dir"]: r for r in self.conn.execute("SELECT * FROM complaints")}
+        filed = rows[f"complaints/{kept}"]
+        self.assertEqual((filed["status"], filed["authority_ref"]), ("withdrawn", "CNPD-7"))
+        self.assertIsNotNone(filed["filed_at"])
         self.assertEqual(self._case_now()["stage"], "complaint_filed")
         self.assertEqual(len(self._tasks("complaint_filing")), 0)
+
+    def test_fix115_the_withdrawn_pack_has_its_own_row_and_the_new_pack_is_untouched(self):
+        self._withdrawn()
+        first = self._pack()
+        old_sha = self.conn.execute("SELECT pack_sha256 FROM complaints").fetchone()[0]
+        self._step("2027-06-10")
+        kept = first.name + "-withdrawn-1"
+        rows = {r["pack_dir"]: r for r in self.conn.execute("SELECT * FROM complaints")}
+        self.assertEqual(set(rows), {f"complaints/{first.name}", f"complaints/{kept}"})
+        self.assertEqual(rows[f"complaints/{kept}"]["status"], "withdrawn")
+        self.assertEqual(rows[f"complaints/{kept}"]["pack_sha256"], old_sha)
+        self.assertEqual(rows[f"complaints/{first.name}"]["status"], "ready")
+        self.assertNotEqual(rows[f"complaints/{first.name}"]["pack_sha256"], old_sha)
+        self.assertEqual(self._run_cli("complaint", "show", kept), 0)
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-7"), 0)
+        new = self.conn.execute("SELECT * FROM complaints WHERE pack_dir = ?",
+                                (f"complaints/{first.name}",)).fetchone()
+        self.assertIsNone(new["authority_ref"])
+        self.assertIsNone(new["filed_at"])
+        self.assertEqual(self.conn.execute("SELECT authority_ref FROM complaints WHERE pack_dir = ?",
+                                           (f"complaints/{kept}",)).fetchone()[0], "CNPD-7")
+
+    def test_fix115_list_reports_each_pack_by_its_own_name_and_status(self):
+        self._withdrawn()
+        first = self._pack()
+        self._step("2027-06-10")
+        kept = first.name + "-withdrawn-1"
+        by_ref = {complaints._summary(r)["ref"]: complaints._summary(r)
+                  for r in self.conn.execute(complaints._SELECT)}
+        self.assertEqual(by_ref[kept]["status"], "withdrawn")
+        self.assertEqual(by_ref[first.name]["status"], "ready")
+
+    def _legacy_home(self):
+        """A home as v0.3.1 left it: the kept folder is on disk, its row never existed (R18-F)."""
+        self._withdrawn()
+        first = self._pack()
+        old_sha = self.conn.execute("SELECT pack_sha256 FROM complaints").fetchone()[0]
+        self._step("2027-06-10")
+        kept = first.name + "-withdrawn-1"
+        live_sha = self.conn.execute("SELECT pack_sha256 FROM complaints WHERE pack_dir = ?",
+                                     (f"complaints/{first.name}",)).fetchone()[0]
+        self.conn.execute("DELETE FROM complaints WHERE pack_dir = ?", (f"complaints/{kept}",))
+        self.conn.commit()
+        self.assertNotEqual(old_sha, live_sha)
+        return first.name, kept, old_sha, live_sha
+
+    def test_r18_f_a_kept_folder_without_a_row_gets_its_own_withdrawn_row_with_its_own_sha(self):
+        live, kept, old_sha, live_sha = self._legacy_home()
+        with self.assertRaises(UsageError):  # no fallback to the live pack's row any more
+            complaints._find(self.conn, kept)
+        complaints._adopt_kept_packs(self.conn)
+        try:
+            row = complaints._find(self.conn, kept)
+        except UsageError as exc:  # a failure of the check, not an error of the test
+            self.fail(f"the kept folder got no row: {exc}")
+        self.assertEqual((row["status"], row["pack_sha256"], row["pack_dir"]),
+                         ("withdrawn", old_sha, f"complaints/{kept}"))
+        self.assertEqual(hashlib.sha256((self.home / "complaints" / kept / "index.json").read_bytes()).hexdigest(),
+                         old_sha)
+        live_row = complaints._find(self.conn, live)
+        self.assertEqual((live_row["status"], live_row["pack_sha256"]), ("ready", live_sha))
+        self.assertEqual((row["case_id"], row["reason"], row["authority_code"]),
+                         (live_row["case_id"], live_row["reason"], live_row["authority_code"]))
+        complaints._adopt_kept_packs(self.conn)  # a second pass adds nothing
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM complaints").fetchone()[0], 2)
+
+    def test_r18_f_show_list_and_mark_filed_of_a_legacy_kept_pack_never_touch_the_live_pack(self):
+        live, kept, old_sha, live_sha = self._legacy_home()
+        try:
+            shown = complaints.cmd_show(types.SimpleNamespace(ref=kept, json=True))  # first use adopts the folder
+        except UsageError as exc:
+            self.fail(f"the kept folder got no row: {exc}")
+        self.assertEqual((shown["ref"], shown["status"], shown["pack_dir"], shown["pack_sha256"]),
+                         (kept, "withdrawn", f"complaints/{kept}", old_sha))
+        listed = complaints.cmd_list(types.SimpleNamespace(json=True))["complaints"]
+        self.assertEqual({(c["ref"], c["status"]) for c in listed}, {(kept, "withdrawn"), (live, "ready")})
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-7"), 0)
+        rows = {r["pack_dir"]: r for r in self.conn.execute("SELECT * FROM complaints")}
+        self.assertEqual((rows[f"complaints/{kept}"]["status"], rows[f"complaints/{kept}"]["authority_ref"]),
+                         ("withdrawn", "CNPD-7"))
+        self.assertEqual((rows[f"complaints/{live}"]["status"], rows[f"complaints/{live}"]["filed_at"]),
+                         ("ready", None))
+        with helpers.human_gate_passes():  # the live pack can still be recorded: no exit 2
+            self.assertEqual(self._run_cli("complaint", "mark-filed", live, "--authority-ref", "CNPD-8"), 0)
+
+    def test_r18_f_a_folder_without_an_index_or_a_base_row_gets_no_row(self):
+        live, kept, _old, _live = self._legacy_home()
+        (self.home / "complaints" / "BR-NOBASE-silence_access-withdrawn-1").mkdir()
+        (self.home / "complaints" / kept / "index.json").unlink()
+        complaints._adopt_kept_packs(self.conn)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM complaints").fetchone()[0], 1)
+
+    def test_d10_a_withdrawn_row_does_not_block_the_pack_of_a_later_silence(self):
+        self._withdrawn()
+        self._step("2027-06-10")  # a kept row (withdrawn) and the live row (ready)
+        self.conn.execute("UPDATE complaints SET status = 'closed' WHERE status = 'ready'")  # withdrawn again
+        self.conn.commit()
+        self.assertEqual(self._case_now()["stage"], "escalation_ready")
+        result = complaints.build_ready(self._ctx())
+        self.assertEqual(result["built"], 1)
+        self.assertEqual(sorted(r["status"] for r in self.conn.execute("SELECT status FROM complaints")),
+                         ["ready", "withdrawn", "withdrawn"])
+        self.assertTrue((self.home / "complaints" / f"{PACK_NAME}-withdrawn-2").is_dir())
+
+    def test_d11_a_pack_already_recorded_as_filed_is_refused_a_second_time(self):
+        self._withdrawn()
+        first = self._pack()
+        self._step("2027-06-10")
+        kept = first.name + "-withdrawn-1"
+        with helpers.human_gate_passes():
+            self.assertEqual(self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-7"), 0)
+            self.assertEqual(self._run_cli("complaint", "mark-filed", kept, "--authority-ref", "CNPD-9"), 2)
+        row = self.conn.execute("SELECT authority_ref FROM complaints WHERE pack_dir = ?",
+                                (f"complaints/{kept}",)).fetchone()
+        self.assertEqual(row[0], "CNPD-7")
 
     def test_fix110_r16_3_show_names_the_kept_withdrawn_pack_and_a_stranger_name_is_refused(self):
         self._withdrawn()

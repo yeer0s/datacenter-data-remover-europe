@@ -50,6 +50,8 @@ _FACT = {
         "missed": "no substantive reply had been recorded by that date",
         "answered_late": "no substantive reply had been recorded by that date; "
                          "a reply came late, on {reply}",
+        "before_resend": "a reply to the request this letter repeats was recorded on {reply}, "
+                         "before this letter was re-sent",
         "open": "the time limit had not yet been closed",
         "cancelled": "the time limit was cancelled",
         "extended": "the broker gave notice in time that it needed longer; the extended time limit is listed separately",
@@ -67,6 +69,8 @@ _FACT = {
         "missed": "não estava registada nenhuma resposta substancial nessa data",
         "answered_late": "não estava registada nenhuma resposta substancial nessa data; "
                          "chegou uma resposta tardia, em {reply}",
+        "before_resend": "foi registada uma resposta ao pedido que esta carta repete, em {reply}, "
+                         "antes de esta carta ser reenviada",
         "open": "o prazo ainda não tinha sido encerrado",
         "cancelled": "o prazo foi cancelado",
         "extended": "a entidade comunicou a tempo que precisava de mais tempo; o prazo prorrogado consta separadamente",
@@ -144,6 +148,24 @@ def _contacts(requests) -> list[str]:
     return seen
 
 
+def _reply_before_resend(conn, deadline):
+    """The local day of the first substantive reply recorded before a readdress letter left, for its response row.
+
+    Wording only: the readdress letter keeps its date, and nothing here holds back a letter, a reminder or a pack.
+    """
+    if deadline["request_id"] is None or deadline["kind"] not in ("statutory_response", "extended_response"):
+        return None
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (deadline["request_id"],)).fetchone()
+    if request is None or request["kind"] != "readdress" or not request["sent_at"]:
+        return None
+    root = followup._chain_root(conn, request)
+    if root is None or int(root["id"]) == int(request["id"]):
+        return None
+    days = sorted(day for day in (routine._local_date(at) for at in followup._substantive_replies(
+        conn, int(request["case_id"]), root) if followup._arrived_before(at, request["sent_at"])) if day is not None)
+    return days[0] if days else None
+
+
 def _facts(conn, case, requests, lang: str, today=None) -> str:
     """The dated list of facts, in date order, in the language of the complaint."""
     words = _FACT[lang]
@@ -167,6 +189,9 @@ def _facts(conn, case, requests, lang: str, today=None) -> str:
         status, reply_day = followup.deadline_outcome(conn, deadline, today)
         outcome = words.get(status, status).format(
             reply=drafting.format_date(reply_day, lang) if reply_day else "?")
+        before = _reply_before_resend(conn, deadline)
+        if before is not None and status in ("met", "missed", "answered_late"):
+            outcome += "; " + words["before_resend"].format(reply=drafting.format_date(before, lang))
         kind = _DEADLINE_LABEL[lang].get(str(deadline["kind"]), str(deadline["kind"]))
         if status == "paused":
             since = routine._local_date(deadline["paused_from"])
@@ -292,6 +317,7 @@ def build_pack(conn, case, authority) -> Path:
     lang = _complaint_language(conn, authority)
     today = util.today_local()  # one date for the text and the timeline: they cannot disagree
 
+    kept_dir = None
     if pack.exists() and conn.execute(
             "SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? AND status = 'closed'",
             (int(case["id"]), reason)).fetchone() is not None:
@@ -300,6 +326,7 @@ def build_pack(conn, case, authority) -> Path:
         n = 1
         while pack.with_name(f"{name}-withdrawn-{n}").exists():
             n += 1
+        kept_dir = f"complaints/{name}-withdrawn-{n}"
         pack.rename(pack.with_name(f"{name}-withdrawn-{n}"))
 
     util.atomic_write(pack / "complaint.txt",
@@ -319,7 +346,12 @@ def build_pack(conn, case, authority) -> Path:
         withdrawn = conn.execute(
             "SELECT id FROM complaints WHERE case_id = ? AND reason = ? AND status = 'closed'",
             (int(case["id"]), reason)).fetchone()
-        if withdrawn is not None:  # a new silence reopens the pack an extension withdrew (FIX98)
+        if withdrawn is not None and kept_dir is not None:
+            # the kept folder keeps its own row, so show and mark-filed on it never touch the new pack
+            conn.execute("UPDATE complaints SET status = 'withdrawn', pack_dir = ? WHERE id = ?",
+                         (kept_dir, int(withdrawn["id"])))
+            withdrawn = None
+        if withdrawn is not None:  # no kept folder to point at: a new silence reopens the row (FIX98)
             complaint_id = int(withdrawn["id"])
             conn.execute(
                 "UPDATE complaints SET authority_code = ?, pack_dir = ?, pack_sha256 = ?, "
@@ -365,16 +397,33 @@ def _no_authority_task(conn, case, subject, reason: str) -> None:
          util.utcnow_iso()))
 
 
+def pack_owed(conn, case_id) -> bool:
+    """R36 (review 35, finding 1): does ``build_ready`` still owe this case a pack, so that the next run tries to build one?
+
+    The same selection as ``build_ready``, read only: the case is ``escalation_ready`` and not held, it has no pack for its
+    reason that is not closed or withdrawn, and its subject's country has an authority entry (without one, ``build_ready``
+    opens a ``no_authority`` task instead and builds nothing).  ``tasks`` reads it per case: a pack that could not be built
+    holds back the closing advice of its own case only, never of another case."""
+    case = conn.execute("SELECT * FROM cases WHERE id = ?", (int(case_id),)).fetchone()
+    if case is None or case["stage"] != "escalation_ready" or case["held_at"] is not None:
+        return False
+    if conn.execute("SELECT 1 FROM complaints WHERE complaints.case_id = ? AND complaints.reason = ? "
+                    "AND complaints.status NOT IN ('closed', 'withdrawn')", (int(case["id"]), _reason(case))).fetchone():
+        return False
+    subject = conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()
+    return subject is not None and authorities.for_subject(conn, subject) is not None
+
+
 def build_ready(ctx) -> dict:
-    """Build a pack for every ``escalation_ready`` case that has none for its reason."""
+    """Build a pack for every ``escalation_ready`` case that has none for its reason (a held case builds none, R23)."""
     conn = ctx.conn
     authorities.load(conn)
     result = {"built": 0, "no_authority": 0, "failed": 0}
-    cases = conn.execute("SELECT * FROM cases WHERE stage = 'escalation_ready' ORDER BY id").fetchall()
+    cases = conn.execute("SELECT * FROM cases WHERE stage = 'escalation_ready' AND held_at IS NULL ORDER BY id").fetchall()
     for case in cases:
         reason = _reason(case)
         if conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? "
-                        "AND status != 'closed'", (int(case["id"]), reason)).fetchone():
+                        "AND status NOT IN ('closed', 'withdrawn')", (int(case["id"]), reason)).fetchone():
             continue  # a withdrawn (closed) pack never blocks the pack of a new silence (FIX98)
         subject = conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()
         authority = authorities.for_subject(conn, subject)
@@ -409,6 +458,7 @@ def hook(ctx) -> dict:
 def _connect():
     conn = db.connect()
     db.migrate(conn)
+    _adopt_kept_packs(conn)
     return conn
 
 
@@ -425,19 +475,36 @@ _SELECT = "SELECT p.*, c.ref AS case_ref FROM complaints p JOIN cases c ON c.id 
 _WITHDRAWN = re.compile(r"^(?P<base>.+)-withdrawn-[0-9]+$")
 
 
+def _adopt_kept_packs(conn) -> None:
+    """Give every kept ``<name>-withdrawn-N`` folder without a row its own row (status ``withdrawn``).
+
+    A home built by v0.3.1 kept the pack an extension withdrew under that name but gave it no row
+    (migration 0008 cannot see folders). The row carries the folder's own sha, never the live pack's."""
+    root = paths.home() / "complaints"
+    if not root.is_dir():
+        return
+    known = {Path(r["pack_dir"]).name for r in conn.execute("SELECT pack_dir FROM complaints")}
+    for folder in sorted(root.iterdir()):
+        kept = _WITHDRAWN.match(folder.name)
+        index = folder / "index.json"
+        if kept is None or folder.name in known or not folder.is_dir() or not index.is_file():
+            continue
+        base = conn.execute("SELECT case_id, authority_code, reason FROM complaints WHERE pack_dir = ? "
+                            "ORDER BY id LIMIT 1", (f"complaints/{kept.group('base')}",)).fetchone()
+        if base is None:
+            continue
+        with db.transaction(conn):
+            conn.execute(
+                "INSERT INTO complaints (case_id, authority_code, reason, pack_dir, pack_sha256, status, "
+                "created_at) VALUES (?, ?, ?, ?, ?, 'withdrawn', ?)",
+                (int(base["case_id"]), base["authority_code"], base["reason"], f"complaints/{folder.name}",
+                 util.sha256_hex(index.read_bytes()), util.utcnow_iso()))
+
+
 def _find(conn, ref):
-    rows = conn.execute(_SELECT + " ORDER BY p.id").fetchall()
-    for row in rows:
+    for row in conn.execute(_SELECT + " ORDER BY p.id").fetchall():
         if Path(row["pack_dir"]).name == ref:
             return row
-    # A pack an extension withdrew is kept under ``<name>-withdrawn-N`` (FIX105) and its row now
-    # belongs to the pack of the new silence: the kept name resolves to that row, so a person who
-    # filed the kept pack can still record it (R16-3).
-    kept = _WITHDRAWN.match(ref)
-    if kept is not None and (paths.home() / "complaints" / ref).is_dir():
-        for row in rows:
-            if Path(row["pack_dir"]).name == kept.group("base"):
-                return row
     raise UsageError(f"no complaint {ref!r}")
 
 
@@ -463,8 +530,6 @@ def cmd_show(args) -> dict:
         row = _find(conn, args.ref)
         authority = conn.execute("SELECT * FROM authorities WHERE code = ?", (row["authority_code"],)).fetchone()
         data = _summary(row)
-        if data["ref"] != args.ref:  # the kept withdrawn folder, not the pack of the new silence
-            data.update(ref=args.ref, pack_dir=f"complaints/{args.ref}", status="withdrawn")
         data["authority_name"] = authority["name"]
         data["complaint_url"] = authority["complaint_url"]
         data["postal_address"] = authority["postal_address"]
@@ -489,14 +554,19 @@ def cmd_mark_filed(args) -> dict:
     conn = _connect()
     try:
         row = _find(conn, args.ref)
-        if row["status"] not in ("ready", "closed"):  # a withdrawn pack the person filed is filed
+        if row["status"] not in ("ready", "closed", "withdrawn"):  # a withdrawn pack the person filed is filed
             raise UsageError(f"complaint {args.ref} is {row['status']}, not ready")
+        if row["filed_at"]:
+            raise UsageError(f"complaint {args.ref} is already recorded as filed")
+        # a withdrawn pack stays 'withdrawn' (its row never competes with the live pack's row); it
+        # gets the filing fields, and the case still closes so no automatic letter goes out
+        status = "withdrawn" if row["status"] == "withdrawn" else "filed_by_human"
         case = conn.execute("SELECT * FROM cases WHERE id = ?", (row["case_id"],)).fetchone()
         now = util.utcnow_iso()
         with db.transaction(conn):
             conn.execute(
-                "UPDATE complaints SET status = 'filed_by_human', authority_ref = ?, filed_at = ? WHERE id = ?",
-                (authority_ref, now, int(row["id"])))
+                "UPDATE complaints SET status = ?, authority_ref = ?, filed_at = ? WHERE id = ?",
+                (status, authority_ref, now, int(row["id"])))
             followup.close_case(conn, case, stage="complaint_filed", reason=None, human_filed=True,
                                 cancel_reason="cancelled: complaint filed; nothing automatic goes to the broker")
             conn.execute(
@@ -511,7 +581,7 @@ def cmd_mark_filed(args) -> dict:
                 ref_table="complaints", ref_id=int(row["id"]))
     finally:
         conn.close()
-    data = {"ref": args.ref, "status": "filed_by_human", "authority_ref": authority_ref, "filed_at": now}
+    data = {"ref": args.ref, "status": status, "authority_ref": authority_ref, "filed_at": now}
     if not cli._wants_json(args):
         print(f"{args.ref}: filed by you, authority reference {authority_ref}")
     return data

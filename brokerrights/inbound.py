@@ -352,6 +352,9 @@ def apply_bounce(conn, request_row, *, hard: bool, source: str) -> None:
             },
             now=now,
         )
+    else:
+        from . import followup  # lazy, as above
+        followup.task_if_stalled_after_bounce(conn, request_row)
 
 
 # ---------------------------------------------------------------------------

@@ -141,7 +141,12 @@ class TestUtil(unittest.TestCase):
                 self.assertFalse(lock.exists())
 
                 child = subprocess.Popen([sys.executable, "-c", "pass"])
-                child.communicate()
+                try:
+                    child.communicate(timeout=120)  # FIX117: a hang fails the test
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate()
+                    raise
                 dead_pid = child.pid
                 self.assertFalse(util.pid_alive(dead_pid))
 

@@ -587,6 +587,12 @@ class TestHealth(unittest.TestCase):
         self.conn.execute("UPDATE requests SET attempts = 1, state_reason = 'rejected 550'")
         self.assertIn("H023", self._health()[1])  # a rejection is never retried
 
+    def test_fix141_h023_a_held_case_is_not_silent_even_after_its_task_is_closed(self):
+        case = self._silent_case("access_sent", "BR-SILENT10")
+        self.assertIn("H023", self._health()[1])
+        self.conn.execute("UPDATE cases SET held_at = ? WHERE id = ?", (util.utcnow_iso(), case))
+        self.assertNotIn("H023", self._health()[1])  # a person took the case over (R23): the hold flag is what counts
+
     def test_fix58_h023_open_erasure_draft_task_is_not_silent(self):
         case = self._silent_case("access_sent", "BR-SILENT04")
         self.assertIn("H023", self._health()[1])

@@ -33,7 +33,7 @@ import logging
 import re
 from pathlib import Path
 
-from . import (brokers, classify, clock, config, db, drafting, normalise, paths, receipts,
+from . import (authorities, brokers, classify, clock, config, db, drafting, normalise, paths, receipts,
                replysafety, routine, safety, util)
 from .errors import UsageError
 
@@ -51,6 +51,8 @@ _FILE_SUFFIXES = {
     "png", "jpg", "jpeg", "gif", "gz", "tar", "rtf", "odt", "ods", "eml", "log", "md",
 }
 _RESPONSE_KINDS = ("statutory_response", "extended_response")
+_ANSWERED = "the request was answered"  # the reason ``silence_verdict`` gives for a met or late-answered date
+_CASE_WIDE = ("refused", "no_data", "erasure_confirmed")  # replies that settle the whole case, on whichever letter (R18-B)
 
 MORE_INFO_NOTE = (
     "The broker asks for more details. You may consider sending only what it needs to find "
@@ -223,7 +225,11 @@ def _rescan_deadline(ctx, case, request) -> None:
 
 
 def _contact_or_task(conn, case, broker, parent_ref):
-    """The contact a letter goes to, or ``None`` after marking the case ``needs_address``."""
+    """The contact a letter goes to, or ``None`` after marking the case ``needs_address``.
+
+    ``None`` too, and nothing marked, for a HELD case: it sends no letter by itself (R23)."""
+    if case_is_held(conn, case["id"]):
+        return None
     contact = brokers.pick_contact(conn, str(broker["id"]))
     if contact is None:
         _set_case(conn, case, stage="needs_address", reason="no usable address for a letter")
@@ -436,15 +442,65 @@ def _supersede_silence(conn, case, request, extended_due) -> None:
               else "access_sent")
 
 
-def _withdraw_access_silence_pack(conn, case, access, received_at) -> None:
-    """A data reply that was in time, reviewed after the silence escalated, withdraws that silence's ready pack (FIX97).
+def _chain_end(conn, root):
+    """The last day any live date of *root*'s chain reaches (a response date or a reminder window), or None."""
+    dates = [_date(row["due_date"]) for row in _chain_response_rows(conn, root)]
+    for reminder in conn.execute("SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder'",
+                                 (int(root["case_id"]),)).fetchall():
+        if _chain_root(conn, reminder)["id"] == root["id"]:
+            dates += [_date(row["due_date"]) for row in conn.execute(
+                "SELECT due_date FROM deadlines WHERE request_id = ? AND kind = 'reminder_window' "
+                "AND status != 'cancelled'", (int(reminder["id"]),))]
+    dates = [day for day in dates if day is not None]
+    return max(dates) if dates else None
+
+
+def _arrived_before(at, left) -> bool:
+    """The one boundary of a reply and a letter (R19, 4a): a reply recorded at or before the second *left* was in hand
+    when the letter went, so the tie belongs to the earlier request; *left* None is a letter that has not left, and
+    every reply so far is before it.  "After" is its complement (``not _arrived_before``) wherever it is read."""
+    return left is None or str(at) <= str(left)
+
+
+def _after_first_letter(root, at) -> bool:
+    """The one ground of a reply against a silence (R19-3): it came after the chain's first letter left (*root*)."""
+    return bool(root["sent_at"]) and not _arrived_before(at, root["sent_at"])
+
+
+def _case_wide_reply_in_time(conn, case_id, root, also=()) -> bool:
+    """True when a reply that settles the whole case reached it after *root* was sent, by the chain's last day (R18-B).
+
+    A refusal, a "we hold nothing" and an "erased" answer the matter, whichever letter of the case they are threaded
+    on, so the silence of a chain they came in time for is no silence: this is the one ground that the arrival
+    (``silence_verdict``) and the late review (``_withdraw_silence_pack``) both read.  *also* adds the reply being
+    reviewed now (its ``received_at`` values).
+    """
+    end, sent = _chain_end(conn, root), root["sent_at"]
+    if end is None or not sent:
+        return False
+    marks = ", ".join("?" for _ in _CASE_WIDE)
+    received = [row["received_at"] for row in conn.execute(
+        "SELECT received_at FROM messages WHERE direction = 'in' AND case_id = ? AND needs_review = 0 "
+        "AND classification IN (" + marks + ")", (case_id, *_CASE_WIDE))] + list(also)
+    return any(_after_first_letter(root, at) and routine._local_date(at) is not None and routine._local_date(at) <= end
+               for at in received)
+
+
+def _withdraw_silence_pack(conn, case, access, received_at, across=False) -> None:
+    """A reply that was in time, reviewed after the silence escalated, withdraws that silence's ready pack (FIX97, FIX114).
 
     The pack says "no substantive reply by the date"; a reply received on or before a response date of the
     chain (statutory or extended) or before the end of the window after its reminder (R15-A) makes that untrue,
     so it is closed and its filing task dismissed, as a review on arrival would have left it.  Each date is read
     by ``deadline_outcome``, the one attribution.  A pack the person filed, and any letter already sent, stay.
+    *access* is the chain root: an access letter's silence is ``silence_access``, any other root's ``silence_erasure``
+    (as ``_escalate`` names it), so a reply to the erasure letter withdraws the erasure silence (R17-2).  With *across*
+    (R18-B) a reply that settles the whole case also withdraws the pack of a chain it was not threaded on; and a reply
+    that reached the case on or before the day the silence escalated withdraws it however late it came (R18-C2): the
+    escalation run on arrival would have read it and made no pack.
     """
     case_id = int(case["id"])
+    reason = "silence_access" if access["kind"] == "access" else "silence_erasure"
     ref = str(access["ref"])
     marks = ", ".join("?" for _ in _RESPONSE_KINDS)
     dates = conn.execute("SELECT * FROM deadlines WHERE request_id = ? AND kind IN (" + marks + ")",
@@ -454,20 +510,34 @@ def _withdraw_access_silence_pack(conn, case, access, received_at) -> None:
         if _chain_root(conn, reminder)["id"] == access["id"]:
             dates += conn.execute("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'reminder_window'",
                                   (int(reminder["id"]),)).fetchall()
-    if not any(deadline_outcome(conn, d)[0] == "met" for d in dates):
-        return  # not in time: the pack's sentence is true
-    if not any(json.loads(r["detail_json"] or "{}").get("request_ref") == ref
-               and json.loads(r["detail_json"] or "{}").get("reason") == "silence_access"
-               for r in conn.execute("SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence'",
-                                     (case_id,))):
+    escalated = [routine._local_date(r["opened_at"]) for r in conn.execute(
+        "SELECT detail_json, opened_at FROM incidents WHERE case_id = ? AND kind = 'silence'", (case_id,))
+        if json.loads(r["detail_json"] or "{}").get("request_ref") == ref
+        and json.loads(r["detail_json"] or "{}").get("reason") == reason]
+    if not escalated:
         return
+    seen = routine._local_date(received_at)
+    if not (any(deadline_outcome(conn, d)[0] == "met" for d in dates)
+            or (across and _case_wide_reply_in_time(conn, case_id, access, (received_at,)))
+            or (seen is not None and _after_first_letter(access, received_at)
+                and any(day is not None and seen <= day for day in escalated))):
+        return  # not in time: the pack's sentence is true
     now = util.utcnow_iso()
-    conn.execute("UPDATE complaints SET status = 'closed' WHERE case_id = ? AND reason = 'silence_access' "
-                 "AND status = 'ready'", (case_id,))
+    for window in dates:  # the window the escalation closed missed reads met, as the run on arrival leaves it
+        if (window["kind"] == "reminder_window" and window["status"] == "missed"
+                and deadline_outcome(conn, window)[0] == "met"):
+            _deadline_met(conn, window)
+    conn.execute("UPDATE complaints SET status = 'closed' WHERE case_id = ? AND reason = ? "
+                 "AND status = 'ready'", (case_id, reason))
     conn.execute("UPDATE human_tasks SET status = 'dismissed', done_at = ? WHERE kind = 'complaint_filing' "
-                 "AND case_id = ? AND task_key = 'silence_access' AND status = 'open'", (now, case_id))
+                 "AND case_id = ? AND task_key = ? AND status = 'open'", (now, case_id, reason))
     row = conn.execute("SELECT stage, stage_reason FROM cases WHERE id = ?", (case_id,)).fetchone()
-    if row is not None and row["stage"] == "escalation_ready" and row["stage_reason"] == "silence_access":
+    if row is not None and row["stage"] == "escalation_ready" and row["stage_reason"] == reason:
+        other = conn.execute("SELECT reason FROM complaints WHERE case_id = ? AND reason != ? AND status = 'ready' "
+                             "ORDER BY id DESC", (case_id, reason)).fetchone()
+        if other is not None:  # the other silence still has its pack: the case stays escalated on that ground (I5)
+            _set_case(conn, case, stage="escalation_ready", reason=str(other["reason"]))
+            return
         erased = conn.execute("SELECT 1 FROM requests WHERE case_id = ? AND kind = 'erasure_objection' "
                               "AND state = 'sent'", (case_id,)).fetchone() is not None
         _set_case(conn, case, stage="erasure_sent" if erased else "access_sent")
@@ -480,8 +550,18 @@ def _withdraw_silence_pack_for_reply(m):
     time and is reviewed after the silence escalated leaves what a review on arrival leaves: no silence pack.
     """
     root = None if m.request is None else _chain_root(m.conn, m.request)
-    if root is not None and root["kind"] == "access":
-        _withdraw_access_silence_pack(m.conn, m.case, root, m.row["received_at"])
+    if root is not None:
+        _withdraw_silence_pack(m.conn, m.case, root, m.row["received_at"])
+    if m.cls in _CASE_WIDE:  # R18-B: each pack by its own ground, whichever chain the reply is threaded on
+        seen = set()
+        for incident in m.conn.execute("SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence' "
+                                       "ORDER BY id", (int(m.case["id"]),)).fetchall():
+            ref = json.loads(incident["detail_json"] or "{}").get("request_ref")
+            other = None if ref is None or ref in seen else m.conn.execute(
+                "SELECT * FROM requests WHERE ref = ? AND case_id = ?", (ref, int(m.case["id"]))).fetchone()
+            seen.add(ref)
+            if other is not None and (root is None or int(other["id"]) != int(root["id"])):
+                _withdraw_silence_pack(m.conn, m.case, other, m.row["received_at"], across=True)
     return root
 
 
@@ -537,6 +617,18 @@ def _fx_id_request(ctx, m) -> None:
                    {"message_id": m.id, "excerpt": m.row["excerpt"],
                     "note": "the broker asked for ID again after our reply"})
         _set_case(conn, m.case, stage="escalation_ready", reason="id_wall")
+        return
+    if case_is_held(conn, m.case["id"]):
+        # a held case sends no letter by itself, so nothing else could restart the pause: a person answers the demand (R25, N4)
+        if deadline is not None:
+            _pause(conn, deadline, m.date)
+            row = dict(deadline)
+            clock.pause(row, m.date)
+        _open_task(conn, "more_info", m.case, "", {
+            "message_id": m.id, "excerpt": m.row["excerpt"],
+            "paused_from": None if deadline is None else row["paused_from"],
+            "note": "the broker asked for ID and this case is on hold, so no id_wall letter is planned: answer the broker by hand, "
+                    "then tasks done this task --outcome answered_by_human so the paused response date restarts"})
         return
     contact = _contact_or_task(conn, m.case, m.broker, m.ref)
     if contact is not None:
@@ -624,9 +716,10 @@ def _fx_moved(ctx, m) -> None:
         (str(m.case["broker_id"]), new_id,
          util.canonical_json({"message_id": m.id, "new": new_value,
                               "old": None if old is None else str(old["value"])}), now))
-    routine.insert_planned(
-        conn, case_row=m.case, broker_row=m.broker, kind="readdress",
-        parent_ref=m.ref, contact_id=new_id, dry=not ctx.send)
+    if not case_is_held(conn, m.case["id"]):  # a held case sends no letter by itself (R23)
+        routine.insert_planned(
+            conn, case_row=m.case, broker_row=m.broker, kind="readdress",
+            parent_ref=m.ref, contact_id=new_id, dry=not ctx.send)
 
 
 def _close_after_claim(ctx, m, incident_kind, stage) -> None:
@@ -635,6 +728,15 @@ def _close_after_claim(ctx, m, incident_kind, stage) -> None:
     _withdraw_silence_pack_for_reply(m)
     for deadline in _open_response_deadlines(m):
         _deadline_met(m.conn, deadline)
+    day, marks = routine._local_date(m.row["received_at"]), ", ".join("?" for _ in _RESPONSE_KINDS)
+    for other in m.conn.execute(  # R18-B: the claim answers every other date of the case still running, as the late review finds it
+            "SELECT d.*, r.sent_at AS letter_sent_at FROM deadlines d JOIN requests r ON r.id = d.request_id "
+            "WHERE d.case_id = ? AND d.status = 'open' AND d.kind IN (" + marks + ")",
+            (int(m.case["id"]), *_RESPONSE_KINDS)).fetchall():
+        due = _date(other["due_date"])
+        if (day is not None and due is not None and day <= due and other["letter_sent_at"]
+                and not _arrived_before(m.row["received_at"], other["letter_sent_at"])):
+            _deadline_met(m.conn, other)
     close_case(m.conn, m.case, stage=stage, reason=f"reply: {m.cls} (message {m.id})")
     _rescan_deadline(ctx, m.case, m.request)
 
@@ -689,6 +791,7 @@ def _fx_data_provided(ctx, m) -> None:
                 "draft_erasure_on_silence", False):
             if not _erasure_letter_exists(conn, m.case["id"]):
                 _draft_erasure(conn, m.case, m.broker, contact, ref)
+                _set_case(conn, m.case, stage="erasure_queued")  # the held letter of a data reply: its task follows the case up (I5)
         elif contact is not None:
             if not _erasure_letter_exists(conn, m.case["id"]):
                 if routine.insert_planned(
@@ -773,15 +876,363 @@ EFFECTS = {
     "oversize": _fx_nothing,
 }
 
+#: What a class does that a correction to it does NOT do (R22); the other classes only record the reply.
+_NOT_APPLIED = {
+    "refused": "no refusal incident and no complaint pack were made",
+    "extension": "no extended response date was opened",
+    "more_info_request": "no pause was taken and no more_info task was opened",
+    "id_request": "no id_wall letter was planned and no pause was taken",
+    "data_provided": "no erasure letter was planned and no deadline was met by it",
+    "no_data": "the case was not closed and no deadline was met by it",
+    "erasure_confirmed": "the case was not closed and no deadline was met by it",
+    "use_form": "no web_form task was opened",
+    "verify_link": "no verify_link task was opened",
+    "moved": "no new address was read",
+    "unknown": "a review task was not opened",
+}
+#: What a class left standing that a correction away from it does NOT undo (R22).
+_STANDS = {
+    "refused": "the refusal incident and its complaint pack stay",
+    "more_info_request": "the pause it took stays until its more_info task is answered",
+    "id_request": "the pause it took and the id_wall letter stay",
+    "data_provided": "the erasure letter it planned stays",
+    "no_data": "the case it closed stays closed",
+    "erasure_confirmed": "the case it closed stays closed",
+    "extension": "the extended response date it opened stays",
+}
+_HOLD_TASK_KEY = "hold"
+
+
+def case_is_held(conn, case_id) -> bool:
+    """True when a person corrected the class of a handled reply of this case (R23): the case is held for good."""
+    row = conn.execute("SELECT held_at FROM cases WHERE id = ?", (int(case_id),)).fetchone()
+    return row is not None and row["held_at"] is not None
+
+
+def task_if_stalled_after_bounce(conn, request) -> None:
+    """A hard bounce while another address exists must not leave the case with nothing to do (R24, I28).
+
+    The reminder of a missed date may be gone already (a person cancelled it), so no letter, no open date, no window,
+    no pack and no task is left, and the next run has nothing to follow up.  The person's cancel stays respected: a
+    ``new_address`` task asks what to do, and ``tasks done --outcome readdress`` plans the letter to the other address.
+    """
+    case = _case_row(conn, request["case_id"])
+    if case is None or not _case_open(case) or case["paused_at"] is not None or case_is_held(conn, case["id"]):
+        return
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    dates = [str(row["status"]) for row in conn.execute(
+        "SELECT status FROM deadlines WHERE case_id = ? AND status != 'cancelled' AND kind IN (" + marks + ")",
+        (int(case["id"]), *_RESPONSE_KINDS))]
+    if not dates or any(status != "missed" for status in dates):
+        return
+    if (conn.execute(
+            "SELECT 1 FROM requests WHERE case_id = ? AND (state IN ('planned', 'drafted', 'sending', 'send_unknown') "
+            "OR (state = 'failed' AND state_reason LIKE 'tempfail%' AND attempts < 3) "
+            "OR (kind = 'reminder' AND state = 'sent'))", (int(case["id"]),)).fetchone() is not None
+            or conn.execute("SELECT 1 FROM deadlines WHERE case_id = ? AND kind = 'reminder_window' "
+                            "AND status IN ('open', 'met')", (int(case["id"]),)).fetchone() is not None
+            or conn.execute("SELECT 1 FROM human_tasks WHERE case_id = ? AND status = 'open'",
+                            (int(case["id"]),)).fetchone() is not None
+            or conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND status != 'withdrawn'",
+                            (int(case["id"]),)).fetchone() is not None):
+        return
+    _open_task(conn, "new_address", case, str(request["ref"]),
+               {"request_ref": str(request["ref"]), "broker_id": str(request["broker_id"]),
+                "reason": "hard bounce: every response date is missed and nothing is planned; another address exists, "
+                          "order the letter to it with tasks done --outcome readdress, or close the case"})
+
+
+def held_case_ids(conn) -> set:
+    return {int(r["id"]) for r in conn.execute("SELECT id FROM cases WHERE held_at IS NOT NULL")}
+
+
+def _cancel_unsent_letters(conn, case_id) -> list:
+    """Cancel the letters of a case that have not gone out: planned, drafted, or failed and waiting for a retry.
+
+    ``sending`` and ``send_unknown`` are left alone: the letter may already have left."""
+    rows = conn.execute(
+        "SELECT id, ref FROM requests WHERE case_id = ? AND (state IN ('planned', 'drafted') "
+        "OR (state = 'failed' AND attempts < 3 AND state_reason LIKE 'tempfail%')) ORDER BY id",
+        (int(case_id),)).fetchall()
+    now = util.utcnow_iso()
+    for letter in rows:
+        conn.execute("UPDATE requests SET state = 'cancelled', state_reason = ?, updated_at = ? WHERE id = ?",
+                     ("held: a person corrected the class of a reply", now, int(letter["id"])))
+    return [str(r["ref"]) for r in rows]
+
+
+_LIVE_SQL = ("(state IN ('planned', 'drafted', 'sending', 'send_unknown', 'sent') "
+             "OR (state = 'failed' AND attempts < 3 AND state_reason LIKE 'tempfail%'))")
+
+
+def _live_letter(conn, case_id, kind) -> bool:
+    return conn.execute("SELECT 1 FROM requests WHERE case_id = ? AND kind = ? AND " + _LIVE_SQL,
+                        (int(case_id), kind)).fetchone() is not None
+
+
+def _open_more_info(conn, case_id) -> bool:
+    return conn.execute("SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'more_info' AND status = 'open'",
+                        (int(case_id),)).fetchone() is not None
+
+
+def _answers_a_pause(conn, case_id) -> bool:
+    """An open more_info task of the case that answers a pause: its payload keeps the ``paused_from`` it was opened for."""
+    return any(json.loads(r["payload_json"] or "{}").get("paused_from") for r in conn.execute(
+        "SELECT payload_json FROM human_tasks WHERE case_id = ? AND kind = 'more_info' AND status = 'open'", (int(case_id),)))
+
+
+# R30, U5: said when a response date really stands paused but no open more_info task is there to restart it
+_PAUSE_NO_TASK = "the pause it took stays; no open more_info task restarts it"
+
+
+def _date_paused(conn, case_id) -> bool:
+    """R30, U5: a response date of the case really stands paused: an open deadline of a kind in ``_RESPONSE_KINDS``
+    (statutory_response, extended_response) that keeps its ``paused_from``. A pause sentence rests only on this fact. The
+    payload of a more_info task does not count: the task may be dismissed, may have been opened before the pause with no
+    ``paused_from``, or may keep a ``paused_from`` while the date already runs again."""
+    paused_kinds = tuple(_RESPONSE_KINDS)
+    marks = ", ".join("?" for _ in paused_kinds)
+    return conn.execute("SELECT 1 FROM deadlines WHERE case_id = ? AND kind IN (" + marks + ") AND status = 'open' "
+                        "AND paused_from IS NOT NULL", (int(case_id),) + paused_kinds).fetchone() is not None
+
+
+def _stands(conn, case, previous, cancelled) -> str:
+    """What the earlier handling left, said only if it is still there (R24, F1): a letter the hold just cancelled is not
+    said to stay."""
+    text = _STANDS.get(previous, "")
+    cid = int(case["id"])
+    # R29, T1: each sentence is said only when the database holds what it claims (see logs/round29-stands.md)
+    if previous == "refused":
+        if conn.execute("SELECT 1 FROM incidents WHERE case_id = ? AND kind = 'refusal'", (cid,)).fetchone() is None:
+            return ""
+        if conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND reason = 'refusal' AND status != 'withdrawn'",
+                        (cid,)).fetchone() is None:
+            return "the refusal incident stays"
+    # R30, U5: a pause is said only when an open response date of the case stands paused (_date_paused), and then always,
+    # whether or not a more_info task is open; with no open task no task is claimed
+    if previous == "more_info_request" and not _date_paused(conn, cid):
+        return "its more_info task stays open until it is answered" if _open_more_info(conn, cid) else ""
+    if previous == "more_info_request" and not _open_more_info(conn, cid):
+        return _PAUSE_NO_TASK
+    if previous == "extension" and conn.execute("SELECT 1 FROM deadlines WHERE case_id = ? AND kind = 'extended_response' "
+                                                "AND status != 'cancelled'", (cid,)).fetchone() is None:
+        return ""
+    if previous in ("no_data", "erasure_confirmed") and _case_open(case):
+        return ""
+    if previous == "data_provided" and not _live_letter(conn, cid, "erasure_objection"):
+        made = [str(r["ref"]) for r in conn.execute("SELECT ref FROM requests WHERE case_id = ? AND kind = 'erasure_objection' "
+                                                    "AND state = 'cancelled'", (cid,))]
+        return ("the erasure letter it planned was cancelled above; write one outside the tool if it is still wanted"
+                if any(ref in cancelled for ref in made) else "")
+    if previous == "id_request":
+        open_task = conn.execute("SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'more_info' AND status = 'open'",
+                                 (cid,)).fetchone() is not None
+        paused_date = _date_paused(conn, cid)
+        if _live_letter(conn, cid, "id_wall_reply"):
+            # R30, U3: the pause is said only with a paused date (the program may have answered the ID demand at once, so the
+            # date runs again); a letter whose sending is unknown keeps the full sentence, because note_letter_not_sent
+            # rewrites exactly that sentence when the person answers not_sent
+            unknown = conn.execute("SELECT 1 FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' AND state = 'send_unknown'",
+                                   (cid,)).fetchone() is not None
+            return text if paused_date or unknown else "its id_wall letter stays"
+        # R26, P2 and R28, S3: say a letter was cancelled only when an id_wall letter of this case is among the letters cancelled
+        # above (the new ID demand of a held case plans none; a later correction may cancel only a letter by hand)
+        walls = [str(r["ref"]) for r in conn.execute("SELECT ref FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' "
+                                                     "AND state = 'cancelled'", (cid,))]
+        gone = any(ref in cancelled for ref in walls)
+        if open_task:
+            pause = ("the pause it took stays until its more_info task is answered" if paused_date
+                     else "its more_info task stays open until it is answered")
+            return (("its id_wall letter was cancelled above; " if gone else "") + pause
+                    + " (tasks done on it, once you have answered the broker's ID demand)")
+        if paused_date:
+            return ("its id_wall letter was cancelled above; " if gone else "") + _PAUSE_NO_TASK
+        return "its id_wall letter was cancelled above" if gone else ""
+    return text
+
+
+def _unfreeze_pause(conn, case) -> None:
+    """After the hold cancelled a letter: a response date paused for an ID demand that nothing can restart gets an open
+    more_info task, so the pause can be answered by a person (health H024; R24, F1).  The date itself does not move."""
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    for deadline in conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND status = 'open' AND paused_from IS NOT NULL "
+                                 "AND kind IN (" + marks + ") ORDER BY id", (int(case["id"]), *_RESPONSE_KINDS)).fetchall():
+        if _resume_date(conn, deadline) is None:
+            _open_task(conn, "more_info", case, "", {
+                "paused_from": deadline["paused_from"],
+                "note": "the letter that answered the broker's request was cancelled when the case was put on hold: answer the "
+                        "broker by hand, then tasks done this task so the paused response date restarts"})
+            return
+
+
+def _unqueue_stage(conn, case) -> None:
+    """The stage must not claim a queued erasure after the hold cancelled its only letter (I16, as cases cancel-pending)."""
+    current = conn.execute("SELECT * FROM cases WHERE id = ?", (int(case["id"]),)).fetchone()
+    if current["stage"] == "erasure_queued" and conn.execute(
+            "SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' AND status = 'open'",
+            (int(case["id"]),)).fetchone() is None and not _live_letter(conn, case["id"], "erasure_objection"):
+        _set_case(conn, current, stage="access_sent", reason="the queued erasure letter was cancelled: the case is on hold")
+
+
+#: Per message, the class the ENGINE handled it under, from the first correction on (R25, N3): a later correction finds the
+#: stored class already set by the person, which the hold never applied.  Read from every hold task of the case, open or not.
+def _handled_classes(conn, case_id) -> dict:
+    handled: dict = {}
+    for task in conn.execute("SELECT payload_json FROM human_tasks WHERE kind = 'review_reply' AND case_id = ? AND task_key = ? "
+                             "ORDER BY id", (int(case_id), _HOLD_TASK_KEY)):
+        for message_id, cls in (json.loads(task["payload_json"] or "{}").get("handled") or {}).items():
+            handled.setdefault(str(message_id), str(cls))
+    return handled
+
+
+def _hold_note(conn, case, task_id, row, previous, cls, cancelled) -> str:
+    ref = str(case["ref"])
+    again = previous == cls  # the person set back the class the engine handled: it was applied, not "not applied"
+    lines = [f"Case {ref} is on hold: message {int(row['id'])} was handled as {previous}; you set {cls}"
+             + (" again" if again else "") + ". "
+             "Nothing is applied a second time, and this case sends no letter and builds no complaint pack by itself."]
+    if cancelled:
+        lines.append(f"Letters not yet sent were cancelled: {', '.join(cancelled)}.")
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    dates = [f"{r['due_date']} ({r['status']})" for r in conn.execute(
+        "SELECT due_date, status FROM deadlines WHERE case_id = ? AND status != 'cancelled' AND kind IN ("
+        + marks + ") ORDER BY id", (int(case["id"]), *_RESPONSE_KINDS))]
+    lines.append("Response dates keep their dates: " + (", ".join(dates) if dates else "none is open") + ".")
+    sent = [str(r["ref"]) for r in conn.execute(
+        "SELECT ref FROM requests WHERE case_id = ? AND state = 'sent' ORDER BY id", (int(case["id"]),))]
+    if sent:
+        lines.append(f"Already sent: {', '.join(sent)}.")
+    if not _case_open(case):
+        lines.append(f"The case is {case['stage']}: it stays as it is and the new class only records the reply.")
+    else:
+        stands = _stands(conn, case, previous, cancelled)
+        if stands:
+            lines.append("What the earlier handling left: " + stands + ".")
+    if _case_open(case) and not again and EFFECTS.get(cls) not in (_fx_note, _fx_nothing):
+        not_applied = _NOT_APPLIED.get(cls, "its effect")
+        if conn.execute("SELECT 1 FROM deadlines WHERE case_id = ? AND status = 'open' AND paused_from IS NOT NULL AND kind IN ("
+                        + marks + ")", (int(case["id"]), *_RESPONSE_KINDS)).fetchone() is not None:
+            not_applied = (not_applied.replace("no pause was taken", "no new pause was taken")  # R26, P2: a date IS paused
+                           .replace("no more_info task was opened", "no new more_info task was opened"))
+        lines.append(f"Not applied for {cls}: {not_applied}. Do it by hand if it is needed.")
+    if _case_open(case):
+        lines.append(f"By hand you can use: cases show {ref}, tasks letter {task_id} --kind objection_dm, "
+                     f"cases close {ref} --reason TEXT.")
+    lines.append(f"To close this task: tasks done {task_id} --outcome {cls}, or tasks dismiss {task_id} --reason TEXT. "
+                 "Closing it does not resume the automatic follow-up: the case stays on hold.")
+    return " ".join(lines)
+
+
+def note_class_correction(conn, row, cls) -> None:
+    """The person gave a message that was already handled a different class: HOLD the case (R23).
+
+    The class's effect is not applied a second time (a pause taken twice, a refusal recorded twice, a pack built
+    twice): ``set_class`` calls this instead.  The case gets ``held_at`` (never cleared): no automatic letter of any
+    kind and no complaint pack from then on, the unsent letters are cancelled here, and the response dates keep their
+    dates (the statutory date never moves; a missed one stays missed).  ONE open task per case says what stands and which
+    commands work by hand; a second correction rewrites its note.  Closing it does not resume anything.
+    """
+    case = None if row["case_id"] is None else _case_row(conn, row["case_id"])
+    if case is None:
+        return
+    handled = _handled_classes(conn, case["id"])
+    previous = handled.setdefault(str(int(row["id"])), str(row["classification"]))  # what the engine handled (N3)
+    conn.execute("UPDATE cases SET held_at = COALESCE(held_at, ?) WHERE id = ?", (util.utcnow_iso(), int(case["id"])))
+    cancelled = _cancel_unsent_letters(conn, case["id"])
+    if cancelled:
+        _unqueue_stage(conn, case)
+        _unfreeze_pause(conn, case)
+    where =("SELECT id, payload_json FROM human_tasks WHERE kind = 'review_reply' AND case_id = ? AND task_key = ? "
+             "AND status = 'open'")
+    task = conn.execute(where, (int(case["id"]), _HOLD_TASK_KEY)).fetchone()
+    if task is None:
+        _open_task(conn, "review_reply", case, _HOLD_TASK_KEY, {})
+        task = conn.execute(where, (int(case["id"]), _HOLD_TASK_KEY)).fetchone()
+    note = _hold_note(conn, case, int(task["id"]), row, previous, cls, cancelled)
+    conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?", (util.canonical_json({
+        "message_id": int(row["id"]), "excerpt": row["excerpt"], "class": cls, "previous": previous,
+        "confidence": row["confidence"], "reclass": True, "hold": True, "note": note, "handled": handled}), int(task["id"])))
+
+
+#: What the hold note says stays of a letter, and what it says once the person answered ``not_sent`` for that letter (R25, N2).
+_CANCELLED_BY_PERSON = (
+    ("erasure_objection", "the erasure letter it planned stays",
+     "the erasure letter it planned was cancelled when you confirmed it was not sent; plan one by hand if it is still wanted"),
+    ("id_wall_reply", "the pause it took and the id_wall letter stay",
+     "its id_wall letter was cancelled when you confirmed it was not sent; the pause it took stays until its more_info task "
+     "is answered"),
+)
+
+
+def note_letter_not_sent(conn, case_id) -> None:
+    """A person confirmed that a letter of a held case was not sent, so it is cancelled (``tasks done --outcome not_sent``).
+
+    The stage must not go on claiming a queued erasure, a paused date must stay restartable, and the hold note must not say
+    that the letter stays (R25, N2).  Only the sentences about a letter that is no longer live are rewritten."""
+    case = _case_row(conn, case_id)
+    if case is None:
+        return
+    _unqueue_stage(conn, case)
+    _unfreeze_pause(conn, case)
+    task = conn.execute("SELECT id, payload_json FROM human_tasks WHERE kind = 'review_reply' AND case_id = ? AND task_key = ? "
+                        "AND status = 'open'", (int(case["id"]), _HOLD_TASK_KEY)).fetchone()
+    if task is None:
+        return
+    payload = json.loads(task["payload_json"] or "{}")
+    note = str(payload.get("note") or "")
+    for kind, claim, said in _CANCELLED_BY_PERSON:
+        if claim in note and not _live_letter(conn, case["id"], kind):
+            note = note.replace(claim, said)
+    if note != payload.get("note"):
+        payload["note"] = note
+        conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?", (util.canonical_json(payload), int(task["id"])))
+
 
 # ---------------------------------------------------------------------------
 # handle_messages
 # ---------------------------------------------------------------------------
 
 
+def _reply_proves_left(conn, row, case) -> None:
+    """A reply In-Reply-To a letter that is in ``send_unknown`` proves it left: the letter is sent (R19, item 2).
+
+    What ``tasks done --outcome was_sent`` does, done by the reply itself: the ``sent_at`` is the claim time of the open
+    ``unknown_outcome`` task (else the last update of the row), its response date is opened, and that task is closed.
+    A bounce proves nothing about the letter having been accepted, so it is left to its own effect.
+    """
+    if row["request_id"] is None or row["match_method"] != "in_reply_to" or row["classification"] == "bounce":
+        return
+    letter = conn.execute("SELECT * FROM requests WHERE id = ?", (row["request_id"],)).fetchone()
+    if letter is None or letter["state"] != "send_unknown":
+        return
+    from . import mailer  # lazy: mailer imports followup lazily too
+    now = util.utcnow_iso()
+    task = conn.execute("SELECT * FROM human_tasks WHERE kind = 'unknown_outcome' AND status = 'open' "
+                        "AND case_id = ? AND task_key = ?",
+                        (int(letter["case_id"]), str(letter["ref"]))).fetchone()
+    claim = json.loads(task["payload_json"] or "{}").get("claim_time") if task is not None else None
+    sent_at = str(claim or letter["updated_at"])
+    if sent_at >= str(row["received_at"]):
+        return  # no time order to rely on: leave it to the person
+    receipt_date = routine._local_date(sent_at) or util.today_local()
+    note = "reply " + str(row["id"]) + " proves it left"
+    conn.execute("UPDATE requests SET state = 'sent', sent_at = ?, receipt_date = ?, state_reason = ?, updated_at = ? "
+                 "WHERE id = ?", (sent_at, receipt_date.isoformat(), note, now, int(letter["id"])))
+    conn.execute("UPDATE actions SET state = 'done', note = ?, updated_at = ? WHERE request_id = ? "
+                 "AND state IN ('unknown', 'claimed')", (note, now, int(letter["id"])))
+    if task is not None:
+        conn.execute("UPDATE human_tasks SET status = 'done', done_at = ?, decision_json = ? WHERE id = ?",
+                     (now, util.canonical_json({"closed_by": "followup", "outcome": "was_sent"}), int(task["id"])))
+    sent = conn.execute("SELECT * FROM requests WHERE id = ?", (int(letter["id"]),)).fetchone()
+    if drafting.case_is_open(case):
+        mailer._open_deadline(conn, sent, receipt_date)
+        mailer._move_stage(conn, sent, now)
+
+
 def _handle_one(ctx, row, case) -> str:
     """Apply one message inside the caller's transaction; return what happened."""
     conn = ctx.conn
+    _reply_proves_left(conn, row, case)
     m = _Msg(ctx, row, case)
     if row["needs_review"]:
         _review_task(m)
@@ -896,7 +1347,7 @@ def _substantive_replies(conn, case_id, request) -> list:
         if sent_at:
             answered = _reply_request(conn, case_id, row)
             if (answered is not None and _chain_root(conn, answered)["id"] == root["id"]
-                    and str(row["received_at"]) > str(sent_at)):
+                    and not _arrived_before(row["received_at"], sent_at)):
                 found.append(row["received_at"])
             continue
         when = routine._local_date(row["received_at"])
@@ -1014,20 +1465,21 @@ def deadline_outcome(conn, deadline, today=None):
     passed = due is not None and (today > due or status == "missed")
     if first is not None and passed:
         return "answered_late", first
-    if status == "met" and first is None and deadline["kind"] not in _RESPONSE_KINDS:
+    if status == "met" and first is None and deadline["kind"] not in _RESPONSE_KINDS + ("reminder_window",):
         return "met", first
     if status == "met":
-        # a stored ``met`` with no supporting reply to THIS request is not trusted (FIX81)
+        # a stored ``met`` with no supporting reply to THIS request is not trusted (FIX81; a reminder window too, R21)
         status = "open"
     return ("missed", None) if passed else (status, None)
 
 
-def silence_verdict(conn, parent, today=None):
+def silence_verdict(conn, parent, today=None, reminder=False):
     """May a letter that exists because of SILENCE go out for *parent* today? (FIX70)
 
     Returns ``(verdict, reason)``: ``ok`` (the CURRENT response date, an extension included, is
     missed and today is after it plus the grace), ``early`` (not yet: hold the letter) or
-    ``obsolete`` (met, answered late, extended or superseded: cancel it).
+    ``obsolete`` (met, answered late, extended or superseded: cancel it).  A *reminder* belongs to the
+    letter that holds the chain's current response row: one reminder per chain per missed date (R17-1).
     """
     today = today or util.today_local()
     marks = ", ".join("?" for _ in _RESPONSE_KINDS)
@@ -1036,16 +1488,17 @@ def silence_verdict(conn, parent, today=None):
         + marks + ") ORDER BY id", (int(parent["id"]), *_RESPONSE_KINDS)).fetchall()
     if not rows:
         return "ok", ""  # no deadline to read: nothing says the silence is not real
+    if _case_wide_reply_in_time(conn, int(parent["case_id"]), _chain_root(conn, parent) or parent):
+        return "obsolete", f"{_ANSWERED} (a reply that settles the case reached it in time)"  # R18-B
     # the silence is read against the chain's CURRENT response date, not the date of this letter alone (R16-1)
     last = chain_current_response(conn, parent) or rows[-1]
     moved = len(rows) > 1 or int(last["request_id"]) != int(parent["id"])
     outcome = deadline_outcome(conn, last, today)[0]
     if outcome in ("met", "answered_late"):
-        return "obsolete", f"the request was answered ({outcome.replace('_', ' ')})"
-    if outcome == "paused":
+        return "obsolete", f"{_ANSWERED} ({outcome.replace('_', ' ')})"
+    # a paused date of THIS letter holds the silence letter too, whichever date of the chain is the current one (R23, I2)
+    if outcome == "paused" or any(row["status"] == "open" and row["paused_from"] for row in rows):
         return "early", "the response date is paused"
-    if outcome == "extended":  # a later extended row of the chain owns the date this row reads
-        return "obsolete", f"the response date moved to {last['due_date']} (extended or superseded)"
     if outcome != "missed":
         if moved:
             return "obsolete", f"the response date moved to {last['due_date']} (extended or superseded)"
@@ -1053,6 +1506,8 @@ def silence_verdict(conn, parent, today=None):
     due = _date(last["due_date"])
     if due is None or today <= due + _dt.timedelta(days=_REMINDER_GRACE_DAYS):
         return "early", f"today is not after the response date {last['due_date']} plus the grace"
+    if reminder and int(last["request_id"]) != int(parent["id"]):
+        return "obsolete", f"the response date {last['due_date']} belongs to another letter of the chain"
     return "ok", ""
 
 
@@ -1151,6 +1606,9 @@ def _held_reminder_due(conn, deadline) -> bool:
             "AND kind IN (" + marks + ")",
             (int(request["id"]), int(deadline["id"]), *_RESPONSE_KINDS)).fetchone() is not None:
         return False
+    current = chain_current_response(conn, request)
+    if current is not None and int(current["id"]) != int(deadline["id"]):
+        return False  # the chain's current response row owns the reminder (R17-1)
     if _substantive_reply(conn, int(case["id"]), request):
         return False
     return conn.execute(
@@ -1265,9 +1723,143 @@ def _scope_pauses(ctx, today) -> tuple[set, dict]:
     return out_ids, report
 
 
+def settle_response_rows(conn, today) -> None:
+    """A deadline row is stored as the CURRENT classes of its replies read it, both ways (R20-B, R21).
+
+    Every run (``_remind``) and every class a person sets (``tasks done`` on a review, ``classify set``)
+    calls it; the caller owns the transaction.  ``deadline_outcome`` is the one reading.  A row stored ``open`` that the replies meet is ``met``
+    (a refusal in time never closed it).  A row stored ``met`` that they no longer meet (the person
+    corrected a class, by a review task or ``classify set``) is ``open`` again, so ``_remind`` ends
+    it ``missed`` and chases it (a reminder window reads ``open`` again, for ``_escalate``); the statutory date
+    never moves.  One derivation for the three row kinds (statutory, extended, reminder window).  A response row
+    stored ``missed`` that still reads ``missed`` (a late reply was corrected, so it answers nothing) and that no
+    reminder covers is ``open`` again too: ``_remind`` plans the reminder it never got (R21).  Any other ``missed``
+    row stays missed.  The rows of a HELD case (a person corrected a handled reply, R23) are not read again.
+    """
+    kinds = _RESPONSE_KINDS + ("reminder_window",)  # one derivation for the three row kinds (R21)
+    marks = ", ".join("?" for _ in kinds)
+    for deadline in conn.execute(  # a held case keeps its rows as they are (R23)
+            "SELECT * FROM deadlines WHERE status IN ('open', 'met', 'missed') AND paused_from IS NULL "
+            "AND kind IN (" + marks + ") AND case_id NOT IN (SELECT id FROM cases WHERE held_at IS NOT NULL) "
+            "ORDER BY id", kinds).fetchall():
+        outcome = deadline_outcome(conn, deadline, today)[0]
+        if deadline["status"] == "open" and outcome == "met":
+            target = "met"
+        elif deadline["status"] == "met" and outcome in ("open", "missed", "answered_late"):
+            case = _case_row(conn, deadline["case_id"])
+            if case is None or not _case_open(case):
+                continue
+            target = "open"
+        elif deadline["status"] == "missed" and outcome == "missed" and _missed_row_unreminded(conn, deadline, today):
+            target = "open"
+        else:
+            continue
+        conn.execute("UPDATE deadlines SET status = ?, updated_at = ? WHERE id = ?",
+                     (target, util.utcnow_iso(), int(deadline["id"])))
+
+
+def _hand_root_id(conn, request) -> int:
+    """The id of the first letter *request* hangs on, following ``parent_ref`` whatever each letter's kind.
+
+    A letter by hand (``objection_dm``, ``withdraw_consent``) and the erasure letter each end the walk (R27, D2, Q3/Q4):
+    each is its own request, with its own response date and chain, however close or equal its date is to another's.
+    """
+    seen = set()
+    while request["kind"] != "objection_dm" and request["parent_ref"] \
+            and request["kind"] not in ("erasure_objection", "withdraw_consent") and request["id"] not in seen:
+        seen.add(request["id"])
+        parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (request["parent_ref"], request["case_id"])).fetchone()
+        if parent is None:
+            break
+        request = parent
+    return int(request["id"])
+
+
+def _later_date_in_ref_chain(conn, request, deadline, today) -> bool:
+    """True when another letter of this request's parent chain carries a LATER response date that is due its reminder too (R24, I26).
+
+    Since FIX163 no path of this function is reachable with a True result: the erasure letter, the letters by hand and
+    the access letter with its readdresses each root their own request (`_hand_root_id`), and every other date of one
+    root is a date of one `chain_current_response` chain, which already marks the older row missed before this function
+    is called.  The code is kept as it is (R24, R25 and R26 history).  It used to say: an erasure letter and a readdress
+    letter are one chain with ONE current date, the newest; that is no longer so (R26, D2: each is its own request).
+    """
+    if request["kind"] == "erasure_objection":
+        return False  # the erasure letter is its own request (R26, D2): its date is reminded whatever the other dates are
+    root = _hand_root_id(conn, request)
+    own = _date(deadline["due_date"])
+    for row in conn.execute(
+            "SELECT * FROM deadlines WHERE case_id = ? AND request_id != ? AND status != 'cancelled' "
+            "AND due_date > ? AND kind IN (" + ", ".join("?" for _ in _RESPONSE_KINDS) + ")",
+            (int(request["case_id"]), int(request["id"]), str(deadline["due_date"]), *_RESPONSE_KINDS)).fetchall():
+        later = _date(row["due_date"])
+        if later is None or own is None or today <= later + _dt.timedelta(days=_REMINDER_GRACE_DAYS) \
+                or later > own + _dt.timedelta(days=_REMINDER_GRACE_DAYS):
+            continue
+        other = conn.execute("SELECT * FROM requests WHERE id = ?", (row["request_id"],)).fetchone()
+        if other is not None and other["kind"] != "erasure_objection" and _hand_root_id(conn, other) == root:
+            return True
+    return False
+
+
+def _date_reminded(conn, case, request, deadline) -> bool:
+    """True when another letter of this request's parent chain has a live reminder for the same response date (R23, I26).
+
+    Two readdress letters of one request carry one date, so one reminder chases it, whichever letter it hangs on.
+    The erasure letter and a letter by hand are their own requests (R27, D2): their dates are reminded on their own,
+    even when they equal the date of another request.  A reminder the send gate cancelled does not count (``_remind`` plans it again).
+    """
+    root = _hand_root_id(conn, request)
+    if int(request["id"]) == root:
+        return False  # the first letter owns its own date; a letter by hand under it has its own date too
+    for reminder in conn.execute(
+            "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' "
+            "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%')", (int(case["id"]),)).fetchall():
+        parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (reminder["parent_ref"], int(case["id"]))).fetchone()
+        if parent is None or int(parent["id"]) == int(request["id"]) or int(parent["id"]) == root \
+                or _hand_root_id(conn, parent) != root:
+            continue
+        if conn.execute("SELECT 1 FROM deadlines WHERE request_id = ? AND status != 'cancelled' "
+                        "AND kind IN (" + ", ".join("?" for _ in _RESPONSE_KINDS) + ") AND due_date = ?",
+                        (int(parent["id"]), *_RESPONSE_KINDS, deadline["due_date"])).fetchone() is not None:
+            return True
+    return False
+
+
+def _missed_row_unreminded(conn, deadline, today) -> bool:
+    """A missed, current response row of an open, running case that no reminder was ever planned for (R21)."""
+    if deadline["kind"] not in _RESPONSE_KINDS or deadline["request_id"] is None:
+        return False
+    case = _case_row(conn, deadline["case_id"])
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (deadline["request_id"],)).fetchone()
+    if case is None or request is None or not _case_open(case) or case["paused_at"] is not None:
+        return False
+    current = chain_current_response(conn, request)
+    if current is None or int(current["id"]) != int(deadline["id"]):
+        return False
+    if conn.execute("SELECT 1 FROM meta WHERE key = ?",
+                    (_HELD_REMINDER_PREFIX + str(int(deadline["id"])),)).fetchone() is not None:
+        return False  # a resumed case owes it already (_remind_held)
+    if silence_verdict(conn, request, today, reminder=True)[0] != "ok":
+        return False  # R22: the send gate would cancel the reminder again, so it is not planned (not once a run)
+    if _date_reminded(conn, case, request, deadline):
+        return False  # R23: a reminder of another letter of the chain chases this very date
+    if _later_date_in_ref_chain(conn, request, deadline, today):
+        return False  # R24: a later date of the chain is the one reminded
+    root = _chain_root(conn, request)["id"]
+    return not any(  # a reminder of ANY letter of the chain covers it (a readdress letter is reminded on its own ref)
+        _chain_root(conn, row)["id"] == root for row in conn.execute(
+            "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' "
+            "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%')", (int(case["id"]),)))
+
+
 def _remind(ctx, today, held=frozenset()) -> int:
     conn = ctx.conn
     marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    with db.transaction(conn):
+        settle_response_rows(conn, today)
     rows = conn.execute(
         "SELECT * FROM deadlines WHERE status = 'open' AND paused_from IS NULL "
         "AND kind IN (" + marks + ") ORDER BY id", _RESPONSE_KINDS).fetchall()
@@ -1275,10 +1867,6 @@ def _remind(ctx, today, held=frozenset()) -> int:
     for deadline in rows:
         due = _date(deadline["due_date"])
         outcome = deadline_outcome(conn, deadline, today)[0]
-        if outcome == "met":  # open only because a reply in time (a refusal) never closed it
-            with db.transaction(conn):
-                _deadline_met(conn, deadline)
-            continue
         if outcome == "extended":  # a valid extension owns the date; its own row is reminded
             continue
         if due is None or today <= due + _dt.timedelta(days=_REMINDER_GRACE_DAYS):
@@ -1288,7 +1876,17 @@ def _remind(ctx, today, held=frozenset()) -> int:
         case = _case_row(conn, deadline["case_id"])
         if request is None or case is None or not _case_open(case):
             continue
-        if outcome == "answered_late":  # a late reply: the date stays missed, no reminder
+        current = chain_current_response(conn, request)
+        if current is not None and int(current["id"]) != int(deadline["id"]):
+            # R17-1: the chain has ONE current response date and at most one reminder per missed date: another
+            # row owns it, so this one stays missed and is not reminded (that row's own letter is)
+            with db.transaction(conn):
+                conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? "
+                             "WHERE id = ?", (util.utcnow_iso(), int(deadline["id"])))
+            continue
+        if outcome == "answered_late" or _later_date_in_ref_chain(conn, request, deadline, today):
+            # a late reply: the date stays missed, no reminder; and a date a later letter of the chain
+            # supersedes is not reminded either, the newest date of the chain is (R24, I26)
             with db.transaction(conn):
                 conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? "
                              "WHERE id = ?", (util.utcnow_iso(), int(deadline["id"])))
@@ -1305,7 +1903,7 @@ def _remind(ctx, today, held=frozenset()) -> int:
             "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%')",
             (int(case["id"]), str(request["ref"]))).fetchone()
         with db.transaction(conn):
-            if earlier is None:
+            if earlier is None and not _date_reminded(conn, case, request, deadline):  # R23: one reminder per date
                 broker = conn.execute("SELECT * FROM brokers WHERE id = ?",
                                       (case["broker_id"],)).fetchone()
                 contact = _contact_or_task(conn, case, broker, str(request["ref"]))
@@ -1328,7 +1926,53 @@ def _remind(ctx, today, held=frozenset()) -> int:
                 planned += 1
             conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? WHERE id = ?",
                          (util.utcnow_iso(), int(deadline["id"])))
+    _chase_missed_dates(ctx, today, held)
     return planned + _remind_held(ctx, held)
+
+
+def _chase_missed_dates(ctx, today, held) -> None:
+    """A missed current response date that no sent reminder covers always ends in a pack (R18-A).
+
+    One reminder letter exists per chain (the request key), so a date that opened after it went out (a form
+    resubmitted) cannot be reminded again: the reminder's window is opened for that date instead, and the
+    escalation that follows the window is the pack.  A reminder covers a date when it went out after it.
+    """
+    conn = ctx.conn
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    for deadline in conn.execute(
+            "SELECT * FROM deadlines WHERE status = 'missed' AND kind IN (" + marks + ") ORDER BY id",
+            _RESPONSE_KINDS).fetchall():
+        due = _date(deadline["due_date"])
+        case = _case_row(conn, deadline["case_id"])
+        request = conn.execute("SELECT * FROM requests WHERE id = ?", (deadline["request_id"],)).fetchone()
+        if (due is None or today <= due + _dt.timedelta(days=_REMINDER_GRACE_DAYS) or request is None
+                or case is None or not _case_open(case) or case["paused_at"] is not None
+                or int(case["id"]) in held):
+            continue
+        current = chain_current_response(conn, request)
+        if (current is None or int(current["id"]) != int(deadline["id"])
+                or deadline_outcome(conn, deadline, today)[0] != "missed"):
+            continue
+        reminders = conn.execute(
+            "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' AND parent_ref = ? "
+            "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%') ORDER BY id",
+            (int(case["id"]), str(request["ref"]))).fetchall()
+        if not reminders or any(row["state"] != "sent" or _date(row["receipt_date"]) is None
+                                or _date(row["receipt_date"]) > due for row in reminders):
+            continue  # none yet (_remind plans it), one still on its way, or one went out after this date
+        windows = conn.execute(
+            "SELECT 1 FROM deadlines WHERE kind = 'reminder_window' AND status != 'cancelled' "
+            "AND request_id IN (" + ", ".join("?" for _ in reminders) + ")",
+            [int(row["id"]) for row in reminders]).fetchone()
+        if windows is not None:
+            continue  # a window runs, or has run (escalated or answered): nothing is stalled
+        now = util.utcnow_iso()
+        with db.transaction(conn):
+            conn.execute(
+                "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, status, "
+                "created_at, updated_at) VALUES (?, ?, 'reminder_window', ?, ?, 'D13', 'open', ?, ?)",
+                (int(case["id"]), int(reminders[-1]["id"]), due.isoformat(),
+                 (due + _dt.timedelta(days=_REMINDER_GRACE_DAYS)).isoformat(), now, now))
 
 
 def _remind_held(ctx, held) -> int:
@@ -1366,7 +2010,8 @@ def _remind_held(ctx, held) -> int:
 def _end_or_move_window(conn, window, reminded, today, now) -> None:
     """A window the request's date has left behind: cancel it, or follow a date that moved on.
 
-    When a pause moved the current response date on, past the window's date, the window is dated
+    When a pause moved the current response date on, past the window's date, or a newer statutory
+    date was opened after the reminder went out (a form resubmitted, R18-A), the window is dated
     from that date plus the grace, so the silence after it still escalates (FIX98); otherwise
     (answered, extended or superseded) the window is cancelled.
     """
@@ -1374,8 +2019,10 @@ def _end_or_move_window(conn, window, reminded, today, now) -> None:
     last = conn.execute(
         "SELECT * FROM deadlines WHERE request_id = ? AND status != 'cancelled' AND kind IN ("
         + marks + ") ORDER BY id DESC LIMIT 1", (int(reminded["id"]), *_RESPONSE_KINDS)).fetchone()
-    ahead = None if (last is None or not int(last["paused_days"] or 0)
-                     or deadline_outcome(conn, last, today)[0] != "open") \
+    follows = last is not None and (
+        int(last["paused_days"] or 0)
+        or (last["kind"] == "statutory_response" and str(last["start_date"]) > str(window["start_date"])))
+    ahead = None if (not follows or deadline_outcome(conn, last, today)[0] != "open") \
         else _date(last["due_date"])
     if ahead is not None:
         conn.execute("UPDATE deadlines SET due_date = ?, updated_at = ? WHERE id = ?",
@@ -1392,6 +2039,7 @@ def _escalate(ctx, today, held=frozenset()) -> int:
         "SELECT * FROM deadlines WHERE status = 'open' AND kind = 'reminder_window' "
         "ORDER BY id").fetchall()
     escalated = 0
+    escalated_here: set = set()  # case ids whose silence this call escalated: the post hook builds that pack at the end of this run
     for deadline in rows:
         outcome = deadline_outcome(conn, deadline, today)[0]
         if outcome == "met":  # a reply in time, however late it was reviewed (R15-A): the window ends met
@@ -1411,20 +2059,32 @@ def _escalate(ctx, today, held=frozenset()) -> int:
             continue
         now = util.utcnow_iso()
         if not _case_open(case):
-            with db.transaction(conn):
-                conn.execute("UPDATE deadlines SET status = 'cancelled', updated_at = ? "
+            with db.transaction(conn):  # the window ended unanswered in time, whatever closed the case (R18-C1)
+                conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? "
                              "WHERE id = ?", (now, int(deadline["id"])))
             continue
         # a reply after the window's last day is not a reply in it: ``deadline_outcome`` above is the one
         # attribution, so no fallback marks the window met (16b minor 1); the verdict below reads it as late
-        verdict = silence_verdict(conn, reminded, today)[0]
+        verdict, why = silence_verdict(conn, reminded, today)
         if verdict != "ok":  # an extension, a reply or a pause means this silence is not one (FIX70)
             if verdict == "obsolete":
                 with db.transaction(conn):
-                    _end_or_move_window(conn, deadline, reminded, today, now)
+                    if why.startswith(_ANSWERED):  # answered after the window's last day: it stays missed (R17 minor 3)
+                        conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? WHERE id = ?",
+                                     (now, int(deadline["id"])))
+                    else:
+                        _end_or_move_window(conn, deadline, reminded, today, now)
             continue
         is_access = _chain_root(conn, reminded)["kind"] == "access"
         reason = "silence_access" if is_access else "silence_erasure"
+        now_case = _case_row(conn, case["id"])
+        if (now_case["stage"] == "escalation_ready" and now_case["stage_reason"] in ("silence_access", "silence_erasure")
+                and now_case["stage_reason"] != reason and int(case["id"]) in escalated_here and conn.execute(
+                    "SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? AND status NOT IN ('closed', 'withdrawn')",
+                    (int(case["id"]), str(now_case["stage_reason"]))).fetchone() is None
+                and authorities.for_subject(
+                    conn, conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()) is not None):
+            continue  # two requests' windows ended on one run (R26, D2): the other silence's pack is built at the end of it (an authority entry exists), this one on the next run; otherwise escalate now (R27 Q1, as 02b6b0e)
         root_ref = _chain_root_ref(conn, reminded)
         with db.transaction(conn):
             _set_case(conn, case, stage="escalation_ready", reason=reason)
@@ -1452,6 +2112,7 @@ def _escalate(ctx, today, held=frozenset()) -> int:
             conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? WHERE id = ?",
                          (now, int(deadline["id"])))
         escalated += 1
+        escalated_here.add(int(case["id"]))
     return escalated
 
 
@@ -1650,7 +2311,7 @@ def cmd_cases_release_erasure(args) -> dict:
     return data
 
 
-def _rescan(ctx, today, held=frozenset()) -> dict:
+def _rescan(ctx, today, paused=frozenset()) -> dict:
     conn = ctx.conn
     result = {"opened": 0, "skipped_shared": 0}
     # A re-scan of a broker outside the scope (or disabled) waits, unconsumed, until it is back.
@@ -1660,7 +2321,7 @@ def _rescan(ctx, today, held=frozenset()) -> dict:
         "AND due_date <= ? ORDER BY due_date, id", (today.isoformat(),)).fetchall()
     for deadline in rows:
         case = _case_row(conn, deadline["case_id"])
-        if case is None or int(case["id"]) in held:
+        if case is None or int(case["id"]) in paused:
             continue
         subject = conn.execute("SELECT active FROM subjects WHERE id = ?",
                                (case["subject_id"],)).fetchone()
@@ -1704,10 +2365,12 @@ def handle_time(ctx) -> dict:
     today = util.today_local()
     _discard_stale_drafts(ctx)
     held, scope = _scope_pauses(ctx, today)
+    paused = held
+    held = held | held_case_ids(ctx.conn)  # a held case (R23) is treated like a paused one: no letter, no pack
     resumed = _resume_paused(ctx)
     reminders = _remind(ctx, today, held)
     escalated = _escalate(ctx, today, held)
-    rescan = _rescan(ctx, today, held)
+    rescan = _rescan(ctx, today, paused)  # a corrected (held) case's re-scan opens a NEW, unheld case (F4)
     return {"resumed": resumed, "reminders": reminders, "escalated": escalated,
             "rescans": rescan["opened"], "rescans_skipped_shared": rescan["skipped_shared"],
             "scope_pauses": scope}
@@ -2001,6 +2664,14 @@ def cmd_cases_cancel_pending(args) -> dict:
                     "UPDATE requests SET state = 'cancelled', state_reason = ?, "
                     "updated_at = ? WHERE id = ?",
                     ("cancelled by a person (cases cancel-pending)", now, int(row["id"])))
+            if case["stage"] == "erasure_queued" and conn.execute(
+                    "SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' AND status = 'open'",
+                    (int(case["id"]),)).fetchone() is None and conn.execute(
+                    "SELECT 1 FROM requests WHERE case_id = ? AND kind = 'erasure_objection' "
+                    "AND state IN ('planned', 'drafted', 'failed', 'sent', 'send_unknown')",
+                    (int(case["id"]),)).fetchone() is None:
+                # the stage must not claim a queued erasure after the person cancelled the only letter (I16)
+                _set_case(conn, case, stage="access_sent", reason="the queued erasure letter was cancelled by a person")
             receipts.store(
                 conn, "human_decision", None,
                 {"decision": "cases_cancel_pending", "case_ref": str(case["ref"]),

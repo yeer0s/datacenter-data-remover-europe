@@ -44,10 +44,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from brokerrights import (  # noqa: E402
-    brokers, cli, complaints, config, db, drafting, followup, health, paths, routine, scheduler,
+    brokers, classify, cli, complaints, config, db, drafting, followup, heal, health, paths, routine, safety, scheduler,
     subjects, tasks, util,
 )
-from brokerrights.errors import BrError  # noqa: E402
+from brokerrights.errors import PAUSED, BrError  # noqa: E402
 from tests import helpers  # noqa: E402
 from tools.fakesmtp import FakeSMTP  # noqa: E402
 
@@ -123,8 +123,10 @@ LINK_MODES = ("linked", "linked", "linked", "ref", "domain")
 REFUSAL_MIN_TRIES = 10  # an event kind tried fewer times says nothing about being refused every time
 
 #: I11: the time drain after every sequence: all brokers back in scope, then 6 rounds of 35 days with a
-#: real run each (210 days: past every valid date, grace and window, with room for the three stages).
-DRAIN = [("enable_all",)] + [step for _ in range(6) for step in (("time", 35), ("run_real",))]
+#: real run each (210 days: past every valid date, grace and window, with room for the three stages).  R29: between the
+#: time and the run, the person closes every open dead_address task of a refused letter (``dead_done``); a refusal of
+#: that act is legal (the letter is stuck, T3), so the case must still have an outcome at the end (I11).
+DRAIN = [("enable_all",)] + [step for _ in range(6) for step in (("time", 35), ("dead_done",), ("run_real",))]
 
 EVENT_WEIGHTS = (
     ("run_real", 6), ("run_dry", 2), ("time", 7), ("reply", 7), ("review", 3), ("close", 1),
@@ -193,6 +195,48 @@ PATH_SQL16 = {
         "SELECT 1 FROM messages m WHERE m.direction = 'in' "
         "AND m.classification IN ('refused', 'no_data') AND EXISTS (SELECT 1 FROM requests r WHERE "
         "r.case_id = m.case_id AND r.kind = 'reminder' AND r.sent_at IS NOT NULL AND r.sent_at < m.received_at)",
+}
+#: Round 17 (FIX112): the paths the round-17 findings need, judged only in a run made with ``round17=True`` (so the tables
+#: above, and the test that pins the keys of a round-16 run, stay as they were).
+KEY_PATHS17 = ("moved_reply_early", "erasure_substantive_reply", "reply_after_window")
+PATH_SQL17 = {
+    # R17-1: a "moved" reply read within a week of the access letter: the readdress letter is made while the access
+    # letter's own response date is still the nearer one and both are missed within the same few days
+    "moved_reply_early":
+        "SELECT 1 FROM requests r JOIN requests a ON a.ref = r.parent_ref AND a.case_id = r.case_id "
+        "WHERE r.kind = 'readdress' AND a.kind = 'access' AND julianday(r.sent_at) - julianday(a.sent_at) <= 7",
+    # R17-2: a substantive reply that answers the ERASURE letter
+    "erasure_substantive_reply":
+        "SELECT 1 FROM messages m WHERE m.direction = 'in' AND m.classification IN ('refused', 'no_data', "
+        "'claimed_erased', 'erasure_confirmed') AND EXISTS (SELECT 1 FROM requests r WHERE r.case_id = m.case_id "
+        "AND r.kind = 'erasure_objection' AND r.sent_at IS NOT NULL AND r.sent_at < m.received_at)",
+    # minor 3: a substantive reply dated after the last day of a reminder window
+    "reply_after_window":
+        "SELECT 1 FROM messages m JOIN deadlines d ON d.case_id = m.case_id AND d.kind = 'reminder_window' "
+        "WHERE m.direction = 'in' AND m.classification IN ('data_provided', 'refused', 'no_data', 'claimed_erased', "
+        "'erasure_confirmed') AND date(m.received_at) > d.due_date",
+}
+#: Round 18 (FIX118): the paths the round-18 findings need, judged only in a run made with ``round18=True`` (the tables above
+#: stay as they were).
+KEY_PATHS18 = ("resubmit_after_reminder", "access_reply_in_erasure_window", "answer_read_after_window")
+PATH_SQL18 = {
+    # A: a form resubmission of the access request, made after its reminder had gone out
+    "resubmit_after_reminder":
+        "SELECT 1 FROM requests a JOIN requests r ON r.parent_ref = a.ref AND r.case_id = a.case_id "
+        "WHERE a.kind = 'access' AND r.kind = 'reminder' AND r.sent_at IS NOT NULL "
+        "AND a.state_reason LIKE '%resubmitted by form%'",
+    # B: a reply threaded on the ACCESS letter that arrives after the ERASURE letter's reminder went out
+    "access_reply_in_erasure_window":
+        "SELECT 1 FROM messages m JOIN requests a ON a.id = m.request_id AND a.kind = 'access' "
+        "JOIN requests e ON e.case_id = m.case_id AND e.kind = 'erasure_objection' "
+        "JOIN requests r ON r.case_id = m.case_id AND r.kind = 'reminder' AND r.parent_ref = e.ref "
+        "WHERE m.direction = 'in' AND m.classification IN ('data_provided', 'refused', 'no_data', 'claimed_erased', "
+        "'erasure_confirmed') AND r.sent_at IS NOT NULL AND r.sent_at < m.received_at",
+    # C: an answer that closes the case is read only after the reminder window's last day
+    "answer_read_after_window":
+        "SELECT 1 FROM messages m JOIN deadlines d ON d.case_id = m.case_id AND d.kind = 'reminder_window' "
+        "WHERE m.direction = 'in' AND m.classification IN ('no_data', 'erasure_confirmed') "
+        "AND m.handled_at IS NOT NULL AND date(m.handled_at) > d.due_date",
 }
 #: Exit codes of a routine that are not an error: 0 clean, 10 a human task is open, 50 a letter failed or is unknown.
 EXPECTED_EXIT_CODES = (0, 10, 50)
@@ -541,6 +585,129 @@ def check_i24(letters) -> list[str]:
                   for item in letters if item["ground"] and not item["replaced"])
 
 
+def check_i26(reminders) -> list[str]:
+    """I26 (FIX112, the round-17 finding R17-1): at most ONE reminder per chain per missed response date.
+
+    *reminders*: dicts ``{chain, date, ref}``, one per reminder that went out: the chain it follows up (the first letter
+    of the access request and its readdress letters, or of an erasure request), and the chain's current response date
+    when it was read (the newest live statutory or extended row of the whole chain).  Two letters that chase one missed
+    date are the same request chased twice, whichever letter of the chain each one hangs on.
+    """
+    seen: dict[tuple, list] = {}
+    for item in reminders:
+        seen.setdefault((str(item["chain"]), str(item["date"])), []).append(str(item["ref"]))
+    return sorted(f"chain {chain}: {len(refs)} reminders ({', '.join(sorted(refs))}) for the one missed response date {date}"
+                  for (chain, date), refs in seen.items() if len(refs) > 1)
+
+
+def check_i27(windows) -> list[str]:
+    """I27 (FIX112, minor 3 of round 17): a window whose last day has passed with no reply on or before it reads missed.
+
+    *windows*: dicts ``{case, due (date), status, days (the dates of the reviewed substantive replies to the request the
+    reminder follows)}`` for the reminder windows that have ended.  A reply after the last day is a late reply: it does not
+    make the window met, and it must not make it cancelled (cancelled windows are skipped by every later check, so the
+    silence they stand for is lost).  Missed stays missed.
+    """
+    return sorted(f"case {item['case']}: the window after the reminder (due {item['due']}) reads {item['status']}, but no "
+                  f"reply came on or before its last day (the first one is dated {min(item['days'])}): it must read missed"
+                  for item in windows
+                  if item["status"] != "missed" and item["days"] and all(day > item["due"] for day in item["days"]))
+
+
+def check_i28(chains) -> list[str]:
+    """I28 (FIX118, the round-18 finding A): no open chain sits with every response date missed, no live window, no pack.
+
+    *chains*: dicts ``{case, chain, dates (the statuses of the chain's statutory and extended response rows that are not
+    cancelled), windows (the statuses of the reminder windows of the chain), reminded (a reminder of the chain went out on
+    or after the newest of those dates), packs (complaint packs of the case that are not withdrawn)}`` for each chain of
+    an open case that nothing else covers (not paused, no letter waiting, no open task, no held reminder, not the
+    person's silence).  A missed date nobody chased is a case that waits for nothing: it must end in a reminder, a window
+    that is still running or met, or a pack.
+    """
+    return sorted(f"case {item['case']}: every response date of chain {item['chain']} is missed, and there is no window "
+                  "running, no reminder sent for the newest date and no pack"
+                  for item in chains
+                  if item["dates"] and all(status == "missed" for status in item["dates"])
+                  and not any(status in ("open", "met") for status in item["windows"])
+                  and not item["reminded"] and not item["packs"])
+
+
+def i29_before(at, left) -> bool:
+    """FIX126 (round 19, minor 4a): the one boundary.  A reply is BEFORE a letter that left at *left* when it was recorded
+    at or before that second (*left* None: the letter has not left, every reply so far counts).  A reply stamped the
+    very second the letter left was in hand when it went, and the product's own reading of a reply to a request is
+    ``received_at > sent_at`` of that request, so the tie belongs to the earlier request."""
+    return left is None or str(at) <= str(left)
+
+
+def check_i29b(letters) -> list[str]:
+    """I29 (FIX126, round 19, item 2): a letter that may have left is never cancelled, and a reply threaded on it proves it left.
+
+    *letters*: dicts ``{ref, state, sent (the letter has a ``sent_at``), open_unknown (an open ``unknown_outcome`` task of
+    this letter), proved (a reply threaded on this letter itself was recorded, so it left)}``.  Two faults: a letter that
+    may have left (send_unknown) is cancelled, so ``was_sent`` and ``not_sent`` are refused; and a letter a reply was
+    threaded on still has no ``sent_at``."""
+    bad = []
+    for item in letters:
+        ref = str(item["ref"])
+        if item["state"] == "cancelled" and item["open_unknown"]:
+            bad.append(f"{ref}: the letter may have left (an unknown_outcome task is open), yet it is cancelled, so "
+                       "was_sent and not_sent are refused")
+        if item["proved"] and not item["sent"]:
+            bad.append(f"{ref}: a reply threaded on this letter proves it left, yet it is {item['state']} with no sent_at")
+    return sorted(bad)
+
+
+#: FIX126: the reply classes that settle a whole case (the model's own list, not the product's ``_CASE_WIDE``).
+CASE_WIDE = ("refused", "no_data", "erasure_confirmed")
+
+
+def check_i30(packs) -> list[str]:
+    """I30 (FIX126, round 19 finding 3; flipped in FIX129): a silence pack of the erasure chain that was withdrawn (status
+    ``closed``, the case still open) was withdrawn by a reply that came AFTER the erasure letter left.
+
+    *packs*: dicts ``{case, reason, first_sent (the sent_at of the first erasure letter), replies (received_at of every
+    reviewed reply of a case-wide class)}`` for each closed ``silence_erasure`` pack of an open case.  A reply received
+    before the erasure letter left (the tie belongs to the earlier request, ``i29_before``) answers the access request,
+    never the erasure one, so it cannot make the erasure silence untrue: the pack a review on arrival leaves stays."""
+    return sorted(f"case {p['case']}: the {p['reason']} pack was withdrawn, but no reply of a class that settles the case came "
+                  "after the erasure letter left" for p in packs
+                  if not any(not i29_before(at, p["first_sent"]) for at in p["replies"]))
+
+
+def check_i31(rows) -> list[str]:
+    """I31 (FIX131, round 20 finding B-1): a response row's stored status follows the CURRENT classes of the replies.
+
+    *rows*: dicts ``{case, row, due, stored (met, open or missed), outcome (the product's one outcome function,
+    ``followup.deadline_outcome``), was_missed (the row was read ``missed`` at an earlier step)}`` for the response rows of
+    the open cases, read after a real run.  A row stored ``met`` that the replies on file no longer meet is never revisited
+    (the reminder reads ``open`` rows, the chase reads ``missed`` ones): the case goes silent.  The other way, a row stored
+    ``open`` that the replies meet is still due to be chased.  A late reply never makes a missed row ``met`` (missed stays
+    missed), and a ``missed`` row whose replies read ``answered_late`` is no fault."""
+    bad = []
+    for item in rows:
+        where = f"case {item['case']}: the response date {item['due']} (row {item['row']})"
+        if item["stored"] == "met" and item["outcome"] not in ("met", "extended", "cancelled"):
+            bad.append(f"{where} is stored met, but the replies on file read {item['outcome']}")
+        elif item["stored"] == "open" and item["outcome"] == "met":
+            bad.append(f"{where} is stored open, but the replies on file meet it")
+        if item["stored"] == "met" and item["was_missed"]:
+            bad.append(f"{where} was missed and now reads met: a missed row stays missed")
+    return sorted(bad)
+
+
+def end_signature(conn) -> dict:
+    """FIX126: what a case ends in, for a twin comparison: the letters by (kind, state), the packs by reason, the stage."""
+    cases = {}
+    for case in conn.execute("SELECT * FROM cases ORDER BY id").fetchall():
+        letters = sorted(f"{r['kind']}:{r['state']}" for r in conn.execute(
+            "SELECT kind, state FROM requests WHERE case_id = ?", (case["id"],)))
+        packs = sorted(f"{p['reason']}:{p['status']}" for p in conn.execute(
+            "SELECT reason, status FROM complaints WHERE case_id = ?", (case["id"],)))
+        cases[str(case["ref"])] = {"stage": str(case["stage"]), "letters": letters, "packs": packs}
+    return cases
+
+
 def human_act_legal(kind: str, facts: dict) -> bool:
     """Is a human command legal in this state?  The table of FIX88; a refusal of a legal act is R2.
 
@@ -591,6 +758,12 @@ def task_is_live(kind: str, stage: str) -> bool:
     return True
 
 
+#: R32 (F4): the items of ``run_failures`` a paused run gives and nothing else: preflight refuses on the stop file
+#: (``routine.preflight`` raises ``Paused``, exit code ``errors.PAUSED``) and runs no step.  Only these are excused by a right
+#: bounce-rate stop (``Runner._bounce_stop``); any other item of the same run stays R5.
+PAUSED_EXIT = (f"exit code {PAUSED}", "step preflight: kill switch is active")
+
+
 def run_failures(code, data) -> list[str]:
     """What an unexpected error of one routine run looks like (R5): a bad exit code, a step that recorded an
     error, or an error of the run itself.  *code*, *data*: the first two items ``routine._execute`` returns."""
@@ -618,11 +791,16 @@ def check_c1(late: frozenset, early: frozenset) -> list[str]:
             + [f"only with the review on arrival: {item}" for item in sorted(early - late)])
 
 
-def keep_unexplained_by_letters(items) -> frozenset:
+def keep_unexplained_by_letters(items, every_silence: bool = False) -> frozenset:
     """The obligations of ``Runner._obligations`` that a different set of SENT letters cannot explain (FIX102): the
     ready pack of the access silence.  Letters waiting, windows and the pack of an erasure silence follow from the
-    letters that went out, so two runs that sent different letters may differ in them without either being wrong."""
-    return frozenset(item for item in items if item[0] == "pack" and item[2] == "silence_access")
+    letters that went out, so two runs that sent different letters may differ in them without either being wrong.
+
+    With *every_silence* (FIX112, R17-2, a round-17 sequence) every ready silence pack is kept, the erasure one too: a
+    reply that answers the erasure letter disproves the erasure silence however late it was reviewed, so the late run
+    may not keep the pack the run on arrival never made.  Every round-17 sequence compares this way (FIX116)."""
+    return frozenset(item for item in items if item[0] == "pack"
+                     and (str(item[2]).startswith("silence") if every_silence else item[2] == "silence_access"))
 
 
 def commutation_twin(events):
@@ -1135,12 +1313,642 @@ for _where in _TWIN_START:
                        + [("time", 15), ("run_real",), ("review", 0, _outcome), ("run_real",), ("time", 3),
                           ("run_real",)])})
 
+#: Round 17 (FIX112, model first): mid-life starts a ``generate(round17=True)`` sequence may begin from, in the shape of
+#: ``ROUND16_STATES``; each builds the path of ``PATH_SQL17`` it is named for.  Drawn once each (the pool is wide already).
+ROUND17_STATES = {
+    "moved_reply_early": ([("run_real",), ("time", 5), ("reply", 0, "moved", "linked"), ("run_real",)], False, "pt-people"),
+    "erasure_substantive_reply": ([("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",), ("time", 33),
+                                   ("run_real",), ("time", 3), ("reply_erasure", 0, "claimed_erased", "domain"),
+                                   ("run_real",)], False, "pt-people"),
+    "reply_after_window": ([("run_real",), ("time", 34), ("run_real",), ("time", 15),
+                            ("reply", 0, "data_provided", "linked"), ("run_real",)], False, "pt-people"),
+}
+
+#: Round 17 findings (FIX112, model first), run by ``run(round17=True)`` and read back in ``round17_findings``: dicts as
+#: ``ROUND16_FINDINGS``.  Each FIRED against the product at d387319 (the review of round 17); the fixes (FIX113 to FIX115)
+#: flipped them and FIX116 made the checks I26 and I27 and the all-silence-packs twin judged in every random
+#: sequence; these stay as fixed regression sequences.
+#: The dates are the model's: the access letter goes out on 1 March (response date 1 April, grace to 4 April).
+_R17 = {"brokers": ["pt-people"], "draft": False, "same_second": False}
+ROUND17_FINDINGS = [
+    # R17-1: a "moved" auto-reply 4, 5 or 6 days after the access letter makes a readdress letter whose own date (5, 6 or 7
+    # April) is later than the access letter's; the run that follows both dates sends a reminder for the access letter AND
+    # one for the readdress letter: two reminders for one request on one day.
+    dict(_R17, invariant="I26", twin=False, name=f"R17-1: a moved reply on {day} March gives two reminders to one chain",
+         events=[("run_real",), ("time", gap), ("reply", 0, "moved", "linked"), ("run_real",), ("time", 34),
+                 ("run_real",)])
+    for day, gap in (("5", 4), ("6", 5), ("7", 6))
+] + [
+    # R17-1, with an extension: the timely extension (20 March) moves the access letter's date to 1 June, then a moved reply
+    # on 7 May makes a readdress letter due 6 June; both letters get a reminder after the chain's date.
+    dict(_R17, invariant="I26", twin=False, name="R17-1: a moved reply on 7 May after an extension gives two reminders",
+         events=[("run_real",), ("time", 19), ("reply", 0, "extension", "linked"), ("run_real",),
+                 ("review", 0, "extension"), ("run_real",), ("time", 48), ("reply", 0, "moved", "linked"),
+                 ("run_real",), ("time", 34), ("run_real",), ("time", 5), ("run_real",)]),
+]
+#: R17-2: a substantive reply to the ERASURE letter, reviewed after the escalation, in every class and at two moments
+#: (inside the erasure letter's reminder window, and before its date).
+#: Reviewed on arrival the erasure window is met and no pack exists; reviewed late the pack of the erasure silence stays
+#: ready next to the closed case ("refused": next to a second ready pack that contradicts it).
+_R17_ERASURE_START = {
+    "inside the reminder window": [("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",), ("time", 33),
+                                   ("run_real",), ("time", 3)],
+    # before the erasure date: reviewed on arrival the reply meets it and no erasure reminder goes (the late run sends one)
+    "in time": [("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",), ("time", 21)],
+}
+_R17_ERASURE_MIDDLE = {"inside the reminder window": [], "in time": [("time", 14), ("run_real",)]}
+for _where in _R17_ERASURE_START:
+    for _reply_class, _outcome in (("claimed_erased", "erasure_confirmed"), ("no_data", "no_data"), ("refused", "refused")):
+        ROUND17_FINDINGS.append(dict(
+            _R17, invariant="C1", twin=True,
+            name=f"R17-2: a {_outcome} reply to the erasure letter {_where}, reviewed late and on arrival, leave different packs",
+            events=(_R17_ERASURE_START[_where] + [("reply_erasure", 0, _reply_class, "domain"), ("run_real",)]
+                    + _R17_ERASURE_MIDDLE[_where] + [("time", 15), ("run_real",), ("review", 0, _outcome), ("run_real",),
+                                                    ("time", 3), ("run_real",)])))
+ROUND17_FINDINGS += [
+    # minor 3: the reply (19 April) comes the day after the window's last day (18 April) and before the next daily run; the
+    # run reads it first, takes the silence for answered late and cancels the window, which no later check reads
+    dict(_R17, invariant="I27", twin=False, name="R17-3: a reply the day after the window's last day leaves the window missed",
+         events=[("run_real",), ("time", 34), ("run_real",), ("time", 15), ("reply", 0, "data_provided", "linked"),
+                 ("run_real",), ("time", 3), ("run_real",)]),
+]
+
+#: Round 18 (FIX118, model first): mid-life starts a ``generate(round18=True)`` sequence may begin from, in the shape of
+#: ``ROUND17_STATES``; each builds the path of ``PATH_SQL18`` it is named for.  Drawn once each.
+_R18_START = [("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",), ("time", 33), ("run_real",),
+              ("time", 3)]  # the erasure letter's reminder has gone (25 May), its window runs to 5 June
+_R18_FORM = [("run_real",), ("time", 34), ("run_real",), ("time", 3), ("reply", 0, "use_form", "linked"),
+             ("run_real",), ("form_done", "submitted")]  # the reminder went on 4 April; the form is sent on 7 April
+ROUND18_STATES = {
+    "resubmit_after_reminder": (_R18_FORM, False, "pt-people"),
+    "access_reply_in_erasure_window": (_R18_START + [("reply", 0, "claimed_erased", "linked"), ("run_real",)], False,
+                                       "pt-people"),
+    "answer_read_after_window": (_R18_START + [("reply_erasure", 0, "no_data", "ref"), ("time", 12), ("run_real",)],
+                                 False, "pt-people"),
+}
+
+#: Round 18 findings (FIX118, model first), run by ``run(round18=True)`` and read back in ``round18_findings``: dicts as
+#: ``ROUND17_FINDINGS``.  Each FIRES against the product at 19aa8f0 (the review of round 18) except the one named in
+#: ``ROUND18_QUIET``.  FIX119 to FIX122 flipped them; the I9 case of G is read with the chain of the request (see ``_reply_days``).  Since FIX122 the check I28 is in the random tier.
+#: Dates are the model's: the access letter goes out on 1 March; its reminder on 4 April (window to 18 April).
+_R18 = {"brokers": ["pt-people"], "draft": False, "same_second": False}
+ROUND18_FINDINGS = [
+    # A: a form resubmitted after the reminder went out opens a new response date; the window ended before it, and the one
+    # reminder per chain per missed date (R17-1) was already used up for the first date: the new date goes missed unchased
+    dict(_R18, invariant="I28", twin=False, name=f"R18-A: a form resubmitted {gap} days after the reminder leaves the new "
+         f"date missed with nothing sent",
+         events=[("run_real",), ("time", 34), ("run_real",), ("time", gap), ("reply", 0, "use_form", "linked"),
+                 ("run_real",), ("form_done", "submitted"), ("time", 15 - gap), ("run_real",)])
+    for gap in (3, 10)
+] + [
+    # B: a reply threaded on the ACCESS letter that arrives inside the ERASURE letter's reminder window, reviewed after the
+    # escalation; reviewed on arrival the erasure silence never gets a pack
+    dict(_R18, invariant="C1", twin=True,
+         name=f"R18-B: a reply of class {out} threaded on the access letter in the erasure window, reviewed late and on arrival, "
+              f"leave different packs",
+         events=_R18_START + [("reply", 0, cls, "linked"), ("run_real",), ("time", 15), ("run_real",),
+                              ("review", 0, out), ("run_real",), ("time", 3), ("run_real",)])
+    for cls, out in (("claimed_erased", "erasure_confirmed"), ("refused", "refused"), ("no_data", "no_data"))
+] + [
+    dict(_R18, invariant="C1", twin=True,
+         name=f"R18-B: an erasure_confirmed reply threaded on the access letter before the erasure date, reviewed late "
+              f"and on arrival, leave different obligations",
+         events=[("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",), ("time", 3),
+                 ("reply", 0, "claimed_erased", "linked"), ("run_real",), ("time", 30), ("run_real",), ("time", 15),
+                 ("run_real",), ("review", 0, "erasure_confirmed"), ("run_real",), ("time", 3), ("run_real",)]),
+    # C: the closed-case branch of the escalation run: a no_data answer read on the day the window has ended closes the case,
+    # and the window must read missed (I27), not cancelled (seed 917185 of the long tier)
+    dict(_R18, brokers=["uk-search", "pt-people", "de-adr"], invariant="I27", twin=False,
+         name=f"R18-C: a no_data reply read after the window's last day closes the case and cancels the window",
+         events=[("run_real",), ("time", 31), ("time", 21), ("run_real",), ("reply", 0, "no_data", "ref")]),
+    dict(_R18, invariant="I27", twin=False,
+         name=f"R18-C: a no_data reply to the erasure letter read after the window's last day cancels the window",
+         events=_R18_START + [("reply_erasure", 0, "no_data", "ref"), ("time", 12), ("run_real",)]),
+    # G (found by the round-17 review, there before): a stage that says erasure_queued with no erasure letter behind it (I16),
+    # and a silence_erasure pack that says BR-02 was met when a reply to another request arrived (I9; the sentence is read with the chain of the request)
+    dict(_R18, brokers=["pt-people", "uk-search"], invariant="I16", twin=False,
+         name="R18-G: erasure_queued with no erasure letter after a mailbox failure and two linked replies",  # fixed in FIX122
+         events=[("run_real",), ("mailbox_down", 0), ("reply", 0, "data_provided", "linked"), ("run_real",),
+                 ("reply", 0, "moved", "linked"), ("run_real",)]),
+    dict(_R18, brokers=["pt-people", "tempfail"], invariant="I9", twin=False,
+         name=f"R18-G: a silence_erasure pack says the response date was met after a reply to another request",
+         events=[("run_real",), ("reply", 0, "moved", "linked"), ("reply", 2, "data_provided", "ref")]),
+]
+#: Names of the round-18 sequences that do NOT fire at 19aa8f0, by their starting words: the model reads a linked no_data reply
+#: as answered on arrival (it needs no review), so there is no late review to compare with its twin.  That is a weak
+#: sequence, not a correct product (FIX120): forced to need review, a no_data reply threaded on the access letter left the
+#: erasure silence pack too; the cell is covered by ``TestSilencePackByItsGround`` (``test_wp13_followup``), which makes the
+#: reply wait for review itself, for every reply class and every letter kind.
+ROUND18_QUIET = ("R18-B: a reply of class no_data",)
+
+#: FIX125: seeds of the long tier that found a round-18 finding, each run as a one-sequence range (``--seeds 1 --base-seed N``,
+#: the ``f122_*`` logs): 79 (base 1, depth 25: I9), 917103 (I26, fixed in FIX122) and 917185 (I27, FIX120).
+#: ``python tests/model_invariants.py --long-seeds`` runs them and exits 1 on any violation.
+LONG_TIER_SEEDS = (79, 917103, 917185)
+
+#: The reply classes the model can make arrive, by the class the classifier gives them, with no review (``round19_cells``);
+#: the review outcomes of ``REVIEW_OUTCOMES`` (a ``claimed_erased`` reply waits for review and is reviewed as that class);
+#: and the classes with no way to reach the table (a second ``moved`` reply plans another readdress letter, and no
+#: fixture reads as ``verify_link``).
+REPLY_DIRECT = {"auto_reply": "other", "bounce": "bounce", "data_provided": "data_provided", "id_request": "id_request",
+                "more_info_request": "more_info", "no_data": "no_data", "use_form": "use_form"}
+REPLY_NO_PATH = ("moved", "verify_link")
+
+#: FIX126 (round 19, flipped in FIX129; findings 1 to 3 and minors 4a, 4b).  The sequences each fired on the product at
+#: 13e2f7a, judged by ``invariant`` alone; a ``twin`` is the same case with nothing wrong in it, and the end states
+#: (``end_signature``) of the two must be equal.  Since FIX129 each reads clean on the product.
+_ERASURE19 = [("run_real",), ("time", 34), ("run_real",), ("time", 15), ("run_real",)]
+_R19 = {"brokers": ["pt-people"], "draft": False, "same_second": False, "twin_events": None}
+ROUND19_FINDINGS = [
+    # 2: a readdress letter that may have left (send_unknown) is left alone by a later reply; was_sent and not_sent stay legal
+    dict(_R19, invariant="I29", name="R19-2: a send_unknown readdress letter is left alone by a later reply, was_sent is refused",
+         events=[("run_real",), ("reply", 0, "moved", "linked"), ("run_real",), ("interrupt", 0, "readdress"),
+                 ("reply", 0, "data_provided", "linked"), ("run_real",), ("unknown_confirm", 0, "was_sent")]),
+    # 2: a reply In-Reply-To the readdress letter proves it left; the letter stays without a sent_at
+    dict(_R19, invariant="I29", name="R19-2: a reply to a send_unknown readdress letter does not prove it left",
+         events=[("run_real",), ("reply", 0, "moved", "linked"), ("run_real",), ("interrupt", 0, "readdress"),
+                 ("reply_readdress", 0, "data_provided", "linked"), ("run_real",), ("unknown_confirm", 0, "was_sent")]),
+    # 2: the same for the reminder that follows a readdress letter (a review class that does not close the case)
+    dict(_R19, invariant="I29", name="R19-2: a send_unknown reminder is left alone by a later review, was_sent is refused",
+         events=[("run_real",), ("mailbox_down", 0), ("reply", 0, "moved", "linked"), ("reply", 0, "claimed_erased", "linked"),
+                 ("run_real",), ("time", 35), ("run_real",), ("send_unknown", 0), ("review", 0, "data_provided"),
+                 ("run_real",), ("unknown_confirm", 0, "was_sent")]),
+    # 3: a refused reply on the access letter waits for review; the erasure letter goes; the person reviews it after the
+    # erasure silence escalated; the erasure silence pack is withdrawn (a reply before the letter cannot answer it)
+    dict(_R19, invariant="I30", name="R19-3: a refused reply from before the erasure letter, reviewed late, withdraws "
+         "the erasure silence pack",
+         events=[("run_real",), ("reply", 0, "claimed_erased", "linked"), ("run_real",), ("time", 34), ("run_real",),
+                 ("time", 15), ("run_real",), ("time", 35), ("run_real",), ("time", 35), ("run_real",),
+                 ("review", 0, "refused"), ("run_real",), ("time", 3), ("run_real",)],
+         twin_events=[("run_real",), ("reply", 0, "claimed_erased", "linked"), ("run_real",), ("time", 34), ("run_real",),
+                      ("time", 15), ("run_real",), ("review", 0, "refused"), ("run_real",), ("time", 35), ("run_real",),
+                      ("time", 35), ("run_real",), ("time", 3), ("run_real",)]),
+]
+
+#: The letters of the widened table (4b): the kind of the letter a ``moved`` reply is threaded on (the readdress letter
+#: repeats that letter), and the events that make one SENT letter of the kind.
+_IDWALL19 = [("run_real",), ("reply", 0, "id_request", "linked"), ("run_real",), ("more_info_done", 0, "answered_by_human"),
+             ("run_real",)]
+_DM19 = [("run_real",), ("reply", 0, "use_form", "linked"), ("run_real",)]
+ROUND19_LETTERS = {
+    "access": [("run_real",)],
+    "reminder": [("run_real",), ("time", 34), ("run_real",)],
+    "erasure_objection": _ERASURE19,
+    "readdress": [("run_real",), ("reply", 0, "moved", "linked"), ("run_real",)],
+    "id_wall_reply": _IDWALL19,
+    "objection_dm": _DM19 + [("tasks_letter", 0), ("run_real",)],
+    "withdraw_consent": _DM19 + [("tasks_letter", 0, "withdraw_consent"), ("run_real",)],
+}
+ROUND19_TIMINGS = ("before_root", "before_letter", "after_letter")
+ROUND19_VARIANTS = ("arrival", "late", "reclass", "twice", "send_unknown")
+
+
+def round19_kinds() -> list[str]:
+    """The letter kinds of the code: the two requests, every follow-up kind and the kinds ``tasks letter`` makes."""
+    return sorted({"access", "erasure_objection"} | set(FOLLOW_UP_KINDS) | set(tasks.LETTER_KINDS))
+
+
+def _letter_event(letter: str, cls: str) -> tuple:
+    """A reply of the fixture class *cls* threaded on the first sent letter of kind *letter*."""
+    return ("reply", 0, cls, "linked") if letter == "access" else ("reply_letter", 0, cls, "linked", letter)
+
+
+def round19_cells(classes, substantive, kinds) -> list[dict]:
+    """The widened table of FIX126 (round 19, minor 4b): reply class x letter kind x reply day relative to each letter x
+    variant, as ``{name, cls, kind, timing, variant, events}``, generated from the classifier's class list *classes* and the
+    code's letter kinds *kinds*.  A class or kind with no path here fails until the table handles it.
+
+    Timing ``before_root``: the reply is threaded on the access letter and recorded before the letter of *kind* left
+    (it waits for review, so that letter goes); ``before_letter``: it is recorded with the ``moved`` reply, before the
+    readdress letter leaves; ``after_letter``: after that letter left.  Variants: ``arrival`` (a class the classifier gives
+    at once, or a review done at once), ``late`` (a ``claimed_erased`` reply reviewed as the class three days later),
+    ``reclass`` (counted on arrival, then corrected to ``acknowledged``), ``twice`` (the reply comes on two days) and
+    ``send_unknown`` (the readdress letter was interrupted before the reply).  ``substantive`` is the answering classes; a
+    cell judges the same thing whatever the class: what the product decides follows from the replies it holds now."""
+    bad_classes = sorted(set(classes) - set(REPLY_DIRECT) - set(REVIEW_OUTCOMES) - set(REPLY_NO_PATH))
+    bad_kinds = sorted(set(kinds) - set(ROUND19_LETTERS))
+    if bad_classes or bad_kinds:
+        raise ValueError(f"the round-19 table has no path for the reply class(es) {bad_classes} and letter kind(s) {bad_kinds}")
+    cells = []
+    for letter in sorted(kinds):
+        base = ROUND19_LETTERS[letter]
+        moved = _letter_event(letter, "moved")
+        interrupt = ("interrupt", 0, "readdress") if letter in ("access", "reminder", "erasure_objection", "readdress") \
+            else ("send_unknown", 0)  # these letters are drafted, not sent: the interruption hits the draft
+        for cls in sorted(classes):
+            if cls in REPLY_NO_PATH:
+                continue
+            direct, reviewed = cls in REPLY_DIRECT, cls in REVIEW_OUTCOMES
+            arrive = _letter_event(letter, REPLY_DIRECT[cls]) if direct else _letter_event(letter, "claimed_erased")
+            reviews = [] if direct else [("review", 0, cls)]
+            for timing in ROUND19_TIMINGS:
+                if timing == "before_root" and letter == "access":
+                    continue  # nothing comes before the access letter
+                if timing == "before_root":
+                    head = [base[0], ("reply", 0, "claimed_erased", "linked")] + base[1:] + [moved, ("run_real",)]
+                    tails = {"late": [("time", 3), ("run_real",), ("review", 0, cls), ("run_real",)]} if reviewed else {}
+                elif timing == "before_letter":
+                    head = base + [moved, arrive, ("run_real",)]
+                    tails = {"arrival": [("time", 3), ("run_real",)] if direct else reviews + [("time", 3), ("run_real",)]}
+                    if reviewed:
+                        tails["late"] = [("time", 3), ("run_real",)] + reviews + [("run_real",)]
+                    if direct and cls in substantive:
+                        tails["reclass"] = [("reclassify", 0, "acknowledged"), ("time", 3), ("run_real",)]
+                    if direct:
+                        tails["twice"] = [("time", 1), ("reply", 0, REPLY_DIRECT[cls], "linked") if letter == "access"
+                                          else _letter_event(letter, REPLY_DIRECT[cls]), ("run_real",)]
+                else:
+                    head = base + [moved, ("run_real",)]
+                    tails = {"arrival": [arrive, ("run_real",)] + reviews + ([("run_real",)] if reviews else [])}
+                    if reviewed:
+                        tails["late"] = [arrive, ("run_real",), ("time", 3), ("run_real",)] + reviews + [("run_real",)]
+                    if direct and cls in substantive:
+                        tails["reclass"] = [arrive, ("run_real",), ("reclassify", 0, "acknowledged"), ("run_real",)]
+                    if direct:
+                        tails["twice"] = [arrive, ("run_real",), ("time", 1), arrive, ("run_real",)]
+                    tails["send_unknown"] = [interrupt, arrive, ("run_real",)] + reviews + [("unknown_confirm", 0, "was_sent")]
+                for variant, tail in tails.items():
+                    cells.append(dict(name=f"{cls} on {letter}, {timing}, {variant}", cls=cls, kind=letter, timing=timing,
+                                      variant=variant, events=head + tail))
+    return cells
+
+
+#: The paths the round-19 findings need, judged only in a run made with ``round19=True``; each has a mid-life start the
+#: random sequences may begin from (``ROUND19_STATES``), as the earlier rounds do.
+KEY_PATHS19 = ("send_unknown_letter_left", "reply_before_erasure_letter", "readdress_on_erasure_chain")
+PATH_SQL19 = {
+    # item 2: a readdress letter or reminder that was handed to the mailbox and has no sent_at
+    "send_unknown_letter_left":
+        "SELECT 1 FROM requests r JOIN messages o ON o.request_id = r.id AND o.direction = 'out' AND o.dry_run = 0 "
+        "WHERE r.kind IN ('readdress', 'reminder') AND r.sent_at IS NULL AND r.state IN ('send_unknown', 'cancelled')",
+    # item 3: a reply to the case that is on file from before the erasure letter left
+    "reply_before_erasure_letter":
+        "SELECT 1 FROM messages m JOIN requests e ON e.case_id = m.case_id AND e.kind = 'erasure_objection' "
+        "AND e.sent_at IS NOT NULL WHERE m.direction = 'in' AND m.classification IN ('refused', 'no_data', "
+        "'claimed_erased', 'erasure_confirmed', 'data_provided') AND m.received_at < e.sent_at",
+    # item 1: a readdress letter that repeats the ERASURE letter
+    "readdress_on_erasure_chain":
+        "SELECT 1 FROM requests r JOIN requests e ON e.ref = r.parent_ref AND e.case_id = r.case_id "
+        "WHERE r.kind = 'readdress' AND e.kind = 'erasure_objection'",
+}
+#: A class corrected by ``classify set`` is not drawn here: the model's own I18 fires on the product at 13e2f7a the moment
+#: the person corrects a counted reply (the same defect as finding 1), and the random tier must stay clean.
+ROUND19_STATES = {
+    "send_unknown_letter_left": ([("run_real",), ("reply", 0, "moved", "linked"), ("run_real",),
+                                  ("interrupt", 0, "readdress")], False, "pt-people"),
+    "reply_before_erasure_letter": ([("run_real",), ("reply", 0, "claimed_erased", "linked"), ("run_real",), ("time", 34),
+                                     ("run_real",), ("time", 15), ("run_real",)], False, "pt-people"),
+    "readdress_on_erasure_chain": (_ERASURE19 + [("reply_erasure", 0, "moved", "linked"), ("run_real",)], False,
+                                   "pt-people"),
+}
+
+#: FIX131 (round 20, model first; flipped in FIX132).  Finding B-1: a corrected reply class left a response row
+#: stored ``met`` (or ``open``) for ever.  Each sequence fired on the product of a62aaf9, judged by ``invariant`` alone
+#: (``judge_round19`` with ``round20``); a ``twin`` is the same case with the corrected class from the start, and the end
+#: states of the two must be equal.  Dates are the model's: the access letter goes out on 1 March (due 1 April), the
+#: erasure letter on 19 April.  FIX132 derives the row's state from the current classes: none fires now.
+_SIX20 = [("run_real",), ("time", 6)]
+ROUND20_FINDINGS = [
+    dict(_R19, invariant="I31", name="R20-B: a data reply on the access letter corrected to acknowledged by classify set "
+         "leaves the response row met",
+         events=_SIX20 + [("reply", 0, "data_provided", "linked"), ("run_real",), ("reclassify", 0, "acknowledged"),
+                          ("run_real",)],
+         twin_events=[]),  # no twin: the data reply planned the erasure letter, which a later class cannot undo
+    dict(_R19, invariant="I31", name="R20-B: the erasure_data review task of the erasure letter answered acknowledged "
+         "leaves the response row met",
+         events=_ERASURE19 + [("reply_erasure", 0, "data_provided", "linked"), ("run_real",),
+                              ("review", 0, "acknowledged"), ("run_real",)],
+         twin_events=_ERASURE19 + [("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",)]),
+    dict(_R19, invariant="I31", name="R20-B: an erasure_data review answered data_provided, then corrected to "
+         "acknowledged by classify set, leaves the response row met",
+         events=_ERASURE19 + [("reply_erasure", 0, "data_provided", "linked"), ("run_real",),
+                              ("review", 0, "data_provided"), ("run_real",), ("reclassify", 0, "acknowledged"),
+                              ("run_real",)],
+         twin_events=_ERASURE19 + [("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",)]),
+    # the whole case: data on the access letter (the reminder never goes), data on the erasure letter, both corrected
+    dict(_R19, invariant="I5", name="R20-B: data on the access and the erasure letter, the erasure_data review answered "
+         "acknowledged: the case is silent",
+         events=_SIX20 + [("reply", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                          ("reply_erasure", 0, "data_provided", "linked"), ("run_real",),
+                          ("review", 0, "acknowledged"), ("run_real",)],
+         twin_events=_SIX20 + [("reply", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                               ("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",)]),
+    dict(_R19, invariant="I31", name="R20-B: the same case: the response row of the erasure letter stays met",
+         events=_SIX20 + [("reply", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                          ("reply_erasure", 0, "data_provided", "linked"), ("run_real",),
+                          ("review", 0, "acknowledged"), ("run_real",)],
+         twin_events=_SIX20 + [("reply", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                               ("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",)]),
+]
+
+#: The other direction and the missed row, which the product at a62aaf9 already gets right as far as the ROW goes (the
+#: row follows the current class after the next run): they stay clean, and FIX132 must not break them.  No twin: a class
+#: set by hand after arrival plans none of the letters the same class plans on arrival, which is no part of B-1.
+ROUND20_QUIET = [
+    dict(_R19, invariant="I31", name="R20-B: an auto reply on the access letter corrected to data_provided by classify "
+         "set: the response row reads met",
+         events=_SIX20 + [("reply", 0, "other", "linked"), ("run_real",), ("reclassify", 0, "data_provided", "auto_reply"),
+                          ("run_real",)]),
+    dict(_R19, invariant="I31", name="R20-B: an auto reply on the erasure letter corrected to data_provided by classify "
+         "set: the response row reads met",
+         events=_ERASURE19 + [("reply_erasure", 0, "other", "linked"), ("run_real",),
+                              ("reclassify", 0, "data_provided", "auto_reply"), ("run_real",)]),
+    # a missed row stays missed: the reply comes after the last day, and the person then corrects its class
+    dict(_R19, invariant="I31", name="R20-B: a data reply after the response date, corrected to acknowledged: the "
+         "missed row stays missed",
+         events=[("run_real",), ("time", 34), ("run_real",), ("reply", 0, "data_provided", "linked"), ("run_real",),
+                 ("reclassify", 0, "acknowledged"), ("run_real",)]),
+]
+
+#: The path the round-20 finding needs, read in a run made with ``round19=True``: a reply whose class the PERSON set (the
+#: ``human`` rule id, by a review or by ``classify set``) to a class that does not answer, in a case that has a response
+#: row.  The random tier starts from the benign sibling of the finding (a reply waiting for review, answered
+#: ``acknowledged``: nothing was counted first) because a counted reply that is then corrected is the fault itself (I31, I5,
+#: I18 fire on it until FIX132) and the random tier must stay clean.
+KEY_PATHS20 = ("human_class_on_response_row",)
+PATH_SQL20 = {
+    "human_class_on_response_row":
+        "SELECT 1 FROM messages m JOIN deadlines d ON d.case_id = m.case_id AND d.kind IN ('statutory_response', "
+        "'extended_response') WHERE m.direction = 'in' AND m.rule_ids_json LIKE '%human%' AND m.classification NOT IN "
+        "('data_provided', 'no_data', 'erasure_confirmed', 'refused')",
+}
+ROUND20_STATES = {
+    "human_class_on_response_row": ([("run_real",), ("time", 6), ("reply", 0, "data_provided", "domain"), ("run_real",),
+                                     ("review", 0, "acknowledged"), ("run_real",)], False, "pt-people"),
+}
+
+#: FIX134 (round 21, model first).  Finding B-1 again: a class the person changes after a reply was
+#: counted leaves a case with nothing pending and no pack.  Each sequence fired on the product of 1a6a35b (I5, or the end
+#: state against the twin's); the twin is the same case with the class from the start, and FIX135 made the two end alike.
+#: Dates are the model's: the access letter goes out on 1 March, the erasure letter on 7 March (data on the access letter)
+#: or on 19 April (silence).
+_FULL21 = [("run_real",), ("time", 6), ("reply", 0, "data_provided", "linked"), ("run_real",)]
+_REM21 = _FULL21 + [("time", 43), ("run_real",), ("time", 3)]
+_TIMELY21 = [("run_real",), ("time", 3), ("run_real",), ("run_real",)]
+
+
+def _item21(name: str, events: list, twin_events: list) -> dict:
+    return dict(_R19, invariant="I5", name="R21-B1: " + name, events=events, twin_events=twin_events)
+
+
+ROUND21_FINDINGS = [
+    # 1: the erasure letter's date went by, the data reply came late, the review answers acknowledged: the missed row has no reminder
+    _item21("a data reply to the erasure letter after its date, answered acknowledged by the review: the case is silent "
+            "(full_late_reclass)",
+            _FULL21 + [("time", 32), ("reply_erasure", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                       ("run_real",), ("review", 0, "acknowledged"), ("run_real",)],
+            _FULL21 + [("time", 32), ("reply_erasure", 0, "other", "linked")] + _TIMELY21),
+    _item21("the same, the erasure letter sent after a silence (late_data_reclass)",
+            _ERASURE19 + [("time", 31), ("reply_erasure", 0, "data_provided", "linked"), ("run_real",), ("time", 3),
+                          ("run_real",), ("review", 0, "acknowledged"), ("run_real",)],
+            _ERASURE19 + [("time", 31), ("reply_erasure", 0, "other", "linked")] + _TIMELY21),
+    # 2: a handled reply corrected to refused never has the refusal applied
+    _item21("a data reply to the erasure letter answered refused by the review: the refusal is applied (refuse_reclass)",
+            _FULL21 + [("time", 3), ("reply_erasure", 0, "data_provided", "linked"), ("run_real",), ("review", 0, "refused"),
+                       ("run_real",)],
+            _FULL21 + [("time", 3), ("reply_erasure", 0, "refused", "linked"), ("run_real",), ("run_real",)]),
+    # 3: the reply to the erasure reminder inside its window, answered acknowledged: the window stays met
+    _item21("a data reply to the erasure reminder inside its window, answered acknowledged by the review: the window "
+            "reads open again (window_reclass)",
+            _REM21 + [("reply_reminder", 0, "data_provided", "linked"), ("run_real",), ("review", 0, "acknowledged"),
+                      ("run_real",)],
+            _REM21 + [("reply_reminder", 0, "other", "linked"), ("run_real",), ("run_real",)]),
+]
+
+#: FIX135 (round 21, Opus addendum, model first): the reply INSIDE the reminder window, then the class corrected.  A
+#: reminder window stored ``met`` stayed met (I31 now reads window rows too) and the erasure silence never got its pack.
+#: Each fired at 1a6a35b; the twin is the same case with the class from the start.  ``b1b_access`` has no twin: its reply
+#: threads on the access letter after its date, which the model's I18 reads on its own.
+_WIN21 = [("run_real",), ("time", 6), ("reply", 0, "data_provided", "linked"), ("run_real",), ("time", 34), ("run_real",),
+          ("time", 5)]
+ROUND21_WINDOW = [
+    dict(_R19, invariant="I31", name="R21-B1b: a data reply to the erasure letter inside the reminder window, answered "
+         "acknowledged by the review: the window row reads open again (b1b_full)",
+         events=_WIN21 + [("reply_erasure", 0, "data_provided", "linked"), ("run_real",), ("review", 0, "acknowledged"),
+                          ("run_real",), ("time", 40), ("run_real",)],
+         twin_events=_WIN21 + [("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",), ("time", 40),
+                               ("run_real",)]),
+    dict(_R19, invariant="I31", name="R21-B1b: the same case, the class set by classify set (b1b_full_cs)",
+         events=_WIN21 + [("reply_erasure", 0, "data_provided", "linked"), ("run_real",), ("reclassify", 0, "acknowledged"),
+                          ("run_real",), ("time", 40), ("run_real",)],
+         twin_events=_WIN21 + [("reply_erasure", 0, "other", "linked"), ("run_real",), ("run_real",), ("time", 40),
+                               ("run_real",)]),
+    dict(_R19, invariant="I31", name="R21-B1b: the erasure chain without data on the access letter (b1b_erasure)",
+         events=_ERASURE19 + [("time", 34), ("run_real",), ("time", 5), ("reply_erasure", 0, "data_provided", "linked"),
+                              ("run_real",), ("review", 0, "acknowledged"), ("run_real",), ("time", 40), ("run_real",)],
+         twin_events=_ERASURE19 + [("time", 34), ("run_real",), ("time", 5), ("reply_erasure", 0, "other", "linked"),
+                                   ("run_real",), ("run_real",), ("time", 40), ("run_real",)]),
+]
+
+#: The generated class-change table (FIX134): reply class x class it is changed to x letter kind it is threaded on x
+#: timing x how the person changes it.  Timings: ``in_time`` (three days after the letter), ``after_date`` (forty days
+#: after it, past its response date) and ``in_window`` (three days after the run that sends the reminder, forty-three days
+#: after the letter).  Ways: ``classify_set`` (the ``classify set`` command) and ``review_task`` (``tasks done`` on the open
+#: review task, a refused event when the reply opened none).  Judged by ``ROUND21_INVARIANTS`` (``only``).
+ROUND21_TIMINGS = ("in_time", "after_date", "in_window")
+ROUND21_WAYS = ("classify_set", "review_task")
+#: No silent case (I5); no second reminder, erasure letter or letter of a kind (I6, I13, I14); no second live pack (the
+#: unique index ``one_live_complaint`` refuses it, so the run stops: R5).
+ROUND21_INVARIANTS = ("I5", "I6", "I13", "I14", "R5")
+
+
+def round21_cells(classes, kinds) -> list[dict]:
+    """The class-change table of FIX134 (round 21), as ``{name, cls, to, kind, timing, way, events}``, from the classifier's
+    class list *classes* and the code's letter kinds *kinds*; every class other than the one it was changed from is a
+    target.  A class or kind with no path here fails until the table handles it."""
+    bad_classes = sorted(set(classes) - set(REPLY_DIRECT) - set(REVIEW_OUTCOMES) - set(REPLY_NO_PATH))
+    bad_kinds = sorted(set(kinds) - set(ROUND19_LETTERS))
+    if bad_classes or bad_kinds:
+        raise ValueError(f"the round-21 table has no path for the reply class(es) {bad_classes} and letter kind(s) {bad_kinds}")
+    cells = []
+    for letter in sorted(kinds):
+        base = ROUND19_LETTERS[letter]
+        for cls in sorted(set(classes) - set(REPLY_NO_PATH)):
+            direct = cls in REPLY_DIRECT
+            arrive = _letter_event(letter, REPLY_DIRECT[cls]) if direct else _letter_event(letter, "claimed_erased")
+            counted = [arrive, ("run_real",)] + ([] if direct else [("review", 0, cls), ("run_real",)])
+            heads = {"in_time": base + [("time", 3)] + counted, "after_date": base + [("time", 40)] + counted,
+                     "in_window": base + ([] if letter == "reminder" else [("time", 43), ("run_real",)]) + [("time", 3)]
+                     + counted}
+            for timing, head in heads.items():
+                for to in sorted(classes):
+                    if to == cls:
+                        continue
+                    for way in ROUND21_WAYS:
+                        change = [("reclassify", 0, to, cls)] if way == "classify_set" else [("review", 0, to)]
+                        cells.append(dict(name=f"{cls} on {letter} changed to {to}, {timing}, {way}", cls=cls, to=to,
+                                          kind=letter, timing=timing, way=way, events=head + change + [("run_real",)]))
+    return cells
+
+
+#: FIX137 (round 22, model first; flipped in FIX139).  A class correction on a handled reply re-applies the effects, and
+#: they are not safe to apply twice.  Each sequence differs from its twin on e84b0fa in dates, incident counts, packs or
+#: letters (``signature22``), or a run cancels a reminder it already cancelled (F3).  The twin is the same case with the
+#: class it ends in from the start (or one correction where the finding says so); the end states must be equal.
+#: ``O2`` (a refusal corrected to acknowledged keeps its pack), ``O3`` (a closed case never moves) and the stale
+#: ``erasure_data`` task after ``classify set`` are known issues and carry no sequence.
+_MI22 = [("run_real",), ("time", 3), ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 6),
+         ("more_info_done", 0, "answered_by_human"), ("run_real",)]
+_EXT22 = [("run_real",), ("time", 6), ("reply", 0, "extension", "linked"), ("run_real",), ("review", 0, "extension"),
+          ("run_real",)]
+_REF22 = [("run_real",), ("time", 6), ("reply", 0, "refused", "linked"), ("run_real",), ("review", 0, "refused"),
+          ("run_real",)]
+_ID22 = [("run_real",), ("time", 3), ("reply", 0, "id_request", "linked"), ("run_real",)]
+_DM22 = [("run_real",), ("reply", 0, "use_form", "linked"), ("run_real",), ("tasks_letter", 0), ("run_real",), ("time", 5),
+         ("reply_letter", 0, "refused", "linked", "objection_dm"), ("run_real",), ("review", 0, "refused"), ("run_real",)]
+
+
+def _item22(tag: str, name: str, events: list, twin_events, repeat: bool = False) -> dict:
+    return dict(_R19, invariant="I5", name=f"R22-{tag}: {name}", events=events, twin_events=twin_events, repeat=repeat)
+
+
+ROUND22_FINDINGS = [
+    _item22("F1", "an id_request corrected away and back gives a second id_wall pack and a second id_demand incident (idflip)",
+            _ID22 + [("reclassify", 0, "acknowledged", "id_request"), ("run_real",),
+                     ("reclassify", 0, "id_request", "acknowledged"), ("run_real",)],
+            _ID22 + [("run_real",), ("run_real",)]),
+    _item22("F2", "a more_info_request answered, then corrected to id_request, moves the statutory date (mi_to_id)",
+            _MI22 + [("reclassify", 0, "id_request", "more_info_request"), ("run_real",)],
+            [("run_real",), ("time", 3), ("reply", 0, "id_request", "linked"), ("run_real",), ("time", 6), ("run_real",),
+             ("run_real",)]),
+    _item22("F2", "a more_info_request answered, then corrected away and back, takes the pause a second time (miflip)",
+            _MI22 + [("reclassify", 0, "acknowledged", "more_info_request"), ("run_real",),
+                     ("reclassify", 0, "more_info_request", "acknowledged"), ("run_real",), ("time", 4),
+                     ("more_info_done", 0, "answered_by_human"), ("run_real",)],
+            _MI22 + [("run_real",), ("run_real",), ("time", 4), ("run_real",)]),
+    _item22("F3", "a refusal on a letter of another chain, the access date missed: a run revives and cancels the same "
+            "reminder every time (dmref)",
+            _DM22 + [("time", 30), ("run_real",), ("time", 1), ("run_real",), ("time", 1), ("run_real",), ("time", 1),
+                     ("run_real",)],
+            None, repeat=True),
+    _item22("F4", "a refusal corrected away and back records the refusal incident twice (refflip)",
+            _REF22 + [("reclassify", 0, "acknowledged", "refused"), ("run_real",),
+                      ("reclassify", 0, "refused", "acknowledged"), ("run_real",)],
+            _REF22 + [("run_real",), ("run_real",)]),
+    _item22("F4", "an extension reviewed late and corrected away and back writes a second extended_response row "
+            "(extflip_late)",
+            [("run_real",), ("time", 6), ("reply", 0, "other", "linked"), ("run_real",), ("time", 30), ("run_real",),
+             ("reclassify", 0, "extension", "auto_reply"), ("run_real",), ("reclassify", 0, "acknowledged", "extension"),
+             ("run_real",), ("reclassify", 0, "extension", "acknowledged"), ("run_real",)],
+            [("run_real",), ("time", 6), ("reply", 0, "other", "linked"), ("run_real",), ("time", 30), ("run_real",),
+             ("reclassify", 0, "extension", "auto_reply"), ("run_real",), ("run_real",), ("run_real",)]),
+    _item22("O1", "an extension corrected to acknowledged keeps the extended row, so the reminder goes out late "
+            "(extone)",
+            _EXT22 + [("reclassify", 0, "acknowledged", "extension"), ("run_real",)],
+            [("run_real",), ("time", 6), ("reply", 0, "other", "linked"), ("run_real",), ("run_real",), ("run_real",)]),
+]
+
+#: The class-change sweep of round 22 (FIX137): the table of ``round21_cells``, widened.  A cell holds one change or two
+#: (``ROUND22_MAX_CHANGES``), from every class including ``moved`` and ``verify_link``; the first change is made by the
+#: ``classify set`` command or by answering the review task, every later one by ``classify set`` (the review task is done
+#: by then).  It is judged against its on-arrival twin (the class it ends in, from the start) for the due dates, the
+#: incident counts and the packs (``ROUND22_SWEEP_KEYS``), and by the invariants of ``ROUND21_INVARIANTS``.
+ROUND22_MAX_CHANGES = 2
+ROUND22_SWEEP_KEYS = ("dl", "inc", "packs", "stage")
+#: FIX138: a sweep cell runs on after the change, as the person's days go by (the case ends where its twin ends).
+ROUND22_FORWARD = [("time", 60), ("run_real",), ("time", 60), ("run_real",)]
+ROUND22_ALL_KEYS = ("dl", "inc", "packs", "letters")
+REPLY_DIRECT22 = dict(REPLY_DIRECT, moved="moved")  # a ``moved`` reply arrives as it is; ``verify_link`` is set by review
+
+
+def _cell_head22(letter: str, cls: str, timing: str) -> list:
+    """The events up to and including the run that counts a reply of class *cls* on a letter of kind *letter*."""
+    base = ROUND19_LETTERS[letter]
+    direct = cls in REPLY_DIRECT22
+    arrive = _letter_event(letter, REPLY_DIRECT22[cls]) if direct else _letter_event(letter, "claimed_erased")
+    counted = [arrive, ("run_real",)] + ([] if direct else [("review", 0, cls), ("run_real",)])
+    pause = {"in_time": [("time", 3)], "after_date": [("time", 40)],
+             "in_window": ([] if letter == "reminder" else [("time", 43), ("run_real",)]) + [("time", 3)]}[timing]
+    return base + pause + counted
+
+
+def round22_cells(classes, kinds, max_changes: int = ROUND22_MAX_CHANGES):
+    """The sweep of FIX137 (round 22), a generator of ``{name, cls, to, chain, kind, timing, ways, events, twin_events}``
+    from the classifier's class list *classes* and the code's letter kinds *kinds*.  *chain* is the classes the reply goes
+    through after the first (the last is *to*; it may equal *cls*).  A class or letter kind with no path here fails, when
+    the function is called, until the table handles it."""
+    bad_classes = sorted(set(classes) - set(REPLY_DIRECT22) - set(REVIEW_OUTCOMES) - {"verify_link"})
+    bad_kinds = sorted(set(kinds) - set(ROUND19_LETTERS))
+    if bad_classes or bad_kinds:
+        raise ValueError(f"the round-22 sweep has no path for the reply class(es) {bad_classes} and letter kind(s) {bad_kinds}")
+    return _cells22(sorted(classes), sorted(kinds), max_changes)
+
+
+def _cells22(classes: list, kinds: list, max_changes: int):
+    def chains(now: str, left: int):
+        for to in classes:
+            if to != now:
+                yield [to]
+                if left > 1:
+                    for rest in chains(to, left - 1):
+                        yield [to] + rest
+    for letter in kinds:
+        for cls in classes:
+            for timing in ROUND21_TIMINGS:
+                head = _cell_head22(letter, cls, timing)
+                for chain in chains(cls, max_changes):
+                    for first in ROUND21_WAYS:
+                        change, now = [], cls
+                        for index, to in enumerate(chain):
+                            if index == 0 and first == "review_task":
+                                change += [("review", 0, to), ("run_real",)]
+                            else:
+                                change += [("reclassify", 0, to, now), ("run_real",)]
+                            now = to
+                        twin = _cell_head22(letter, chain[-1], timing) + [("run_real",)] * len(chain)
+                        yield dict(name=f"{cls} on {letter} changed to {' then '.join(chain)}, {timing}, {first}",
+                                   cls=cls, to=chain[-1], chain=chain, kind=letter, timing=timing, ways=first,
+                                   events=head + change, twin_events=twin)
+
+
 # ---------------------------------------------------------------------------
 # Generating a sequence
 # ---------------------------------------------------------------------------
 
 
-def generate(seed: int, max_steps: int = DEFAULT_MAX_STEPS, round14: bool = False, round16: bool = False) -> dict:
+def _set_mailboxes(conn, broker_id, local: str, domain: str) -> None:
+    """R31 (part 3.1): give every privacy_email and dpo_email row of *broker_id* a local part holding *local* at *domain*.
+
+    FakeSMTP reads only whether the local part holds "tempfail" or "bounce", so every row of a kind gets its own value: the
+    first row of a kind (lowest id) gets ``local@domain``, a later row of the same kind ``local-<id>@domain``.  One UPDATE of
+    every row to one value broke UNIQUE(broker_id, kind, value) when a broker has two contact rows of one kind (seeds 20179,
+    21867), and the event was lost, so a later letter never met the 451/550."""
+    seen = set()
+    for row in conn.execute("SELECT id, kind FROM broker_contacts WHERE broker_id = ? AND kind IN ('privacy_email', 'dpo_email') "
+                            "ORDER BY id", (broker_id,)).fetchall():
+        value = f"{local}@{domain}" if row[1] not in seen else f"{local}-{int(row[0])}@{domain}"
+        seen.add(row[1])
+        conn.execute("UPDATE broker_contacts SET value = ? WHERE id = ?", (value, int(row[0])))
+
+
+#: FIX175 (U1, U2): two events the weighted draw never makes: a mid-sequence ``dead_done`` (R29) and a mailbox that answers
+#: 550.  They are added after the draw from a separate stream, so the drawn events of every seed do not change; the played
+#: sequence does change for the seeds that get one (about 44 %, 1 - 0.75 ** 2).  R32 (F5): the seeds of ``LONG_TIER_SEEDS``
+#: get none, so that they replay the path they were kept for.
+LATE_KINDS = ("dead_done", "mailbox_reject")
+LATE_SHARE = 0.25
+
+
+def _late_events(seed: int, events: list) -> list:
+    """FIX175: returns *events* with two possible insertions, each in about one sequence in four: a ``("dead_done",)``
+    right after a random run_real, and a ``("mailbox_reject", index)`` right before a random run_real.  It draws only
+    from ``random.Random(seed * 7919 + 30)``, never from the main stream.  It inserts and replaces nothing, so removing
+    the LATE_KINDS gives the old events back.  The result may be 2 events longer than ``max_steps + 2``."""
+    rng2 = random.Random(seed * 7919 + 30)
+    events = list(events)
+    runs = [i for i, event in enumerate(events) if event[0] == "run_real"]
+    if runs and rng2.random() < LATE_SHARE:
+        events.insert(rng2.choice(runs) + 1, ("dead_done",))
+    runs = [i for i, event in enumerate(events) if event[0] == "run_real"]
+    if runs and rng2.random() < LATE_SHARE:
+        indexes = [event[1] for event in events if event[0] in _INDEX_ONLY]
+        index = rng2.choice(indexes) if indexes else rng2.randrange(3)
+        events.insert(rng2.choice(runs), ("mailbox_reject", index))
+    return events
+
+
+def generate(seed: int, max_steps: int = DEFAULT_MAX_STEPS, round14: bool = False, round16: bool = False,
+             round17: bool = False, round18: bool = False, round19: bool = False) -> dict:
     """One random sequence: ``{"seed", "brokers", "events"}``; every choice is stored in the event.
 
     With *round14* (FIX91) a share of the sequences starts from ``ROUND14_STATES``, the tail may hold the
@@ -1148,7 +1956,13 @@ def generate(seed: int, max_steps: int = DEFAULT_MAX_STEPS, round14: bool = Fals
     the stream of choices, and so every sequence, is the same as before.  With *round16* (FIX107, and *round14*) the
     start pool also holds ``ROUND16_STATES`` (twice each) and the sequence carries ``"round16_paths": True`` and
     ``"check16": True``, so that its runner reads the round-16 paths and judges I24 and the widened twin (FIX111); the
-    chain check I25 stays with ``ROUND16_FINDINGS`` (``"round16"``).
+    chain check I25 stays with ``ROUND16_FINDINGS`` (``"round16"``).  With *round17* (FIX112, and *round16*) the start
+    pool also holds ``ROUND17_STATES`` (once each) and the sequence carries ``"round17_paths": True`` (its runner reads the
+    paths of ``KEY_PATHS17``) and ``"round17": True`` (FIX116: its runner judges I26, I27 and the twin over every silence pack).
+    With *round18* (FIX118, and *round17*) the start pool also holds ``ROUND18_STATES`` (once each) and the sequence carries
+    ``"round18_paths": True`` (its runner reads the paths of ``KEY_PATHS18``) and ``"round18": True`` (FIX122: its runner
+    judges I28 too).  With *round19* (FIX126, and *round18*) the start pool also holds ``ROUND19_STATES`` (once each) and the
+    sequence carries ``"round19_paths": True`` (its runner reads the paths of ``KEY_PATHS19``); without it nothing changes.
     """
     rng = random.Random(seed)
     extra = ROUND14_WEIGHTS if round14 else ()
@@ -1157,8 +1971,23 @@ def generate(seed: int, max_steps: int = DEFAULT_MAX_STEPS, round14: bool = Fals
     seeded = False if started14 else rng.random() < SEEDED_SHARE
     if started14:
         states = dict(ROUND14_STATES, **ROUND16_STATES) if round16 else ROUND14_STATES
-        name = rng.choice(sorted(ROUND14_STATES) + sorted(ROUND14_DOUBLED)
-                          + (sorted(ROUND16_STATES) * 2 if round16 else []))
+        if round16 and round17:
+            states = dict(states, **ROUND17_STATES)
+        if round16 and round17 and round18:
+            states = dict(states, **ROUND18_STATES)
+        if round19:
+            states = dict(states, **ROUND19_STATES, **ROUND20_STATES)
+        pool = (sorted(ROUND14_STATES) + sorted(ROUND14_DOUBLED)
+                + (sorted(ROUND16_STATES) * 2 if round16 else [])
+                # FIX112: the three round-17 starts dilute the pool; ``gate_cancellation`` (the state fewest
+                # starts reach, 2% at best) is drawn once more so that it stays above ``MIN_REACH``
+                + (sorted(ROUND17_STATES) + ["gate_cancelled"] * 2 if round16 and round17 else [])
+                + (sorted(ROUND18_STATES) if round16 and round17 and round18 else [])
+                + (sorted(ROUND19_STATES) if round19 else []))  # FIX126: once each
+        if round19:  # FIX131: the pool keeps its length, so no other draw moves: the round-20 start takes the place of the
+            # last ``gate_cancelled`` draw
+            pool[len(pool) - 1 - pool[::-1].index("gate_cancelled")] = sorted(ROUND20_STATES)[0]
+        name = rng.choice(pool)
         prefix, draft, lead = states[name]
         later = [slug for slug in sorted(BROKERS) if BROKERS[slug] > BROKERS[lead]]
         chosen = [lead] + rng.sample(later, min(len(later), rng.randint(0, 1)))
@@ -1253,12 +2082,22 @@ def generate(seed: int, max_steps: int = DEFAULT_MAX_STEPS, round14: bool = Fals
             events.append((kind,))
     # the extra events a step adds can run past the target; a prefix of a sequence is a sequence
     seq = {"seed": seed, "brokers": chosen, "events": events[:max_steps + 2], "draft": draft}
+    if seed not in LONG_TIER_SEEDS:  # R32 (F5): a long-tier seed replays the path it was kept for
+        seq["events"] = _late_events(seed, seq["events"])  # FIX175: from a stream of its own: the drawn events do not change
     if round14:
         seq["round14"] = True
         seq["round15"] = True  # FIX106: the strict random tier judges I20 to I23 and the twin whose letters differ
         if round16:
             seq["round16_paths"] = True
             seq["check16"] = True  # FIX111: I24 and the twin over every substantive class join the random tier
+            if round17:
+                seq["round17_paths"] = True
+                seq["round17"] = True  # FIX116: I26, I27 and the twin over every silence pack join the random tier
+                if round18:
+                    seq["round18_paths"] = True  # FIX118: its runner reads the paths of KEY_PATHS18
+                    seq["round18"] = True  # FIX122: I28 joins the random tier
+                    if round19:
+                        seq["round19_paths"] = True  # FIX126: its runner reads the paths of KEY_PATHS19
     return seq
 
 
@@ -1328,6 +2167,10 @@ class Violation(Exception):
         self.invariant, self.step, self.detail = invariant, step, detail
 
 
+class SequenceEnd(Exception):
+    """R31 (part 3.4): the sequence ends here with no violation: the product stopped itself, rightly (``Runner._bounce_stop``)."""
+
+
 def _line_outcome(line: str, words: dict) -> str:
     """Which deadline outcome a sentence of the complaint text states (most specific first)."""
     for key in ("answered_late", "missed", "met", "extended", "open", "cancelled"):
@@ -1369,6 +2212,8 @@ class Runner:
         self.events = list(seq["events"]) + DRAIN
         self.every, self.last = every, len(self.events) - 1
         self.reach_at = len(seq["events"]) - 1  # the last step before the time drain
+        self.ended_at = None  # R31 (part 3.4): the step a right bounce-rate stop ended the sequence at
+        self.stop_pending = None  # R32 (F4): the step whose run stopped rightly; its checks run, then the sequence ends
         self.tried: dict[str, int] = {}
         self.refused: dict[str, int] = {}
         self.pack_day: dict[str, _dt.date] = {}
@@ -1406,6 +2251,27 @@ class Runner:
         self.round16 = bool(seq.get("round16"))
         self.check16 = self.round16 or bool(seq.get("check16"))  # FIX111: I24 and the release read; I25 needs round16
         self.paths16 = self.round16 or bool(seq.get("round16_paths"))
+        # FIX112 (round 17): I26 and I27, asked for by the fixed sequences of ROUND17_FINDINGS and (FIX116) by every
+        # ``generate(round17=True)`` sequence; ``round17_paths`` reads the paths of KEY_PATHS17
+        self.round17 = bool(seq.get("round17"))
+        self.paths17 = self.round17 or bool(seq.get("round17_paths"))
+        # FIX118 (round 18): I28, asked for by the fixed sequences of ROUND18_FINDINGS and (FIX122) by every
+        # ``generate(round18=True)`` sequence; ``round18_paths`` reads KEY_PATHS18
+        self.round18 = bool(seq.get("round18"))
+        self.paths18 = self.round18 or bool(seq.get("round18_paths"))
+        self.paths19 = bool(seq.get("round19_paths"))  # FIX126: KEY_PATHS19
+        # FIX126 (round 19, flipped in FIX129): I29 (``check_i29b``) and a refused ``unknown_confirm`` is a finding;
+        # asked only by the fixed sequences of ROUND19_FINDINGS and the cells of ``round19_cells``, never by a random one
+        self.round19 = bool(seq.get("round19"))
+        # FIX131 (round 20, FLIP-IN-FIX132): I31, asked only by the fixed sequences of ROUND20_FINDINGS, never by a random one
+        self.round20 = bool(seq.get("round20"))
+        self.missed_rows: set[int] = set()  # the response rows read ``missed`` at an earlier step (I31)
+        self.step_now = 0
+        # ``only`` (a table cell of ``round19_cells``): the one invariant the sequence is judged by; a violation of another one
+        # is kept in ``ignored`` and the run goes on (the cell asks one question, not every question the model has)
+        self.only = seq.get("only")
+        self.ignored: list[str] = []
+        self.reminder_chain: dict[str, tuple] = {}  # reminder ref -> (chain, the chain's response date when it was first read)
         self.released: set[str] = set()  # case refs of a release that the next real run has not yet sent (I21 through the send)
         self.filed_sent: dict[str, set] = {}  # case ref -> the requests that had left when the person filed (I15)
         self.filed_outside: dict[str, str] = {}  # case ref -> pack the person filed with the authority, not yet recorded
@@ -1532,6 +2398,7 @@ class Runner:
 
     def _apply(self, event: tuple, step: int) -> None:
         kind = event[0]
+        self.step_now = step
         link = event[3] if len(event) > 3 else "linked"
         if kind == "enable_all":
             self._enable_all()
@@ -1550,6 +2417,10 @@ class Runner:
             self._reply(event[1], event[2], "reminder", link)
         elif kind == "reply_readdress":
             self._reply(event[1], event[2], "readdress", link)
+        elif kind == "reply_letter":  # FIX126: a reply threaded on the first sent letter of any kind
+            self._reply(event[1], event[2], event[4], link)
+        elif kind == "reclassify":  # FIX126: the person corrects the class of the case's newest classified reply
+            self._reclassify(event[1], event[2], event[3] if len(event) > 3 else None)
         elif kind == "hard_bounce":
             self._reply(event[1], "bounce")
         elif kind == "new_address":
@@ -1561,11 +2432,17 @@ class Runner:
         elif kind == "unknown_confirm":
             self._task_outcome("unknown_outcome", event[1], event[2])
         elif kind == "tasks_letter":
-            self._tasks_letter(event[1])
+            self._tasks_letter(event[1], *event[2:3])
+        elif kind == "dead_done":
+            self._dead_done()
         elif kind == "send_unknown":
             self._send_unknown(event[1])
+        elif kind == "interrupt":  # FIX126: the run died after the letter was handed to the mailbox
+            self._interrupt(event[1], event[2])
         elif kind == "mailbox_down":
             self._mailbox_down(event[1])
+        elif kind == "mailbox_reject":  # FIX175 (U2): the broker's mailbox now answers 550
+            self._mailbox_reject(event[1])
         elif kind == "review":
             self._review(event[1], event[2])
         elif kind == "scope":
@@ -1588,9 +2465,17 @@ class Runner:
     def _excuse(self, conn, ref: str, slug: str = "") -> None:
         """The person's own act (``cases cancel-pending``, a broker taken out of scope) explains the silence of
         *ref* (I5, I11, I12).  A round-14 run keeps it only until something new reaches the case (a reply) or the
-        broker is back in scope; a plain run keeps it for good, as before FIX91b."""
+        broker is back in scope; a plain run keeps it for good, as before FIX91b.  FIX175: a scope excuse (slug set)
+        never overwrites a live cancel-pending excuse (slug "", nothing new since): that excuse ends only with a reply.
+        It does not end when the broker is back in scope (``_scope``, ``_enable_all``), because those two drop only
+        entries whose slug is set.  A stale cancel-pending excuse (a reply came) is replaced, so a scope excuse alone
+        still works."""
         self.person_silenced.add(ref)
-        self.excuses[ref] = (self._inbound(conn, ref), slug)
+        seen = self._inbound(conn, ref)
+        old = self.excuses.get(ref)
+        if slug and old is not None and old[1] == "" and old[0] == seen:
+            return  # FIX175: keep the person's cancel-pending excuse (seed 20190, I11)
+        self.excuses[ref] = (seen, slug)
 
     def _excused(self, conn) -> set:
         if not self.round14:
@@ -1620,8 +2505,8 @@ class Runner:
             out = conn.execute(
                 "SELECT m.message_id_hdr FROM messages m JOIN requests r ON r.id = m.request_id "
                 "WHERE m.direction = 'out' AND m.dry_run = 0 AND r.case_id = ? AND r.kind = ? "
-                "AND r.sent_at IS NOT NULL AND r.state = 'sent' "
-                "ORDER BY m.id LIMIT 1", (case["id"], request_kind)).fetchone()
+                "AND ((r.sent_at IS NOT NULL AND r.state = 'sent') OR r.state = 'send_unknown') "  # FIX126: an interrupted letter
+                "ORDER BY m.id LIMIT 1", (case["id"], request_kind)).fetchone()  # left too, when it has an out message
             domain = json.loads(conn.execute("SELECT domains_json FROM brokers WHERE id = ?",
                                              (case["broker_id"],)).fetchone()[0])[0]
         finally:
@@ -1659,6 +2544,27 @@ class Runner:
         finally:
             conn.close()
 
+    def _reclassify(self, pick: int, cls: str, was: str | None = None) -> None:
+        """``classify set`` (FIX126): the newest reply of the case that is not waiting for review gets the class *cls*; the
+        next real run applies the effect.  What the review task does for a reply waiting, done for one already counted.
+        With *was* (FIX131) the reply is the newest one that carries that class, whatever it is."""
+        conn = self._conn()
+        try:
+            case = self._case_at(conn, pick)
+            classes = SUBSTANTIVE if was is None else (was,)
+            row = None if case is None else conn.execute(
+                "SELECT id FROM messages WHERE direction = 'in' AND case_id = ? AND needs_review = 0 AND classification IN ("
+                + ", ".join("?" for _ in classes) + ") ORDER BY id DESC LIMIT 1", (case["id"], *classes)).fetchone()
+            if row is None:
+                return self._refused(None)
+            try:
+                with db.transaction(conn):
+                    classify.set_class(conn, int(row[0]), cls)
+            except BrError as exc:
+                self._refused(exc)
+        finally:
+            conn.close()
+
     def _task_outcome(self, kind: str, pick: int, outcome: str) -> None:
         """``tasks done`` on an open task of *kind* (I10 watches what it resumes, in check_state)."""
         conn = self._conn()
@@ -1671,6 +2577,10 @@ class Runner:
             try:
                 tasks.done(conn, int(task["id"]), outcome=outcome, today=self.day)
             except BrError as exc:
+                if self.round19 and kind == "unknown_outcome" and outcome in ("was_sent", "not_sent"):
+                    # FIX126: the person's answer to an open unknown_outcome task is always legal (I29)
+                    raise Violation("I29", self.step_now, f"tasks done --outcome {outcome} on the open unknown_outcome "
+                                    f"task {task['id']} was refused: {exc}")
                 self._refused(exc)
         finally:
             conn.close()
@@ -1702,7 +2612,25 @@ class Runner:
             raise Violation("I10", step, f"deadline(s) {bad} resumed by a more_info task that "
                             "is older than their pause")
 
-    def _tasks_letter(self, index: int) -> None:
+    def _dead_done(self) -> None:
+        """``tasks done`` on every open dead_address task of a refused letter (its payload has request_ref; R29, T3).
+        The product may refuse it while the letter is stuck: that is legal, not R5, and not a refusal R1 counts.
+        R30: also an event of the random tier (FIX175).  It does NOT judge a refusal: whether the product should have refused
+        (U1) is covered by the unit tests and the mutants of FIX172, not by a model rule."""
+        conn = self._conn()
+        try:
+            rows = [row for row in conn.execute("SELECT id, payload_json FROM human_tasks WHERE kind = 'dead_address' "
+                                                "AND status = 'open' ORDER BY id")
+                    if "request_ref" in json.loads(row["payload_json"] or "{}")]
+            for row in rows:
+                try:
+                    tasks.done(conn, int(row["id"]), outcome="address fixed", today=self.day)
+                except BrError:
+                    pass
+        finally:
+            conn.close()
+
+    def _tasks_letter(self, index: int, letter_kind: str = "objection_dm") -> None:
         conn = self._conn()
         try:
             case = self._case_at(conn, index)
@@ -1712,7 +2640,7 @@ class Runner:
             if row is None:
                 return self._refused(None)
             try:
-                tasks.letter(conn, int(row[0]), "objection_dm")
+                tasks.letter(conn, int(row[0]), letter_kind)
             except BrError as exc:
                 self._refused(exc)
         finally:
@@ -1739,6 +2667,26 @@ class Runner:
         finally:
             conn.close()
 
+    def _interrupt(self, index: int, letter_kind: str) -> None:
+        """FIX126: a SENT letter of *letter_kind* turned send_unknown, as a run killed between the SMTP hand-over and the
+        write of its state leaves it: no ``sent_at``, an open ``unknown_outcome`` task whose ``claim_time`` is the send."""
+        conn = self._conn()
+        try:
+            case = self._case_at(conn, index)
+            row = None if case is None else conn.execute(
+                "SELECT * FROM requests WHERE case_id = ? AND kind = ? AND state = 'sent' AND sent_at IS NOT NULL "
+                "ORDER BY id DESC LIMIT 1", (case["id"], letter_kind)).fetchone()
+            if row is None:
+                return self._refused(None)
+            conn.execute("UPDATE requests SET state = 'send_unknown', state_reason = 'interrupted run', sent_at = NULL, "
+                         "receipt_date = NULL, updated_at = ? WHERE id = ?", (util.utcnow_iso(), row["id"]))
+            tasks.open_task(conn, "unknown_outcome", case_id=int(case["id"]), broker_id=str(case["broker_id"]),
+                            key=str(row["ref"]), payload={"request_ref": row["ref"], "claim_time": row["sent_at"],
+                                                          "reason": "interrupted run"})
+            conn.commit()
+        finally:
+            conn.close()
+
     def _mailbox_down(self, index: int) -> None:
         """The broker's mailbox now answers 451 (a tempfail): what a later letter to it meets."""
         conn = self._conn()
@@ -1746,8 +2694,21 @@ class Runner:
             case = self._case_at(conn, index)
             if case is None:
                 return self._refused(None)
-            conn.execute("UPDATE broker_contacts SET value = ? WHERE broker_id = ? AND kind IN ('privacy_email', 'dpo_email')",
-                         ("privacy-tempfail@" + BROKER_DOMAIN["tempfail"], case["broker_id"]))
+            _set_mailboxes(conn, case["broker_id"], "privacy-tempfail", BROKER_DOMAIN["tempfail"])
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _mailbox_reject(self, index: int) -> None:
+        """FIX175 (U2): the broker's mailbox now answers 550 (FakeSMTP refuses a local part containing "bounce").
+        A later letter to it bounces for good."""
+        conn = self._conn()
+        try:
+            case = self._case_at(conn, index)
+            if case is None:
+                return self._refused(None)
+            slug = next(name for name, broker_id in BROKERS.items() if broker_id == case["broker_id"])
+            _set_mailboxes(conn, case["broker_id"], "bounce", BROKER_DOMAIN[slug])
             conn.commit()
         finally:
             conn.close()
@@ -1920,18 +2881,36 @@ class Runner:
         code, data, _report = routine._execute(send=real, offline=True)
         if self.round14:  # FIX91b: a run's exit code and step errors are not thrown away
             bad = run_failures(code, data)
+            others = bad
             if bad:
-                raise Violation("R5", step, "the run did not finish cleanly: " + "; ".join(bad))
+                if self._bounce_stop():
+                    # R31 (part 3.4): heal.auto_pause stopped the program, rightly.  R32 (F4): only the paused exit is excused,
+                    # and the checks of this step still run; ``execute`` ends the sequence after them (only a person resumes)
+                    others = [item for item in bad if item not in PAUSED_EXIT]
+                    if not others:
+                        self.stop_pending = step
+                if others:
+                    raise Violation("R5", step, "the run did not finish cleanly: " + "; ".join(bad))
         conn = self._conn()
         try:
             if real:
-                refs = self._smtp_case_refs(mark)
+                if self.round19:
+                    self._check_i29b(conn, step)
+                    self._check_i30(conn, step)
+                if self.round20:
+                    self._check_i31(conn, step)
+                refs =self._smtp_case_refs(mark)
                 closed_now = {ref for ref, stage in self._stages(conn).items() if is_closed(stage)}
                 bad = check_i1(closed_before | closed_now, refs)
                 if bad:
                     raise Violation("I1", step, f"letter sent on closed case {bad}")
                 self._check_silence_letters(conn, before_sent, step)
                 self._check_release_sent(conn, step)
+                if self.round17:
+                    self._check_i26(conn, step)
+                    self._check_i27(conn, step)
+                if self.round18:
+                    self._check_i28(conn, step)
             else:
                 refs = []
                 for name in sorted(self._outbox() - outbox_before):
@@ -1948,6 +2927,46 @@ class Runner:
                         raise Violation("I7", step, "a dry run changed " + ", ".join(changed[:8]))
         finally:
             conn.close()
+
+    _BOUNCE_REASON = re.compile(r"bounce rate [0-9]+\.[0-9]+ over limit [0-9]+\.[0-9]+")
+
+    def _bounce_stop(self) -> bool:
+        """R31 (part 3.4): is the stop of this run the bounce-rate stop of ``heal.auto_pause``, and right?
+
+        Both must hold: the first line of the stop file (``paths.KILL_NAME``) is the reason auto_pause writes, and the model's
+        own count says the rate is over the limit: the latest ``heal.PAUSE_WINDOW`` letters in state sent or bounced (newest
+        ``updated_at`` first, then id; only those after the ``last_resume`` file), at least ``heal.PAUSE_MIN_SENDS`` of them,
+        bounced ones over ``pause_if_bounce_rate_over`` of the safety file.  Any other stop (the mailer's own, a stop file
+        written by hand, a rate the rows do not bear out) is not excused and stays R5."""
+        try:
+            first = (self.home / paths.KILL_NAME).read_text(encoding="utf-8").splitlines()[0].strip()
+        except (OSError, IndexError):
+            return False
+        if not self._BOUNCE_REASON.fullmatch(first):
+            return False
+        try:
+            since = heal._parse((self.home / "last_resume").read_text(encoding="utf-8").splitlines()[0])
+        except (OSError, IndexError):
+            since = None
+        conn = self._conn()
+        try:
+            rows = conn.execute("SELECT state, updated_at FROM requests WHERE state IN ('sent', 'bounced') "
+                                "ORDER BY updated_at DESC, id DESC").fetchall()
+        finally:
+            conn.close()
+        window = []
+        for row in rows:
+            if since is not None:
+                when = heal._parse(row["updated_at"])
+                if when is None or when <= since:
+                    continue
+            window.append(row)
+            if len(window) == heal.PAUSE_WINDOW:
+                break
+        if len(window) < heal.PAUSE_MIN_SENDS:
+            return False
+        limit = float(safety.load_safety()["pause_if_bounce_rate_over"])
+        return sum(1 for row in window if row["state"] == "bounced") / len(window) > limit
 
     def _snapshot(self) -> dict:
         """Every row of every table and every file, except the documented dry outputs (I7)."""
@@ -2019,21 +3038,35 @@ class Runner:
             case = conn.execute("SELECT id, stage FROM cases WHERE ref = ?", (ref,)).fetchone()
             if case is None or is_closed(str(case["stage"])):
                 continue
-            bad = check_i21([str(r[0]) for r in conn.execute(
-                "SELECT CASE WHEN state = 'failed' AND state_reason LIKE 'tempfail%' AND attempts < 3 THEN 'planned' "
-                "ELSE state END FROM requests WHERE case_id = ? AND kind = 'erasure_objection'",  # a retry still waits
-                (int(case["id"]),))])
+            # R31 (part 3.3): a released letter the mail server rejected (bounced, reason smtp 5xx) with a dead_address task keyed on
+            # THAT letter (mailer.py) went to the broker and was refused there: the release did its work, the person has the task.
+            # Only that exact state is read as sent; a bounce by mail, a 4xx, or a rejected letter with no task of its own stays I21.
+            keyed = {str(r[0]) for r in conn.execute("SELECT task_key FROM human_tasks WHERE case_id = ? AND "
+                                                     "kind = 'dead_address'", (int(case["id"]),))}
+            bad = check_i21([
+                "sent" if (str(r["state"]) == "bounced" and str(r["state_reason"] or "").startswith("smtp 5")
+                           and str(r["ref"]) in keyed) else str(r["live"])
+                for r in conn.execute(
+                    "SELECT ref, state, state_reason, CASE WHEN state = 'failed' AND state_reason LIKE 'tempfail%' AND attempts < 3 "
+                    "THEN 'planned' ELSE state END AS live FROM requests WHERE case_id = ? AND kind = 'erasure_objection'",
+                    (int(case["id"]),))])  # a retry still waits
             if bad:
                 raise Violation("I21", step, f"the run after the release on {ref}: " + "; ".join(bad))
 
     @staticmethod
     def _chain_response_rows(conn, case_id: int, ref: str) -> list:
-        """The live response rows (statutory and extended) of every access or readdress letter in the chain of *ref*."""
+        """The live response rows (statutory and extended) of every access or readdress letter in the chain of *ref*.
+
+        Round 27 (Q6, D2): the erasure letter and a letter by hand are each their own request, as in ``_check_i26``: the walk of
+        ``parent_ref`` ends at them, and their own response date is the date of their own chain (a reminder of the erasure letter is
+        not read against the access chain's date)."""
         rows = conn.execute("SELECT * FROM requests WHERE case_id = ?", (case_id,)).fetchall()
-        parents = {str(r["ref"]): str(r["parent_ref"] or "") for r in rows}
+        hand = {str(r["ref"]) for r in rows if r["kind"] in ("objection_dm", "erasure_objection")}
+        parents = {str(r["ref"]): ("" if str(r["ref"]) in hand else str(r["parent_ref"] or "")) for r in rows}
         root = chain_root(parents, ref)
         ids = [int(r["id"]) for r in rows
-               if r["kind"] in ("access", "readdress") and chain_root(parents, str(r["ref"])) == root]
+               if r["kind"] in ("access", "readdress", "erasure_objection", "objection_dm")
+               and chain_root(parents, str(r["ref"])) == root]
         if not ids:
             return []
         return conn.execute(
@@ -2092,8 +3125,10 @@ class Runner:
             if step >= self.last:
                 if self.round14:  # the code paths of rounds 13 and 14 are read at the end, the drain included
                     self.reached = self.reached | self._paths(conn)
-                self._check_i11(conn, step)
-                self._check_i12(conn, step)
+                if self.stop_pending is None:  # R32 (F4): I11 and I12 judge a drained home (every open case has an outcome, the
+                    # owed erasure letter left); a home the bounce-rate stop paused is never drained, so they are not judged on it
+                    self._check_i11(conn, step)
+                    self._check_i12(conn, step)
         finally:
             conn.close()
 
@@ -2139,7 +3174,7 @@ class Runner:
         letters, cases = [], []
         for case in self._cases(conn):
             rows = conn.execute(
-                "SELECT ref, kind, parent_ref, sent_at, CASE WHEN state = 'failed' AND state_reason LIKE "
+                "SELECT ref, kind, parent_ref, sent_at, state_reason, CASE WHEN state = 'failed' AND state_reason LIKE "
                 "'tempfail%' AND attempts < 3 THEN 'planned' ELSE state END AS state "  # a retry still waits
                 "FROM requests WHERE case_id = ?", (case["id"],)).fetchall()
             parents = {str(r["ref"]): str(r["parent_ref"] or "") for r in rows}
@@ -2151,8 +3186,15 @@ class Runner:
             # exists, only I16's "planned or sent" list did not know the task).
             has_task = conn.execute("SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'dead_address' "
                                     "AND status = 'open'", (case["id"],)).fetchone() is not None
+            # R30 (FIX175): the same for a letter the mail server rejected (state bounced, reason smtp 5xx) when a dead_address
+            # task keyed on THAT letter exists, open, done or dismissed (mailer.py): I16 judges the label only, which stays
+            # erasure_queued (a known minor fault); silence is judged by I5 and I11, which are not touched
+            keyed = {str(r[0]) for r in conn.execute("SELECT task_key FROM human_tasks WHERE case_id = ? AND "
+                                                     "kind = 'dead_address'", (case["id"],))}
             cases.append({"ref": str(case["ref"]), "stage": str(case["stage"]), "erasure_states": [
-                "planned" if has_task and r["state"] == "failed" else str(r["state"])
+                "planned" if (has_task and r["state"] == "failed") or (
+                    r["state"] == "bounced" and str(r["state_reason"] or "").startswith("smtp 5")
+                    and str(r["ref"]) in keyed) else str(r["state"])
                 for r in rows if r["kind"] == "erasure_objection"],
                 "open_draft": conn.execute(
                     "SELECT 1 FROM human_tasks WHERE case_id = ? AND kind = 'erasure_draft' AND status = 'open'",
@@ -2170,6 +3212,8 @@ class Runner:
         items = []
         for case in self._cases(conn):
             cid = int(case["id"])
+            if str(case["ref"]) in getattr(self, "held", ()):
+                continue  # FIX141: a held case keeps what its earlier handling recorded; its rows are not read again
             access = conn.execute("SELECT * FROM requests WHERE case_id = ? AND kind = 'access' "
                                   "ORDER BY id LIMIT 1", (cid,)).fetchone()
             if access is None or not access["sent_at"]:
@@ -2215,7 +3259,181 @@ class Runner:
     def _paths(self, conn) -> set:
         """The code paths (``PATH_SQL``, and ``PATH_SQL16`` in a round-16 sequence) this sequence has passed through."""
         sql = dict(PATH_SQL, **PATH_SQL16) if self.paths16 else PATH_SQL
+        if self.paths17:
+            sql = dict(sql, **PATH_SQL17)
+        if self.paths18:
+            sql = dict(sql, **PATH_SQL18)
+        if self.paths19:
+            sql = dict(sql, **PATH_SQL19, **PATH_SQL20)
         return {key for key, text in sql.items() if conn.execute(text).fetchone() is not None}
+
+    def _check_i26(self, conn, step: int) -> None:
+        """I26 (FIX112): read after a real run, which is the send path.  A reminder's chain date is read once, when it is
+        first seen sent (a later extension moves the date for the NEXT reminder, not for this one); the model's own read:
+        the newest live response row of every letter in the chain, not the product's ``chain_current_response``."""
+        items = []
+        for case in self._cases(conn):
+            rows = conn.execute("SELECT * FROM requests WHERE case_id = ?", (int(case["id"]),)).fetchall()
+            parents = {str(r["ref"]): str(r["parent_ref"] or "") for r in rows}
+            for req in rows:
+                if req["kind"] != "reminder" or req["state"] != "sent" or not req["sent_at"]:
+                    continue
+                ref = str(req["ref"])
+                if ref not in self.reminder_chain:
+                    # FIX122 (round-18 D, seed 145): a letter by hand (objection_dm) is its own request with its own
+                    # response date, though it carries a parent_ref: it ends the walk, so its reminder and the reminder
+                    # of the access letter (the same date by the stand-still clock) are two chains, not one
+                    # FIX156 (round 26, D2): the erasure letter is its own request too (the owner's N1 ruling, as in v0.3.1): its
+                    # reminder and the reminder of an access letter whose date is close to it are two chains, not one
+                    hand = {str(r["ref"]) for r in rows if r["kind"] in ("objection_dm", "erasure_objection")}
+                    root = chain_root({k: ("" if k in hand else v) for k, v in parents.items()}, ref)
+                    # FIX118 (round-18 D): the walk of ``chain_root`` follows parent_ref through a letter by hand
+                    # (objection_dm) too, and that letter has its own response date; the date set left it out, so a
+                    # reminder of it was stamped with the erasure letter's older date (seed 917103).  And only the
+                    # letters that had left when the reminder did: a letter by hand sent in the same run AFTER the reminder
+                    # makes a date the reminder never chased
+                    ids = [int(r["id"]) for r in rows
+                           if r["kind"] in ("access", "readdress", "erasure_objection", "objection_dm")
+                           and chain_root({k: ("" if k in hand else v) for k, v in parents.items()}, str(r["ref"])) == root
+                           and (r["sent_at"] or "") != "" and str(r["sent_at"]) <= str(req["sent_at"])]
+                    dues = [d for d in (_local_day(r["due_date"]) for r in conn.execute(
+                        "SELECT due_date FROM deadlines WHERE kind IN ('statutory_response', 'extended_response') "
+                        f"AND status != 'cancelled' AND request_id IN ({', '.join('?' for _ in ids)})", ids))
+                        if d is not None]
+                    self.reminder_chain[ref] = (f"{case['ref']} from {root}", max(dues).isoformat() if dues else "none")
+                items.append({"chain": self.reminder_chain[ref][0], "date": self.reminder_chain[ref][1], "ref": ref})
+        bad = check_i26(items)
+        if bad:
+            raise Violation("I26", step, "; ".join(bad))
+
+    def _check_i27(self, conn, step: int) -> None:
+        """I27 (FIX112): read after a real run.  A reminder window that has ended and was answered by no reply on or before
+        its last day reads missed; the days are the model's own (``_reply_days``), not ``followup._substantive_replies``."""
+        windows = []
+        for case in self._cases(conn):
+            cid = int(case["id"])
+            for window in conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = 'reminder_window'",
+                                       (cid,)).fetchall():
+                due = _local_day(window["due_date"])
+                reminder = conn.execute("SELECT * FROM requests WHERE id = ?", (window["request_id"],)).fetchone()
+                if due is None or due >= self.day or reminder is None or not reminder["parent_ref"]:
+                    continue
+                days = self._reply_days(conn, str(reminder["parent_ref"]))
+                windows.append({"case": case["ref"], "due": due, "status": str(window["status"]), "days": days})
+        bad = check_i27(windows)
+        if bad:
+            raise Violation("I27", step, "; ".join(bad))
+
+    def _check_i28(self, conn, step: int) -> None:
+        """I28 (FIX118): read after a real run.  The model's own read of a chain: its letters follow ``parent_ref`` up to the
+        first letter (``chain_root``); the dates are the response rows of the access, readdress, erasure and by-hand letters
+        of it that are not cancelled, the windows are those of its reminders."""
+        held = set()
+        for marker in conn.execute("SELECT key FROM meta WHERE key LIKE ?", (followup._HELD_REMINDER_PREFIX + "%",)):
+            tail = str(marker["key"])[len(followup._HELD_REMINDER_PREFIX):]
+            row = conn.execute("SELECT case_id FROM deadlines WHERE id = ?", (int(tail) if tail.isdigit() else -1,)).fetchone()
+            if row is not None:
+                held.add(int(row[0]))
+        excused = self._excused(conn)
+        chains = []
+        for case in self._cases(conn):
+            cid = int(case["id"])
+            if (is_closed(str(case["stage"])) or case["paused_at"] is not None or str(case["ref"]) in excused
+                    or cid in held or self._has_live_task(conn, case)
+                    or conn.execute("SELECT 1 FROM requests WHERE case_id = ? AND (state IN (?, ?, ?, ?) OR "
+                                    "(state = 'failed' AND state_reason LIKE 'tempfail%' AND attempts < 3))",
+                                    (cid, *PENDING)).fetchone()):
+                continue
+            rows = conn.execute("SELECT * FROM requests WHERE case_id = ?", (cid,)).fetchall()
+            parents = {str(r["ref"]): str(r["parent_ref"] or "") for r in rows}
+            packs = conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND status != 'withdrawn'", (cid,)).fetchall()
+            by_root: dict[str, list] = {}
+            for req in rows:
+                by_root.setdefault(chain_root(parents, str(req["ref"])), []).append(req)
+            for root, members in sorted(by_root.items()):
+                dated = [int(r["id"]) for r in members if r["kind"] in ("access", "readdress", "erasure_objection", "objection_dm")]
+                reminders = [r for r in members if r["kind"] == "reminder"]
+                if not dated:
+                    continue
+                marks = ", ".join("?" for _ in dated)
+                dates = conn.execute(
+                    "SELECT due_date, status FROM deadlines WHERE kind IN ('statutory_response', 'extended_response') "
+                    f"AND status != 'cancelled' AND request_id IN ({marks})", dated).fetchall()
+                newest = max((_local_day(d["due_date"]) for d in dates if _local_day(d["due_date"]) is not None),
+                             default=None)
+                windows = [str(w["status"]) for r in reminders for w in conn.execute(
+                    "SELECT status FROM deadlines WHERE kind = 'reminder_window' AND request_id = ?", (int(r["id"]),))]
+                reminded = newest is not None and any(
+                    r["sent_at"] and _local_day(r["sent_at"]) is not None and _local_day(r["sent_at"]) >= newest
+                    for r in reminders)
+                chains.append({"case": case["ref"], "chain": root, "dates": [str(d["status"]) for d in dates],
+                               "windows": windows, "reminded": reminded, "packs": len(packs)})
+        bad = check_i28(chains)
+        if bad:
+            raise Violation("I28", step, "; ".join(bad))
+
+    def _check_i29b(self, conn, step: int) -> None:
+        """I29 (FIX126, item 2): a letter that may have left (an open ``unknown_outcome`` task, or a reply threaded on it) is
+        never cancelled, and one a reply was threaded on has its ``sent_at``."""
+        letters = []
+        for case in self._cases(conn):
+            if is_closed(str(case["stage"])):
+                continue
+            cid = int(case["id"])
+            proved = {int(m["request_id"]) for m in conn.execute(
+                "SELECT request_id FROM messages WHERE direction = 'in' AND case_id = ? AND needs_review = 0 "
+                "AND request_id IS NOT NULL AND classification != 'bounce'", (cid,))}
+            unknown = set()
+            for t in conn.execute("SELECT payload_json FROM human_tasks WHERE case_id = ? AND kind = 'unknown_outcome' "
+                                  "AND status = 'open'", (cid,)):
+                unknown.add(str(json.loads(t[0] or "{}").get("request_ref")))
+            for letter in conn.execute("SELECT * FROM requests WHERE case_id = ?", (cid,)).fetchall():
+                ref = str(letter["ref"])
+                if letter["kind"] in ("readdress", "reminder"):
+                    letters.append({"ref": ref, "sent": letter["sent_at"] is not None, "state": str(letter["state"]),
+                                    "open_unknown": ref in unknown,
+                                    "proved": letter["kind"] == "readdress" and int(letter["id"]) in proved})
+        bad = check_i29b(letters)
+        if bad:
+            raise Violation("I29", step, "; ".join(bad))
+
+    def _check_i31(self, conn, step: int) -> None:
+        """I31 (FIX131): every response row of an open case, its stored status against the product's one outcome function."""
+        items = []
+        for case in self._cases(conn):
+            if is_closed(str(case["stage"])) or str(case["ref"]) in getattr(self, "held", ()):
+                continue  # FIX141: a held case keeps the rows it had at the correction (H2 judges them), none is read again
+            for row in conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND status IN ('met', 'open', 'missed') "
+                                    "AND kind IN (?, ?, 'reminder_window') ORDER BY id",  # FIX135: the window row too
+                                    (int(case["id"]), *RESPONSE_KINDS)):
+                items.append({"case": case["ref"], "row": int(row["id"]), "due": row["due_date"], "stored": row["status"],
+                              "outcome": followup.deadline_outcome(conn, row)[0],
+                              "was_missed": int(row["id"]) in self.missed_rows})
+                if row["status"] == "missed":
+                    self.missed_rows.add(int(row["id"]))
+        bad = check_i31(items)
+        if bad:
+            raise Violation("I31", step, "; ".join(bad))
+
+    def _check_i30(self, conn, step: int) -> None:
+        """I30 (FIX126): the withdrawn ``silence_erasure`` packs of the open cases, against the replies that came after the
+        first erasure letter left (``check_i30``)."""
+        packs = []
+        for case in self._cases(conn):
+            if is_closed(str(case["stage"])):
+                continue
+            cid = int(case["id"])
+            first = conn.execute("SELECT MIN(sent_at) FROM requests WHERE case_id = ? AND kind = 'erasure_objection' "
+                                 "AND sent_at IS NOT NULL", (cid,)).fetchone()[0]
+            for pack in conn.execute("SELECT reason FROM complaints WHERE case_id = ? AND reason = 'silence_erasure' "
+                                     "AND status = 'closed'", (cid,)):
+                packs.append({"case": case["ref"], "reason": pack["reason"], "first_sent": first, "replies": [
+                    str(m[0]) for m in conn.execute(
+                        "SELECT received_at FROM messages WHERE direction = 'in' AND case_id = ? AND needs_review = 0 "
+                        "AND classification IN (?, ?, ?)", (cid, *CASE_WIDE))]})
+        bad = check_i30(packs)
+        if bad:
+            raise Violation("I30", step, "; ".join(bad))
 
     def _check_i24(self, conn, step: int) -> None:
         """I24 (FIX107): read after a run, which is when the send gate has looked at the erasure letter.  The ground is
@@ -2417,12 +3635,39 @@ class Runner:
                 raise Violation(bad[0][0], step, f"{pack.name}: {bad[0][1]}")
 
     @staticmethod
-    def _reply_days(conn, ref: str) -> list:
+    def _follow_up_family(conn, row) -> set:
+        """Ids of the request chain *row* belongs to: its first letter and every follow-up of it (a reminder, an ID-wall
+        reply, a readdress letter, however deep); the model's own walk, as the product's ``_chain_root`` (FIX125)."""
+        kinds = ("reminder", "id_wall_reply", "readdress")
+        root, seen = row, set()
+        while root["kind"] in kinds and root["parent_ref"] and int(root["id"]) not in seen:
+            seen.add(int(root["id"]))
+            parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                                  (root["parent_ref"], root["case_id"])).fetchone()
+            if parent is None:
+                break
+            root = parent
+        family, refs = {int(root["id"])}, {str(root["ref"])}
+        grew = True
+        while grew:
+            grew = False
+            for r in conn.execute("SELECT id, ref, parent_ref FROM requests WHERE case_id = ? AND kind IN (?, ?, ?)",
+                                  (row["case_id"], *kinds)):
+                if str(r["parent_ref"]) in refs and int(r["id"]) not in family:
+                    family.add(int(r["id"]))
+                    refs.add(str(r["ref"]))
+                    grew = True
+        return family
+
+    @staticmethod
+    def _reply_days(conn, ref: str, family: bool = False) -> list:
         """The days of the reviewed substantive replies that answer request *ref*, by the model's own rule
         (FIX73, written without ``followup._substantive_replies``): a reply counts when it arrived strictly
         after the request was sent (the test clock stands still within a day, so a reply stamped at the
         same instant as the send is not an answer, F3) and it is linked to the request or to a reminder of
         it, or it is not linked to any request and came before the next request outside the chain went out.
+        With *family* a readdress letter repeats its parent's request and the product attributes a reply to the chain
+        root, so the chain is the first letter and all its follow-ups, not only the reminders.
         """
         row = conn.execute("SELECT * FROM requests WHERE ref = ?", (ref,)).fetchone()
         if row is None or not row["sent_at"]:
@@ -2431,6 +3676,13 @@ class Runner:
         chain = {int(row["id"])} | {int(r[0]) for r in conn.execute(
             "SELECT id FROM requests WHERE case_id = ? AND parent_ref = ? AND kind = 'reminder'",
             (row["case_id"], ref))}
+        if family:
+            chain = Runner._follow_up_family(conn, row)
+            # a readdress letter repeats the request: a reply from before it left, after the first letter, answers the
+            # chain and the pack says so (R20-A), so the reply is read from the first letter's send
+            sent = min([sent] + [str(r[0]) for r in conn.execute(
+                "SELECT sent_at FROM requests WHERE id IN (%s) AND sent_at IS NOT NULL" % ", ".join("?" for _ in chain),
+                tuple(chain))])
         until = next((str(r[0]) for r in conn.execute(
             "SELECT sent_at FROM requests WHERE case_id = ? AND sent_at > ? AND id NOT IN (%s) "
             "ORDER BY sent_at, id" % ", ".join("?" for _ in chain), (row["case_id"], sent, *chain))), None)
@@ -2492,7 +3744,7 @@ class Runner:
                                  f"the text says {said}: {line}"))
             request = conn.execute("SELECT id FROM requests WHERE ref = ?", (ref,)).fetchone()
             reply_in_time = request is not None and any(
-                day <= _dt.date.fromisoformat(date) for day in self._reply_days(conn, ref))
+                day <= _dt.date.fromisoformat(date) for day in self._reply_days(conn, ref, family=True))
             sentences.append({"ref": ref, "named": True, "said": said,
                               "reply_for_request": reply_in_time})
             if said in ("missed", "answered_late") and reply_in_time:
@@ -2524,10 +3776,22 @@ class Runner:
                     if probe is not None:
                         probe(self, step, event)
                     self.check_state(step)
+                    if self.stop_pending is not None:  # R32 (F4): the stop step was judged; the rest and the drain stay
+                        raise SequenceEnd(step)  # unplayed: only a person may run ``resume``
                 except Violation as found:
+                    if self.only and found.invariant not in (
+                            self.only if isinstance(self.only, (tuple, list, set, frozenset)) else (self.only,)):
+                        self.ignored.append(found.invariant)
+                        if self.stop_pending is None:
+                            continue
+                        self.ended_at = step  # R32 (F4): an ignored violation of the stop step still ends the sequence
+                        return None
                     if self.round14:
                         self._reach_at_stop(step)
                     return found
+                except SequenceEnd:
+                    self.ended_at = step  # R31 (part 3.4): the right bounce-rate stop ends the sequence, no violation
+                    return None
         finally:
             self._leave()
         return None
@@ -2569,7 +3833,9 @@ class Runner:
                 # review on arrival would not have (seeds 3003, 5055).  An extension notice answers nothing, it moves a
                 # date: the late run's SENT reminder keeps a window re-dated to the extended date plus the grace, and when
                 # that has ended the access silence is real (seed 57), so it is not compared.
-                self.commute = check_c1(keep_unexplained_by_letters(late), keep_unexplained_by_letters(early))
+                # FIX112 (R17-2): a round-17 sequence compares EVERY silence pack, the erasure one too (FIX116: all of them)
+                every = bool(seq.get("round17"))
+                self.commute = check_c1(keep_unexplained_by_letters(late, every), keep_unexplained_by_letters(early, every))
         if found is not None:
             return found
         return Violation("C1", twin[1], "; ".join(self.commute)) if self.commute else None
@@ -2624,10 +3890,191 @@ def _unsynced_connect():
     return original, connect
 
 
+def _round19_seq(item: dict, events=None, round20: bool = False) -> dict:
+    """The sequence dict of a ROUND19_FINDINGS item or table cell, judged by its own invariant alone (``only``; a tuple of
+    invariants for a cell of ``round21_cells``)."""
+    return {"seed": item["name"], "brokers": item.get("brokers", ["pt-people"]), "events": list(events or item["events"]),
+            "draft": item.get("draft", False), "round14": True, "round15": True, "round16": True, "round17": True,
+            "round18": True, "round19": True, "round20": round20, "same_second": item.get("same_second", False),
+            "only": item.get("invariant", "I29")}
+
+
+def judge_round19(runner, item: dict, round20: bool = False) -> dict:
+    """Run one ROUND19_FINDINGS item (FIX126, flipped in FIX129): ``{invariant, name, step, fires, detail, twin_differs}``.
+
+    It fires when its invariant does, or when the end state differs from the twin's (the same case with nothing wrong in it).
+    With *round20* (FIX131) it runs an item of ``ROUND20_FINDINGS``, which also judges I31."""
+    seen: dict = {}
+
+    def keep(into):
+        def probe(r, step, event):
+            if step == len(r.events) - 1:
+                conn = r._conn()
+                try:
+                    into.update(end_signature(conn))
+                finally:
+                    conn.close()
+        return probe
+    found = runner.execute(_round19_seq(item, None, round20), 1, keep(seen))
+    twin_differs, detail = False, "" if found is None else f"{found.invariant}: {found.detail}"
+    if item.get("twin_events"):
+        other: dict = {}
+        runner.execute(_round19_seq(item, item["twin_events"], round20), 1, keep(other))
+        mine, theirs = sorted(seen.values(), key=str), sorted(other.values(), key=str)
+        twin_differs = mine != theirs
+        if twin_differs and not detail:
+            detail = f"end state {mine} differs from the twin's {theirs}"
+    return {"invariant": item["invariant"], "name": item["name"], "step": None if found is None else found.step,
+            "fires": found is not None or twin_differs, "detail": detail, "twin_differs": twin_differs}
+
+
+def signature22(conn) -> list[dict]:
+    """FIX137: what each case ends in, for the twin compare of round 22: the response deadlines and windows (kind, date,
+    status), the incidents by kind, the packs (reason, status), the letters (kind, state, day sent) and the stage, one
+    dict per case.  An ``extended_response`` row ended by a corrected class (``cancelled``, FIX138) is left out: it is the
+    record of a notice that was none, and the twin never had it."""
+    out = []
+    for case in conn.execute("SELECT id, stage FROM cases ORDER BY id").fetchall():
+        cid = case["id"]
+        out.append({
+            "stage": str(case["stage"]),
+            "dl": sorted(f"{r['kind']} {str(r['due_date'])[:10]} {r['status']}" for r in conn.execute(
+                "SELECT kind, due_date, status FROM deadlines WHERE case_id = ? "
+                "AND NOT (kind = 'extended_response' AND status = 'cancelled')", (cid,))),
+            "inc": sorted(f"{r['kind']} x{r['n']}" for r in conn.execute(
+                "SELECT kind, COUNT(*) AS n FROM incidents WHERE case_id = ? GROUP BY kind", (cid,))),
+            "packs": sorted(f"{r['reason']} {r['status']}" for r in conn.execute(
+                "SELECT reason, status FROM complaints WHERE case_id = ?", (cid,))),
+            "letters": sorted(f"{r['kind']} {r['state']} {str(r['sent_at'] or '')[:10]}" for r in conn.execute(
+                "SELECT kind, state, sent_at FROM requests WHERE case_id = ?", (cid,)))})
+    return out
+
+
+def diff22(mine: list, theirs: list, keys=ROUND22_ALL_KEYS) -> list[str]:
+    """The differences between two ``signature22`` results, one line each (empty when the end states are equal)."""
+    if len(mine) != len(theirs):
+        return [f"{len(mine)} cases against the twin's {len(theirs)}"]
+    return [f"{key}: {a[key]} against the twin's {b[key]}" for a, b in zip(mine, theirs) for key in keys if a[key] != b[key]]
+
+
+@contextlib.contextmanager
+def _watch_cancels(seen: list):
+    """Collect, per real run, the refs of the letters its report says it cancelled (F3 of round 22)."""
+    real = routine._execute
+
+    def wrapped(*args, **kwargs):
+        result = real(*args, **kwargs)
+        seen.append(sorted(set(re.findall(r"cancelled (BR-[A-Z0-9]+-\d+)", json.dumps(result[1], default=str)))))
+        return result
+    routine._execute = wrapped
+    try:
+        yield
+    finally:
+        routine._execute = real
+
+
+def _first_dates22(conn) -> list:
+    """The due dates of the statutory rows of the first request that has any (the letter the reply answers)."""
+    row = conn.execute("SELECT request_id FROM deadlines WHERE kind = 'statutory_response' "
+                       "ORDER BY request_id LIMIT 1").fetchone()
+    return [] if row is None else sorted(str(r[0])[:10] for r in conn.execute(
+        "SELECT due_date FROM deadlines WHERE kind = 'statutory_response' AND request_id = ?", (row[0],)))
+
+
+def judge_round22(runner, item: dict, keys=ROUND22_ALL_KEYS, explain: bool = False) -> dict:
+    """Run one ROUND22_FINDINGS item or sweep cell (FIX137): ``{invariant, name, step, fires, detail, twin_differs, repeats,
+    explained, dates}``.
+
+    It fires when its invariant does, when the end state differs from the twin's in *keys* (``signature22``), or, with the
+    item's ``repeat``, when two runs both report cancelling the same letter.  With *explain* (the sweep, FIX138) a difference
+    from the twin is not a fire when an open reclass task (``<message>:reclass``) says that the corrected class's effect was
+    not applied (``explained``), and an item with ``arrival_events`` (the same reply with the class it arrived with, never
+    corrected) fires when the statutory dates of the first letter moved: a correction never moves the statutory date."""
+    seen: dict = {}
+
+    def keep(into):
+        def probe(r, step, event):
+            if step == len(r.events) - 1:
+                conn = r._conn()
+                try:
+                    into["sig"] = signature22(conn)
+                    into["dates"] = _first_dates22(conn)
+                    into["reclass"] = conn.execute(
+                        "SELECT COUNT(*) FROM human_tasks WHERE kind = 'review_reply' AND status = 'open' "
+                        "AND task_key LIKE '%:reclass'").fetchone()[0]
+                finally:
+                    conn.close()
+        return probe
+    cancels: list = []
+    with _watch_cancels(cancels):
+        found = runner.execute(_round19_seq(item), 1, keep(seen))
+    parts = [] if found is None else [f"{found.invariant}: {found.detail}"]
+    diffs: list = []
+    if item.get("twin_events"):
+        other: dict = {}
+        runner.execute(_round19_seq(item, item["twin_events"]), 1, keep(other))
+        if seen.get("sig") and other.get("sig"):  # a run that ended before its last step has no end state to compare
+            diffs = diff22(seen["sig"], other["sig"], keys)
+        if not (diffs and explain and seen.get("reclass")):  # an open reclass task explains the difference (sweep)
+            parts += [f"end state differs: {line}" for line in diffs]
+    moved = []
+    if explain and item.get("arrival_events"):
+        arrival: dict = {}
+        runner.execute(_round19_seq(item, item["arrival_events"]), 1, keep(arrival))
+        if seen.get("dates") is not None and arrival.get("dates") is not None and seen["dates"] != arrival["dates"]:
+            moved = [f"the statutory date moved: {seen['dates']} against {arrival['dates']} with no correction"]
+            parts += moved
+    repeats = sorted({ref for run_refs in cancels for ref in run_refs
+                      if sum(ref in later for later in cancels) > 1}) if item.get("repeat") else []
+    parts += [f"{ref} is reported cancelled by more than one run" for ref in repeats]
+    return {"invariant": item["invariant"], "name": item["name"], "step": None if found is None else found.step,
+            "fires": bool(parts), "detail": "; ".join(parts), "twin_differs": bool(diffs), "repeats": repeats,
+            "explained": bool(diffs) and bool(explain) and bool(seen.get("reclass")), "dates": moved}
+
+
+def with_runner(work):
+    """Call ``work(runner)`` on a runner made the way ``play`` makes it (cached templates, unsynced database)."""
+    saved = {k: os.environ.get(k) for k in _ENV_KEYS}
+    original_pairs = drafting._template_pairs
+    drafting._template_pairs = _cached_template_pairs()
+    original_connect, db.connect = _unsynced_connect()
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, FakeSMTP() as server:
+            return work(Runner(build_template(Path(tmp), server.port), server, Path(tmp)))
+    finally:
+        drafting._template_pairs = original_pairs
+        db.connect = original_connect
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def sweep22(cells, progress=None) -> list[dict]:
+    """Judge each cell of ``round22_cells`` (its dates, incident counts and packs against the on-arrival twin, and
+    ``ROUND21_INVARIANTS``) and return the verdicts of those that fire."""
+    def work(runner):
+        bad = []
+        for done, cell in enumerate(cells, 1):
+            steps = 2 * len(cell["chain"])  # each change is the change and its run
+            item = dict(cell, invariant=ROUND21_INVARIANTS, events=cell["events"] + ROUND22_FORWARD,
+                        twin_events=cell["twin_events"] + ROUND22_FORWARD,
+                        arrival_events=cell["events"][:-steps] + [("run_real",)] * len(cell["chain"]) + ROUND22_FORWARD)
+            verdict = judge_round22(runner, item, ROUND22_SWEEP_KEYS, explain=True)
+            if verdict["fires"]:
+                bad.append(verdict)
+            if progress and done % 50 == 0:
+                progress(f"round 22 sweep: {done} cells, {len(bad)} fire")
+        return bad
+    return with_runner(work)
+
+
 def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, shrink_found=True,
         fixed=True, known=False, round13=False, fix88=False, refusal_check=True, reach_check=True,
         progress=None, round14=False, round15=False, round16=False, findings16=True,
-        strict16=False) -> dict:
+        strict16=False, round17=False, findings17=True, round18=False, findings18=True, round19=False,
+        findings19=True) -> dict:
     """Run the fixed sequences, then *seeds* random ones from *base_seed*; return the summary.
 
     ``unreached`` lists the fixed sequences whose key events the product refused (did not fit the
@@ -2648,6 +4095,15 @@ def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, s
     ``ROUND16_STATES``) and the reach of ``KEY_PATHS16`` is judged (``reach`` also counts them); with *findings16* off
     the fixed sequences of ``ROUND16_FINDINGS`` are not run (a caller that splits a run into chunks runs them once);
     with *strict16* (and *round14*) every random sequence is also judged for I24 and the widened twin (FIX111).
+    With *round17* (FIX112, and *round14*, *round16*), ``round17_findings`` lists the sequences of ``ROUND17_FINDINGS`` and
+    whether their invariant fired (all do until FIX113 to FIX115), the random sequences are made with
+    ``generate(round17=True)`` and the reach of ``KEY_PATHS17`` is judged; *findings17* off skips the fixed sequences.
+    With *round18* (FIX118, and *round14*, *round16*, *round17*), ``round18_findings`` lists the sequences of
+    ``ROUND18_FINDINGS`` and whether their invariant fired (all but ``ROUND18_QUIET`` until FIX122), the random sequences
+    are made with ``generate(round18=True)`` and the reach of ``KEY_PATHS18`` is judged; *findings18* off skips the fixed ones.
+    With *round19* (FIX126, and *round18*), ``round19_findings`` lists the sequences of ``ROUND19_FINDINGS`` and whether
+    they fire (flipped in FIX129: none does now), the random sequences are made with ``generate(round19=True)`` and the
+    reach of ``KEY_PATHS19`` is judged; *findings19* off skips the fixed ones.  The random tier does not judge them.
     With *round14* (FIX91), ``round14_findings`` lists the sequences of ``ROUND14_FINDINGS`` and whether their
     invariant fired, and the random sequences are made with ``generate(round14=True)``: they start from
     ``ROUND14_STATES`` now and then, may hold the round-14 events, and are checked for I13 to I17 as well.
@@ -2663,6 +4119,12 @@ def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, s
     found_part2: list[dict] = []
     found_round15: list[dict] = []
     found_round16: list[dict] = []
+    found_round17: list[dict] = []
+    found_round18: list[dict] = []
+    found_round19: list[dict] = []
+    found_round20: list[dict] = []
+    found_round21: list[dict] = []
+    found_round22: list[dict] = []
     reach: dict[str, int] = {}
     steps = skipped = 0
     refusals: dict[str, list[int]] = {}
@@ -2749,8 +4211,42 @@ def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, s
                                       "step": None if found is None else found.step, "fires": fires,
                                       "detail": (f"C1: {'; '.join(runner.commute)}" if item["invariant"] == "C1" else
                                                  "" if found is None else f"{found.invariant}: {found.detail}")})
+            for item in (ROUND17_FINDINGS if round17 and findings17 else ()):
+                seq = {"seed": item["name"], "brokers": item["brokers"], "events": list(item["events"]),
+                       "draft": item["draft"], "round14": True, "round15": True, "round16": True, "round17": True,
+                       "same_second": item["same_second"]}
+                runner.commute = []
+                found = runner.execute_with_twin(seq) if item["twin"] else runner.execute(seq)
+                fires = (bool(runner.commute) if item["invariant"] == "C1" else
+                         found is not None and found.invariant == item["invariant"])
+                found_round17.append({"invariant": item["invariant"], "name": item["name"],
+                                      "step": None if found is None else found.step, "fires": fires,
+                                      "detail": (f"C1: {'; '.join(runner.commute)}" if item["invariant"] == "C1" else
+                                                 "" if found is None else f"{found.invariant}: {found.detail}")})
+            for item in (ROUND18_FINDINGS if round18 and findings18 else ()):
+                seq = {"seed": item["name"], "brokers": item["brokers"], "events": list(item["events"]),
+                       "draft": item["draft"], "round14": True, "round15": True, "round16": True, "round17": True,
+                       "round18": True, "same_second": item["same_second"]}
+                runner.commute = []
+                found = runner.execute_with_twin(seq) if item["twin"] else runner.execute(seq)
+                fires = (bool(runner.commute) if item["invariant"] == "C1" else
+                         found is not None and found.invariant == item["invariant"])
+                found_round18.append({"invariant": item["invariant"], "name": item["name"],
+                                      "step": None if found is None else found.step, "fires": fires,
+                                      "detail": (f"C1: {'; '.join(runner.commute)}" if item["invariant"] == "C1" else
+                                                 "" if found is None else f"{found.invariant}: {found.detail}")})
+            for item in (ROUND19_FINDINGS if round19 and findings19 else ()):  # FIX126, flipped in FIX129
+                found_round19.append(judge_round19(runner, item))
+            for item in (ROUND20_FINDINGS + ROUND20_QUIET if round19 and findings19 else ()):  # FIX131: the first fire until FIX132
+                found_round20.append(judge_round19(runner, item, True))
+            for item in (ROUND21_FINDINGS if round19 and findings19 else ()):  # FIX134: fires until FIX136
+                found_round21.append(judge_round19(runner, item))
+            for item in (ROUND22_FINDINGS if round19 and findings19 else ()):  # FIX137: fires until FIX139
+                found_round22.append(judge_round22(runner, item))
             for done, seed in enumerate(range(base_seed, base_seed + seeds), 1):
-                seq = generate(seed, max_steps, round14, round16 and round14)
+                seq = generate(seed, max_steps, round14, round16 and round14, round17 and round16 and round14,
+                               round18 and round17 and round16 and round14,
+                               round19 and round18 and round17 and round16 and round14)
                 if strict16 and round14:
                     seq["check16"] = True
                 found = runner.execute_with_twin(seq, EXPENSIVE_EVERY)
@@ -2784,6 +4280,10 @@ def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, s
             else:
                 os.environ[key] = value
     keys = KEY_STATES + (KEY_PATHS if round14 else ()) + (KEY_PATHS16 if round14 and round16 else ())  # FIX91b, FIX107
+    keys += KEY_PATHS17 if round14 and round16 and round17 else ()  # FIX112
+    keys += KEY_PATHS18 if round14 and round16 and round17 and round18 else ()  # FIX118
+    keys += KEY_PATHS19 if round14 and round16 and round17 and round18 and round19 else ()  # FIX126
+    keys += KEY_PATHS20 if round14 and round16 and round17 and round18 and round19 else ()  # FIX131
     blind = reach_failures(reach, seeds, keys=keys) if reach_check and seeds >= REACH_MIN_SEQUENCES else []
     if blind:  # a state the generator hardly ever reaches is a state the invariants never see
         counts["R3"] = len(blind)
@@ -2801,12 +4301,16 @@ def run(seeds: int, base_seed: int = 1, max_steps: int = DEFAULT_MAX_STEPS, *, s
             "fixed_sequences": fixed_run, "unreached": unreached, "known_findings": found_known,
             "round13_findings": found_round13, "fix88_findings": found_fix88,
             "round14_findings": found_round14, "round14_part2": found_part2, "round15_findings": found_round15,
-            "round16_findings": found_round16, "reach": reach,
+            "round16_findings": found_round16, "round17_findings": found_round17, "round18_findings": found_round18,
+            "round19_findings": found_round19, "round20_findings": found_round20,
+            "round21_findings": found_round21, "round22_findings": found_round22,
+            "reach": reach,
             "reach_total": seeds, "refusals": refusals, "violations": violations, "by_invariant": counts}
 
 
 def play(slugs, events, probe=None, draft=False, round14=False, twin=False, round15=False,
-         same_second=False, round16=False) -> Violation | None:
+         same_second=False, round16=False, round17=False, round18=False, only=None,
+         ignored=None, round19=False, round20=False) -> Violation | None:
     """Run ONE sequence in a fresh template home, the way ``run`` does, and return its violation (or None).
 
     *probe* is called as ``probe(runner, step, event)`` after each event (see ``Runner.execute``); the
@@ -2815,6 +4319,11 @@ def play(slugs, events, probe=None, draft=False, round14=False, twin=False, roun
     *round15* and *same_second* are the FIX102 options of a round-15 sequence (``ROUND15_FINDINGS``): the checks I20 and
     I21 and the compare of the twin when the letters differ, and the clock that gives one instant to a whole event.
     *round16* (FIX107) adds I24 and the twin compare for every substantive reply class (``ROUND16_FINDINGS``).
+    *round17* (FIX112) adds I26, I27 and the twin compare over every silence pack (``ROUND17_FINDINGS``).
+    *round18* (FIX118) adds I28 (``ROUND18_FINDINGS``).
+    *round19* (FIX126) adds I29 and I30 (``ROUND19_FINDINGS``, ``round19_cells``).
+    *round20* (FIX131) adds I31 (``ROUND20_FINDINGS``).
+    With *only* the sequence is judged by that one invariant (a violation of another is added to the list *ignored*).
     """
     saved = {k: os.environ.get(k) for k in _ENV_KEYS}
     original_pairs = drafting._template_pairs
@@ -2824,9 +4333,15 @@ def play(slugs, events, probe=None, draft=False, round14=False, twin=False, roun
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, FakeSMTP() as server:
             runner = Runner(build_template(Path(tmp), server.port), server, Path(tmp))
             seq = {"seed": "play", "brokers": list(slugs), "events": list(events), "draft": draft,
-                   "round14": round14 or round15 or round16, "round15": round15 or round16, "round16": round16,
-                   "same_second": same_second}
-            return runner.execute_with_twin(seq, 1, probe) if twin else runner.execute(seq, 1, probe)
+                   "round14": round14 or round15 or round16 or round17 or round18,
+                   "round15": round15 or round16 or round17 or round18, "round16": round16 or round17 or round18,
+                   "round17": round17 or round18, "round18": round18, "only": only,
+                   "same_second": same_second, "round19": round19, "round20": round20}
+            try:
+                return runner.execute_with_twin(seq, 1, probe) if twin else runner.execute(seq, 1, probe)
+            finally:
+                if ignored is not None:
+                    ignored.extend(runner.ignored)
     finally:
         drafting._template_pairs = original_pairs
         db.connect = original_connect
@@ -2866,10 +4381,36 @@ def main(argv=None) -> int:
                         help="print the summary and always exit 0 (a measuring tool for now)")
     parser.add_argument("--profile", action="store_true",
                         help="also print where the time goes (cProfile, top 20 by own time)")
+    parser.add_argument("--long-seeds", action="store_true",
+                        help="run each seed of LONG_TIER_SEEDS as a one-sequence range; exit 1 on any violation")
+    parser.add_argument("--sweep22", type=int, metavar="STRIDE", default=0,
+                        help="judge every STRIDE-th cell of the round-22 class-change sweep (1 = all) and exit 0 "
+                             "(the sweep is large: a stride of 200 or more is a quick look)")
     args = parser.parse_args(argv)
 
     def progress(line: str) -> None:
         print(line, flush=True)
+
+    if args.sweep22 > 0:  # FIX137
+        every = args.sweep22
+        cells = (cell for index, cell in enumerate(round22_cells(classify.CLASSES, round19_kinds())) if index % every == 0)
+        bad = sweep22(cells, progress)
+        print(f"round 22 sweep: every {every}th cell, {len(bad)} fire")
+        for verdict in bad:
+            print(f"  {verdict['name']}: {verdict['detail'][:300]}")
+        return 0
+
+    if args.long_seeds:  # FIX125
+        bad = 0
+        for seed in LONG_TIER_SEEDS:
+            part = run(1, seed, args.max_steps, fixed=False, refusal_check=False, reach_check=False, progress=progress,
+                       round14=True, round15=True, round16=True, findings16=False, round17=True, findings17=False,
+                       round18=True, findings18=False)
+            print(f"long-tier seed {seed}: {len(part['violations'])} violation(s)")
+            for item in part["violations"]:
+                print(f"  {item['invariant']} at step {item['step']}: {item['detail']}")
+            bad += len(part["violations"])
+        return 1 if bad else 0
 
     if args.profile:
         import cProfile
@@ -2877,11 +4418,12 @@ def main(argv=None) -> int:
         profiler = cProfile.Profile()
         summary = profiler.runcall(run, args.seeds, args.base_seed, args.max_steps, known=True,
                                    round13=True, fix88=True, progress=progress, round14=True, round15=True,
-                                   round16=True)
+                                   round16=True, round17=True, round18=True, round19=True)
         pstats.Stats(profiler, stream=sys.stdout).sort_stats("tottime").print_stats(20)
     else:
         summary = run(args.seeds, args.base_seed, args.max_steps, known=True, round13=True, fix88=True,
-                      progress=progress, round14=True, round15=True, round16=True)
+                      progress=progress, round14=True, round15=True, round16=True, round17=True, round18=True,
+                      round19=True)
     print(f"model_invariants: {summary['sequences']} sequences from seed {summary['base_seed']}, "
           f"{summary['steps']} steps, {summary['skipped_events']} events skipped (did not fit the state)")
     unreached = summary.get("unreached", [])
@@ -2913,11 +4455,37 @@ def main(argv=None) -> int:
     for item in summary.get("round16_findings", []):  # each says "does NOT fire" since the round-16 fixes (FIX108 to FIX111)
         print(f"  round 16: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
               f"(step {item['step']}): {item['name']}")
+    for item in summary.get("round17_findings", []):  # each says "does NOT fire" since the round-17 fixes (FIX113 to FIX115)
+        print(f"  round 17: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
+    for item in summary.get("round18_findings", []):  # each says "does NOT fire" since FIX122
+        print(f"  round 18: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
+    for item in summary.get("round19_findings", []):  # FIX126, flipped in FIX129: each reads clean now
+        print(f"  round 19: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
     print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0)))
     print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS,
                      "REACH OF THE ROUND 13 AND 14 CODE PATHS"))
     print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS16,
                      "REACH OF THE ROUND 16 CODE PATHS"))
+    print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS17,
+                     "REACH OF THE ROUND 17 CODE PATHS"))
+    print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS18,
+                     "REACH OF THE ROUND 18 CODE PATHS"))
+    for item in summary.get("round20_findings", []):  # FIX131: each fired on a62aaf9; none does since FIX132
+        print(f"  round 20: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
+    for item in summary.get("round21_findings", []):  # FIX134: each fires on 1a6a35b; FIX136 flips them
+        print(f"  round 21: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
+    for item in summary.get("round22_findings", []):  # FIX137: each fires on e84b0fa; FIX139 flips them
+        print(f"  round 22: {item['invariant']} {'fires' if item['fires'] else 'does NOT fire'} "
+              f"(step {item['step']}): {item['name']}")
+    print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS19,
+                     "REACH OF THE ROUND 19 CODE PATHS"))
+    print(reach_line(summary.get("reach", {}), summary.get("reach_total", 0), KEY_PATHS20,
+                     "REACH OF THE ROUND 20 CODE PATHS"))
     refusals = summary.get("refusals", {})
     if refusals:
         print("events refused by the product (did not fit the state), per kind: " + ", ".join(

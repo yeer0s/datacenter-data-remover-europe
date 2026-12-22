@@ -170,6 +170,7 @@ def _run_build(args):
         capture_output=True,
         text=True,
         env=os.environ.copy(),
+        timeout=300,  # FIX117: a hang fails the test
     )
 
 

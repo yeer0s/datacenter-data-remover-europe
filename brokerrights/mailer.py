@@ -733,7 +733,7 @@ def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
                 (request["case_id"],)).fetchall())
         if not silent:
             return None  # planned on a reply, or data-driven since (FIX82): not silence
-    verdict, reason = followup.silence_verdict(conn, parent, today)
+    verdict, reason = followup.silence_verdict(conn, parent, today, reminder=kind == "reminder")
     if verdict == "obsolete":
         return "cancelled", reason
     if verdict == "early":
@@ -839,7 +839,9 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
     with db.transaction(conn):
         conn.execute(
             "UPDATE requests SET contact_id = ?, body_sha256 = ?, "
-            "state_reason = ?, updated_at = ? WHERE id = ?",
+            # a letter waiting for its retry keeps the tempfail mark that makes it retryable (I16)
+            "state_reason = CASE WHEN state_reason LIKE 'tempfail%' THEN state_reason ELSE ? END, "
+            "updated_at = ? WHERE id = ?",
             (
                 replacement["id"],
                 body_sha256,
@@ -923,6 +925,14 @@ def _record_result(conn, request, result: SendResult, message_row_id, *, now) ->
                 (code, response, message_row_id),
             )
             _record_hard_bounce(conn, request, result, stamp)
+            # FIX173 (R30, U2): a 5xx answer is final; without a task the case is left with nothing, silently.  The
+            # task is keyed on the letter (heal.py keys its own on a contact); no stage, date or letter moves here.
+            _open_task(
+                conn, "dead_address", case_id=request["case_id"],
+                broker_id=request["broker_id"], task_key=str(request["ref"]),
+                payload={"request_ref": request["ref"], "contact_id": request["contact_id"],
+                         "reason": f"the mail server rejected the letter with code {code} and it was NOT sent"},
+                now=stamp)
 
     elif result.status == "tempfail":
         with db.transaction(conn):
