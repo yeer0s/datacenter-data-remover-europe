@@ -392,6 +392,7 @@ class FakeHTTP:
     def start(self):
         import http.server
         import json
+        import socketserver
         import threading
         import urllib.parse
 
@@ -424,7 +425,13 @@ class FakeHTTP:
             def log_message(self, *args):
                 pass
 
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            def server_bind(self):
+                # R41: HTTPServer.server_bind asks socket.getfqdn for this computer's name; bind without it
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
+        self._server = Server(("127.0.0.1", 0), Handler)
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -490,15 +497,42 @@ def result_within(future, limit, name):
                           f"faulthandler printed the stacks to stderr)") from None
 
 
+SHUTDOWN_LIMIT = 5.0  # seconds to wait for the workers to end after terminate, and again after kill
+_SHUTDOWN_POLL = 0.05  # seconds between two is_alive() reads while waiting
+
+
+def _wait_until_dead(processes, limit):
+    """Wait until ``is_alive()`` is False for every process or *limit* seconds have passed; return those still alive.
+
+    R41: ``join`` can return before ``is_alive()`` turns False.  When the pool's manager thread and this thread wait
+    on the same worker, the one that loses gets ECHILD from ``os.waitpid``; ``multiprocessing``'s fork-based
+    ``Popen.poll`` turns that into ``None``, so ``join`` returns at once and ``is_alive()`` reads True until the
+    winner has stored the exit code.  So ``is_alive()`` itself is read again until the deadline; never longer.
+    """
+    import time
+    deadline = time.monotonic() + limit
+    for process in processes:
+        process.join(timeout=max(0.0, deadline - time.monotonic()))
+    left = [process for process in processes if process.is_alive()]
+    while left and time.monotonic() < deadline:
+        time.sleep(_SHUTDOWN_POLL)
+        left = [process for process in left if process.is_alive()]
+    return left
+
+
 def shutdown_pool(pool):
-    """Cancel pending jobs, do not wait, and kill the workers that still run (a stuck worker is an orphan otherwise)."""
+    """Cancel pending jobs, do not wait for them, and end the workers that still run (a stuck worker is an orphan
+    otherwise): terminate, wait until each reads not alive or a deadline passes, then kill what is left and wait
+    again with a deadline.  A worker that survives even that is left for the caller's ``is_alive()`` check to see."""
     workers = list((getattr(pool, "_processes", None) or {}).values())
     pool.shutdown(wait=False, cancel_futures=True)
     for process in workers:
         if process.is_alive():
             process.terminate()
-    for process in workers:
-        process.join(timeout=5)
+    left = _wait_until_dead(workers, SHUTDOWN_LIMIT)
+    for process in left:
+        process.kill()
+    _wait_until_dead(left, SHUTDOWN_LIMIT)
 
 
 def sleeper(seconds):

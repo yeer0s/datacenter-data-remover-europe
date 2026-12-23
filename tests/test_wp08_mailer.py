@@ -73,7 +73,8 @@ class TestFakeSmtp(unittest.TestCase):
 
     # -- helpers -----------------------------------------------------------
     def connect(self) -> smtplib.SMTP:
-        client = smtplib.SMTP("127.0.0.1", self.server.port, timeout=5)
+        # R41: a name given here, so smtplib does not look up this computer's network name (socket.getfqdn)
+        client = smtplib.SMTP("127.0.0.1", self.server.port, local_hostname="test.example", timeout=5)
         self.addCleanup(client.close)
         return client
 
@@ -196,7 +197,7 @@ class TestFakeSmtp(unittest.TestCase):
         maildir = Path(self._home.name) / "mail"
         with FakeSMTP(maildir=maildir) as server:
             for subject in (b"first", b"second"):
-                client = smtplib.SMTP("127.0.0.1", server.port, timeout=5)
+                client = smtplib.SMTP("127.0.0.1", server.port, local_hostname="test.example", timeout=5)
                 try:
                     client.ehlo("test.example")
                     client.sendmail(
@@ -2234,6 +2235,190 @@ class TestScopeNeverCancelsOpenCases(unittest.TestCase):
             _run_cli(["cases", "cancel-pending", reminder["case_ref"]])
 
         self.assertEqual(phrases, ["CANCEL PENDING"])
+
+
+class TestR41NoHostnameLookup(unittest.TestCase):
+    """R41: the mail connection never asks the system for this computer's network name (``socket.getfqdn``).
+
+    The stuck model-test workers of the v0.4.0 macOS jobs sat in that lookup, which ``smtplib.SMTP.__init__``
+    makes when it is given no ``local_hostname``.  R41b: the greeting is the address of the connection's own end
+    as an RFC 5321 literal, read from the socket before the first ``ehlo()``; ``[127.0.0.1]`` only when that
+    address cannot be read.  Each test is RED on 65d2a44 by an assertion, or says why it is only a control.
+    No network: the fake SMTP server on 127.0.0.1, or ``smtplib.SMTP`` and ``smtplib.SMTP_SSL`` replaced by
+    mocks.  Every address and host name here is invented (192.0.2.0/24 and 2001:db8::/32 are documentation
+    ranges)."""
+
+    NAME = "[127.0.0.1]"
+    MESSAGE = {"from_addr": "person@example.org", "to_addr": "person2@example.org",
+               "eml": b"Subject: r41 (invented)\r\n\r\nbody\r\n"}
+    #: name lookups a greeting must never make; each is replaced by a recorder in the helper tests
+    LOOKUPS = ("getfqdn", "gethostname", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getaddrinfo",
+               "getnameinfo")
+
+    def setUp(self):
+        self._home = tempfile.TemporaryDirectory()
+        self.addCleanup(self._home.cleanup)
+        self._env = clean_env(BR_HOME=self._home.name)
+        self._env.__enter__()
+        self.addCleanup(self._env.__exit__, None, None, None)
+
+    @staticmethod
+    def _cfg(security, host="127.0.0.1", port=2525):
+        return {"mail": {"smtp_host": host, "smtp_port": port, "smtp_security": security, "smtp_user": "u"}}
+
+    @staticmethod
+    def _recorder(calls):
+        def getfqdn(*args, **kwargs):
+            calls.append((args, kwargs))
+            return "probe-host.invalid"  # has a dot, so smtplib would greet with it
+        return getfqdn
+
+    @staticmethod
+    def _client(security, address):
+        """Patch the constructor *security* uses; its client's socket reads *address* (an exception: raised).
+
+        Returns (context manager, list of the ``local_hostname`` value at each ``ehlo()`` call)."""
+        seen = []
+        stack = contextlib.ExitStack()
+        plain = stack.enter_context(mock.patch.object(mailer.smtplib, "SMTP"))
+        secure = stack.enter_context(mock.patch.object(mailer.smtplib, "SMTP_SSL"))
+        client = (secure if security == "ssl" else plain).return_value
+        if isinstance(address, BaseException):
+            client.sock.getsockname.side_effect = address
+        else:
+            client.sock.getsockname.return_value = address
+        # a real ehlo() with no argument sends client.local_hostname: record its value at each call
+        client.ehlo.side_effect = lambda *args, **kwargs: (seen.append(client.local_hostname), (250, b"ok"))[1]
+        return stack, seen
+
+    def test_a_a_plain_localhost_send_through_the_fake_server_makes_no_lookup_and_greets_with_its_own_address(self):
+        # RED on 65d2a44: lookups holds the one call smtplib.SMTP.__init__ makes, and the greeting is the probe name.
+        # R41b: the client end of a connection to 127.0.0.1 reads 127.0.0.1, so the fake server still gets [127.0.0.1]
+        lookups = []
+        with FakeSMTP() as server:
+            transport = mailer.SmtpTransport(self._cfg("plain-localhost", port=server.port), None)
+            try:
+                with mock.patch("socket.getfqdn", self._recorder(lookups)):
+                    result = transport.send(dict(self.MESSAGE))
+            finally:
+                transport.close()
+            greetings = list(server.greetings)
+            messages = len(server.messages)
+        self.assertEqual(lookups, [])
+        self.assertEqual(greetings, [self.NAME])  # the name the server received in EHLO
+        self.assertEqual((result.status, result.code, messages), ("sent", 250, 1))  # the letter itself still goes
+
+    def test_b_the_constant_reaches_both_constructors_and_both_ehlo_calls_greet_with_the_connection_address(self):
+        # RED on 65d2a44: neither constructor gets local_hostname (the first assertion on the keyword fails).
+        # R41b: a local address other than 127.0.0.1 reaches every greeting, in all three modes
+        cases = (("plain-localhost", "127.0.0.1", "SMTP", 1, ("127.0.0.2", 40001), "[127.0.0.2]"),
+                 ("starttls", "mail.example.invalid", "SMTP", 2, ("192.0.2.10", 40002), "[192.0.2.10]"),
+                 ("ssl", "mail.example.invalid", "SMTP_SSL", 1, ("192.0.2.11", 40003), "[192.0.2.11]"))
+        for security, host, used_name, ehlos, address, greeting in cases:
+            stack, seen = self._client(security, address)
+            with self.subTest(security=security), stack:
+                transport = mailer.SmtpTransport(self._cfg(security, host=host), "pw")
+                transport._connect()
+                used = mailer.smtplib.SMTP_SSL if used_name == "SMTP_SSL" else mailer.smtplib.SMTP
+                unused = mailer.smtplib.SMTP if used_name == "SMTP_SSL" else mailer.smtplib.SMTP_SSL
+                self.assertEqual(used.call_count, 1)
+                self.assertEqual(used.call_args.kwargs.get("local_hostname"), self.NAME)
+                self.assertEqual(used.call_args.args, (host, 2525))
+                self.assertEqual(used.call_args.kwargs.get("timeout"), mailer.SOCKET_TIMEOUT)
+                unused.assert_not_called()
+                # every ehlo() is called with no name, so smtplib sends local_hostname, which by then is the address
+                self.assertEqual(used.return_value.ehlo.call_args_list, [mock.call()] * ehlos)
+                self.assertEqual(seen, [greeting] * ehlos)
+                self.assertEqual(used.return_value.local_hostname, greeting)
+        self.assertEqual(getattr(mailer, "SMTP_LOCAL_HOSTNAME", None), self.NAME)
+
+    def test_d_an_ipv6_connection_greets_with_an_ipv6_literal_and_an_unreadable_address_with_the_constant(self):
+        # RED on 65d2a44: nothing sets local_hostname, so the value seen at ehlo() is a mock attribute, not the text.
+        # IPv6 on ssl (scope part dropped), an IPv4-mapped address on plain-localhost, and on starttls a socket
+        # whose address cannot be read: both greetings fall back to the constant
+        cases = (("ssl", "mail.example.invalid", ("fe80::1%7", 40004, 0, 7), ["[IPv6:fe80::1]"]),
+                 ("ssl", "mail.example.invalid", ("2001:db8::25", 40005, 0, 0), ["[IPv6:2001:db8::25]"]),
+                 ("plain-localhost", "localhost", ("::ffff:127.0.0.1", 40006, 0, 0), ["[127.0.0.1]"]),
+                 ("starttls", "mail.example.invalid", OSError("socket closed (invented)"), [self.NAME] * 2))
+        for security, host, address, greetings in cases:
+            stack, seen = self._client(security, address)
+            with self.subTest(security=security, address=str(address)), stack:
+                mailer.SmtpTransport(self._cfg(security, host=host), "pw")._connect()
+                self.assertEqual(seen, greetings)
+
+    def test_e_the_address_literal_helper_writes_rfc_5321_literals_and_looks_up_nothing(self):
+        # RED on 65d2a44: the helpers do not exist (the first assertion fails)
+        literal = getattr(mailer, "_address_literal", None)
+        greeting = getattr(mailer, "_greeting_name", None)
+        self.assertTrue(callable(literal) and callable(greeting))
+        lookups = []
+
+        def recorder(name):
+            def lookup(*args, **kwargs):
+                lookups.append(name)
+                raise OSError("no lookup may happen here (invented)")
+            return lookup
+
+        with contextlib.ExitStack() as stack:
+            for name in self.LOOKUPS:
+                stack.enter_context(mock.patch.object(mailer.socket, name, recorder(name)))
+            for address, expected in (("192.0.2.7", "[192.0.2.7]"),
+                                      ("127.0.0.1", "[127.0.0.1]"),
+                                      ("2001:db8:0:0:0:0:0:7", "[IPv6:2001:db8::7]"),
+                                      ("fe80::1%eth0", "[IPv6:fe80::1]"),
+                                      ("fe80::2%12", "[IPv6:fe80::2]"),
+                                      ("::1", "[IPv6:::1]"),
+                                      ("::ffff:192.0.2.8", "[192.0.2.8]"),
+                                      ("", None),
+                                      ("mail.example.invalid", None),
+                                      ("/tmp/r41.sock", None),
+                                      (None, None),
+                                      (b"192.0.2.7", None)):
+                with self.subTest(address=address):
+                    self.assertEqual(literal(address), expected)
+
+            def sock(read):
+                return mock.Mock(sock=mock.Mock(getsockname=read))
+
+            readable = sock(mock.Mock(return_value=("192.0.2.9", 40007)))
+            self.assertEqual(greeting(readable), "[192.0.2.9]")
+            self.assertEqual(greeting(sock(mock.Mock(return_value=("2001:db8::9", 40008, 0, 0)))),
+                             "[IPv6:2001:db8::9]")
+            # the last resort: no socket, a socket that cannot say its address, or an address that is no number
+            self.assertEqual(greeting(mock.Mock(sock=None)), self.NAME)
+            self.assertEqual(greeting(sock(mock.Mock(side_effect=OSError("not connected (invented)")))), self.NAME)
+            self.assertEqual(greeting(sock(mock.Mock(return_value=()))), self.NAME)
+            self.assertEqual(greeting(sock(mock.Mock(return_value="/tmp/r41.sock"))), self.NAME)
+            self.assertEqual(greeting(sock(mock.Mock(return_value=("not-an-address.invalid", 0)))), self.NAME)
+        self.assertEqual(lookups, [])
+
+    def test_f_smtplib_connects_in_its_constructor_without_a_greeting_and_ehlo_and_helo_send_the_name_set_later(self):
+        # A control, not a regression test: it checks smtplib itself (green on 65d2a44 too).  It pins what R41b
+        # relies on: the constructor connects and reads the 220 but sends no EHLO, and ehlo()/helo() with no
+        # argument send the local_hostname set after the constructor.  Through the fake server on 127.0.0.1.
+        with FakeSMTP() as server:
+            client = smtplib.SMTP("127.0.0.1", server.port, local_hostname=self.NAME, timeout=5)
+            try:
+                before = list(server.greetings)
+                self.assertEqual(client.sock.getsockname()[0], "127.0.0.1")
+                client.local_hostname = "[192.0.2.12]"
+                self.assertEqual(client.ehlo()[0], 250)
+                self.assertEqual(client.helo()[0], 250)
+                after = list(server.greetings)
+            finally:
+                client.close()
+        self.assertEqual(before, [])
+        self.assertEqual(after, ["[192.0.2.12]", "[192.0.2.12]"])
+
+    def test_c_the_test_http_server_starts_without_the_lookup(self):
+        # RED on 65d2a44: http.server.HTTPServer.server_bind calls socket.getfqdn("127.0.0.1") once
+        from .helpers import FakeHTTP
+        lookups = []
+        with mock.patch("socket.getfqdn", self._recorder(lookups)):
+            with FakeHTTP({"/r41": {"ok": True}}) as fake:
+                port = fake.port
+        self.assertEqual(lookups, [])
+        self.assertGreater(port, 0)
 
 
 if __name__ == "__main__":

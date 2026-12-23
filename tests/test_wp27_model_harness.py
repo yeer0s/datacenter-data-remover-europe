@@ -1725,7 +1725,9 @@ class MutateCheckTool(unittest.TestCase):
                                  "R35L", "R35M", "R35N", "R35O",
                                  "R36A", "R36B", "R36C", "R36D", "R36E", "R36F", "R36G",
                                  "R36H", "R36I",
-                                 "R37A", "R37B", "R37C", "R37D", "R37E"]))  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
+                                 "R37A", "R37B", "R37C", "R37D", "R37E",
+                                 "R41A", "R41B", "R41C", "R41D", "R41E", "R41F", "R41G",
+                                 "R41H", "R41I", "R41J"]))  # R41b: greeting = the connection's own address (H), IPv6 literal (I), last resort (J)  # R41: EHLO name (A-C), tests/helpers.py shutdown_pool (D-G)  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
         import importlib
         for name, ids in self.mc.KILLERS.items():
             self.assertTrue(ids, name)
@@ -4059,6 +4061,118 @@ class Fix117Limits(unittest.TestCase):
         for name in ("test_wp01_skeleton.py", "test_wp04_brokers.py", "test_wp22_e2e.py"):
             source = (root / name).read_text(encoding="utf-8")
             self.assertIn("timeout=", source, name)
+
+
+class _R41Worker:
+    """A stand-in for a pool worker process.  ``is_alive()`` returns the values of *alive* one read at a time and
+    then keeps the last one; ``kill()`` ends it only when *dies_on_kill*; ``join`` returns at once, as the real one
+    does when ``os.waitpid`` lost the race to the pool's manager thread (ECHILD).  Every call is recorded."""
+
+    def __init__(self, alive, dies_on_kill=False):
+        self.alive = list(alive)
+        self.dies_on_kill = dies_on_kill
+        self.calls = []
+
+    def is_alive(self):
+        self.calls.append("is_alive")
+        value = self.alive[0]
+        if len(self.alive) > 1:
+            self.alive.pop(0)
+        return value
+
+    def terminate(self):
+        self.calls.append("terminate")
+
+    def kill(self):
+        self.calls.append("kill")
+        if self.dies_on_kill:
+            self.alive = [False]
+
+    def join(self, timeout=None):
+        self.calls.append(("join", timeout))
+
+    def joins(self):
+        return [call[1] for call in self.calls if isinstance(call, tuple)]
+
+
+class _R41Pool:
+    def __init__(self, workers):
+        self._processes = dict(enumerate(workers))
+        self.shutdowns = []
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        self.shutdowns.append((wait, cancel_futures))
+
+
+class _R41Clock:
+    """``time.monotonic`` and ``time.sleep`` for the helper: sleeping moves the clock, never the test.  Waiting more
+    than 10 000 times fails the test (on an assertion) instead of hanging it."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps += 1
+        if self.sleeps > 10_000:
+            raise AssertionError("shutdown_pool kept waiting with no deadline")
+        self.now += max(seconds, 0.001)
+
+
+class Round41ShutdownPool(unittest.TestCase):
+    """R41: ``helpers.shutdown_pool`` waits after terminate until every worker reads not alive or a deadline passes,
+    then kills what is left and waits again with a deadline.  Fake processes and a fake clock: no real race, no real
+    wait.  ``Fix117Limits`` keeps its assertion that no worker is left running.  Each test is RED on 65d2a44 by an
+    assertion (said per test)."""
+
+    def _shutdown(self, workers):
+        clock = _R41Clock()
+        pool = _R41Pool(workers)
+        with mock.patch.object(time, "monotonic", clock.monotonic), mock.patch.object(time, "sleep", clock.sleep):
+            helpers.shutdown_pool(pool)
+        self.assertEqual(pool.shutdowns, [(False, True)])  # pending jobs cancelled, no wait on them
+        return clock.now - 1000.0
+
+    def _joins_have_limits(self, worker):
+        self.assertTrue(worker.joins())
+        for timeout in worker.joins():
+            self.assertIsNotNone(timeout)  # never an endless join
+            self.assertLessEqual(timeout, 5 + 1e-6)  # (float sums of the fake clock)
+
+    def test_a_a_worker_that_reads_alive_once_after_join_returned_is_waited_for(self):
+        # RED on 65d2a44: the helper returns right after join, and the next is_alive() still reads True
+        worker = _R41Worker([True, True, False])
+        elapsed = self._shutdown([worker])
+        self.assertFalse(worker.is_alive(), "the helper returned while the worker still read alive")
+        self.assertNotIn("kill", worker.calls)  # it ended after terminate: nothing to kill
+        self.assertEqual(worker.calls.count("terminate"), 1)
+        self._joins_have_limits(worker)
+        self.assertLessEqual(elapsed, 5)
+
+    def test_b_a_worker_that_ignores_terminate_is_killed(self):
+        # RED on 65d2a44: nothing kills it; the helper returns with the worker alive
+        worker = _R41Worker([True], dies_on_kill=True)
+        elapsed = self._shutdown([worker])
+        self.assertIn("kill", worker.calls)
+        self.assertLess(worker.calls.index("terminate"), worker.calls.index("kill"))  # terminate first
+        self.assertFalse(worker.is_alive())
+        self._joins_have_limits(worker)
+        self.assertLessEqual(elapsed, 10.2)  # the terminate wait (5 s) and a short kill wait
+
+    def test_c_a_worker_that_never_dies_does_not_hang_the_helper_and_stays_visible(self):
+        # RED on 65d2a44: the helper never tries kill (the old helper did not hang either; the new one must not)
+        worker = _R41Worker([True])
+        ended = _R41Worker([True, False])  # a second worker that ends after terminate is not killed
+        elapsed = self._shutdown([worker, ended])
+        self.assertEqual(worker.calls.count("kill"), 1)
+        self.assertNotIn("kill", ended.calls)
+        self.assertLessEqual(elapsed, 10.2)  # two deadlines of 5 s, never more
+        self.assertGreaterEqual(elapsed, 10)  # and it did wait both out
+        self._joins_have_limits(worker)
+        self.assertTrue(worker.is_alive())  # left for the caller to see: Fix117Limits still fails on such a worker
 
 
 # ---------------------------------------------------------------------------

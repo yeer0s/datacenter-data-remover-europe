@@ -29,6 +29,7 @@ four ideas the plan fixes:
 from __future__ import annotations
 
 import datetime as _dt
+import ipaddress
 import json
 import logging
 import os
@@ -302,6 +303,49 @@ class OutboxTransport:
         return None
 
 
+#: R41: the name given to both ``smtplib`` constructors.  Without a name there, ``smtplib.SMTP.__init__`` asks the
+#: system for this computer's network name (``socket.getfqdn``), the call the stuck workers of the v0.4.0 macOS CI
+#: jobs sat in.  The constructor connects and reads the server's 220 reply but sends no EHLO.  R41b: before the
+#: first ``ehlo()``, ``_connect`` replaces the name with the address of the connection's own end
+#: (:func:`_greeting_name`), because a mail provider was reported to refuse the greeting ``[127.0.0.1]``.  This
+#: constant is greeted with only when that address cannot be read (the last resort).
+SMTP_LOCAL_HOSTNAME = "[127.0.0.1]"
+
+
+def _address_literal(address) -> str | None:
+    """R41b: the RFC 5321 address literal of *address* (a numeric address as ``getsockname()`` gives it), or None.
+
+    ``[a.b.c.d]`` for IPv4; ``[IPv6:...]`` for IPv6, without a ``%scope`` part; an IPv4-mapped IPv6 address
+    (``::ffff:a.b.c.d``) is written as plain IPv4.  Anything that is not a numeric address gives None.  Text
+    work only: no name lookup of any kind.
+    """
+    if not isinstance(address, str):
+        return None
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.version == 4:
+        return f"[{ip}]"
+    return f"[IPv6:{ip.compressed}]"
+
+
+def _greeting_name(client) -> str:
+    """R41b: the name for EHLO/HELO on *client*'s connection: its own address as a literal.
+
+    The address is read from the connected socket (``client.sock.getsockname()``), as a mail client with no
+    name of its own is asked to do (RFC 5321 section 4.1.4).  If it cannot be read, or is not a numeric
+    address, :data:`SMTP_LOCAL_HOSTNAME` is the last resort.
+    """
+    try:
+        address = client.sock.getsockname()[0]
+    except (AttributeError, OSError, TypeError, IndexError, KeyError):
+        address = None
+    return _address_literal(address) or SMTP_LOCAL_HOSTNAME
+
+
 class SmtpTransport:
     """One SMTP connection per run, using low-level ``mail``/``rcpt``/``data``.
 
@@ -337,11 +381,15 @@ class SmtpTransport:
         if self.security == "ssl":
             context = ssl.create_default_context()
             client = smtplib.SMTP_SSL(
-                self.host, self.port, context=context, timeout=SOCKET_TIMEOUT
+                self.host, self.port, local_hostname=SMTP_LOCAL_HOSTNAME,
+                context=context, timeout=SOCKET_TIMEOUT
             )
         else:
-            client = smtplib.SMTP(self.host, self.port, timeout=SOCKET_TIMEOUT)
+            client = smtplib.SMTP(self.host, self.port, local_hostname=SMTP_LOCAL_HOSTNAME,
+                                  timeout=SOCKET_TIMEOUT)
 
+        # R41b: both ehlo() calls below take no argument, so smtplib greets with client.local_hostname
+        client.local_hostname = _greeting_name(client)
         client.ehlo()
         if self.security == "starttls":
             context = ssl.create_default_context()

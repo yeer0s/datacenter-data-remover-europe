@@ -1102,6 +1102,50 @@ MUTATIONS = {
              "            \"only once that refusal names 'cases close'\"))",
              "\"so the deadline resumes, or close the case\"))",
              "R37b: H024 offers closing the case with no condition, also while a dead_address task of the case is refused"),
+    # R41 (v0.4.1): the mail connection gives its own EHLO name, so smtplib does not look up the computer's network name
+    "R41A": ("mailer.py",
+             "self.host, self.port, local_hostname=SMTP_LOCAL_HOSTNAME,\n                context=context",
+             "self.host, self.port,\n                context=context",
+             "R41: the SSL connection gives no local_hostname, so smtplib looks up the computer's network name"),
+    "R41B": ("mailer.py",
+             "client = smtplib.SMTP(self.host, self.port, local_hostname=SMTP_LOCAL_HOSTNAME,",
+             "client = smtplib.SMTP(self.host, self.port,",
+             "R41: the plain and STARTTLS connection gives no local_hostname, so smtplib looks up the computer's network name"),
+    "R41C": ("mailer.py",
+             "SMTP_LOCAL_HOSTNAME = \"[127.0.0.1]\"",
+             "SMTP_LOCAL_HOSTNAME = None",
+             "R41: the constant is None, so both connections look up the computer's network name again"),
+    # R41b (v0.4.1): the greeting is the address of the connection's own end, the constant only as the last resort
+    "R41H": ("mailer.py",
+             "client.local_hostname = _greeting_name(client)",
+             "client.local_hostname = SMTP_LOCAL_HOSTNAME",
+             "R41b: the connection keeps greeting with the constant [127.0.0.1], not with its own address"),
+    "R41I": ("mailer.py",
+             "return f\"[IPv6:{ip.compressed}]\"",
+             "return f\"[{ip.compressed}]\"",
+             "R41b: an IPv6 address is written without the IPv6: tag, which is no RFC 5321 address literal"),
+    "R41J": ("mailer.py",
+             "return _address_literal(address) or SMTP_LOCAL_HOSTNAME",
+             "return _address_literal(address)",
+             "R41b: no last resort: an address that cannot be read gives the greeting name None"),
+    # R41 (v0.4.1), test file: tests/helpers.py shutdown_pool waits until the workers read not alive, then kills
+    "R41D": ("../tests/helpers.py",
+             "while left and time.monotonic() < deadline:",
+             "while False:",
+             "R41 LOST: shutdown_pool trusts join and does not read is_alive() again, so a worker reaped by the pool's "
+             "manager thread (ECHILD) still reads alive"),
+    "R41E": ("../tests/helpers.py",
+             "    for process in left:\n        process.kill()",
+             "    for process in left:\n        pass",
+             "R41 LOST: shutdown_pool does not kill a worker that ignores terminate"),
+    "R41F": ("../tests/helpers.py",
+             "while left and time.monotonic() < deadline:",
+             "while left:",
+             "R41 LOST: shutdown_pool waits with no deadline, so a worker that never dies hangs it"),
+    "R41G": ("../tests/helpers.py",
+             "process.join(timeout=max(0.0, deadline - time.monotonic()))",
+             "process.join()",
+             "R41 LOST: shutdown_pool joins a worker with no time limit"),
 }
 
 H = "tests.test_wp27_model_harness.MutationKillers"
@@ -1115,6 +1159,8 @@ _R34 = "tests.test_wp27_model_harness.Round34"
 _R35 = "tests.test_wp27_model_harness.Round35"
 _R36 = "tests.test_wp27_model_harness.Round36"
 _R37 = "tests.test_wp27_model_harness.Round37"
+_R41M = "tests.test_wp08_mailer.TestR41NoHostnameLookup"
+_R41P = "tests.test_wp27_model_harness.Round41ShutdownPool"
 _R29S = "tests.test_wp27_model_harness.Round29Stands"
 #: name -> unittest ids that must FAIL (on an assertion) with the mutation applied.
 KILLERS = {name: [f"{H}.test_{name.lower()}"] for name in MUTATIONS}
@@ -1405,6 +1451,22 @@ KILLERS.update({
              f"{_R36}.test_e_h015_and_an_error_finding_are_named_wherever_the_run_stoppers_are_listed"],
     "R37D": [f"{_R37}.test_c_the_refusal_h009_and_the_references_ask_to_check_the_latest_run_report"],
     "R37E": [f"{_R37}.test_d_h024_closes_a_case_with_a_refused_dead_address_task_only_when_the_refusal_names_cases_close"],
+    "R41A": [f"{_R41M}.test_b_the_constant_reaches_both_constructors_and_both_ehlo_calls_greet_with_the_connection_address"],
+    "R41B": [f"{_R41M}.test_a_a_plain_localhost_send_through_the_fake_server_makes_no_lookup_and_greets_with_its_own_address",
+             f"{_R41M}.test_b_the_constant_reaches_both_constructors_and_both_ehlo_calls_greet_with_the_connection_address"],
+    "R41C": [f"{_R41M}.test_a_a_plain_localhost_send_through_the_fake_server_makes_no_lookup_and_greets_with_its_own_address",
+             f"{_R41M}.test_b_the_constant_reaches_both_constructors_and_both_ehlo_calls_greet_with_the_connection_address"],
+    "R41H": [f"{_R41M}.test_b_the_constant_reaches_both_constructors_and_both_ehlo_calls_greet_with_the_connection_address",
+             f"{_R41M}.test_d_an_ipv6_connection_greets_with_an_ipv6_literal_and_an_unreadable_address_with_the_constant"],
+    "R41I": [f"{_R41M}.test_d_an_ipv6_connection_greets_with_an_ipv6_literal_and_an_unreadable_address_with_the_constant",
+             f"{_R41M}.test_e_the_address_literal_helper_writes_rfc_5321_literals_and_looks_up_nothing"],
+    "R41J": [f"{_R41M}.test_d_an_ipv6_connection_greets_with_an_ipv6_literal_and_an_unreadable_address_with_the_constant",
+             f"{_R41M}.test_e_the_address_literal_helper_writes_rfc_5321_literals_and_looks_up_nothing"],
+    "R41D": [f"{_R41P}.test_a_a_worker_that_reads_alive_once_after_join_returned_is_waited_for"],
+    "R41E": [f"{_R41P}.test_b_a_worker_that_ignores_terminate_is_killed",
+             f"{_R41P}.test_c_a_worker_that_never_dies_does_not_hang_the_helper_and_stays_visible"],
+    "R41F": [f"{_R41P}.test_c_a_worker_that_never_dies_does_not_hang_the_helper_and_stays_visible"],
+    "R41G": [f"{_R41P}.test_a_a_worker_that_reads_alive_once_after_join_returned_is_waited_for"],
 })
 
 _COPY_SKIP = shutil.ignore_patterns(".git", ".plan", "__pycache__", "*.pyc")

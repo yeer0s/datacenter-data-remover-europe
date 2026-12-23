@@ -14,7 +14,8 @@ Recipient behaviour is chosen from the local part:
 * anything else           -> ``250 2.0.0 Ok: queued as FAKE<n>``.
 
 Every queued message is appended to ``.messages`` as
-``{"mail_from": str, "rcpt": [str], "data_bytes": bytes}``.  With
+``{"mail_from": str, "rcpt": [str], "data_bytes": bytes}``, and the name of every
+``EHLO``/``HELO`` to ``.greetings`` (R41).  With
 ``--maildir DIR`` the same bytes are also written to ``DIR/<n>.eml``.
 
 The server is only for ``127.0.0.1`` and is never part of the shipped
@@ -77,6 +78,7 @@ class _FakeSmtpHandler(socketserver.StreamRequestHandler):
 
             if command.startswith(b"EHLO") or command.startswith(b"HELO"):
                 mail_from, recipients = None, []
+                server.owner.record_greeting(raw[4:].strip().decode("ascii", "replace"))
                 self._reply(b"250-fake-smtp\r\n250 HELP\r\n")
             elif command.startswith(b"MAIL FROM:"):
                 if mail_from is not None:
@@ -179,6 +181,7 @@ class FakeSMTP:
         host: str = "127.0.0.1",
     ) -> None:
         self.messages: list[dict] = []
+        self.greetings: list[str] = []
         self._lock = threading.Lock()
         self._counter = 0
         self._thread: threading.Thread | None = None
@@ -213,6 +216,11 @@ class FakeSMTP:
         self.stop()
 
     # -- recording ---------------------------------------------------------
+    def record_greeting(self, name: str) -> None:
+        """Store the name a client gave in ``EHLO``/``HELO`` (R41: no computer name reaches it)."""
+        with self._lock:
+            self.greetings.append(name)
+
     def record(self, mail_from: str, rcpt: list[str], data: bytes) -> int:
         """Store one queued message and return its 1-based number."""
         with self._lock:
