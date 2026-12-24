@@ -30,7 +30,7 @@ class ModelHarness(unittest.TestCase):
         kinds = set()
         for seed in range(1, 60):
             seq = model.generate(seed)
-            self.assertLessEqual(len(seq["events"]), model.DEFAULT_MAX_STEPS + 4)  # FIX175: the late stream adds up to two
+            self.assertLessEqual(len(seq["events"]), model.DEFAULT_MAX_STEPS + 5)  # FIX175, R42: the late stream adds up to three
             self.assertTrue(1 <= len(seq["brokers"]) <= 3)
             kinds.update(event[0] for event in seq["events"])
         wanted = {name for name, _weight in model.EVENT_WEIGHTS}
@@ -313,14 +313,14 @@ class Round13Checks(unittest.TestCase):
         late = early = added = 0
         for seed in range(1, 300):
             full = model.generate(seed, 12)["events"]
-            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 2 LATE_KINDS events after the draw
+            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 3 LATE_KINDS events after the draw (R42)
             events = [event for event in full if event[0] not in model.LATE_KINDS]
             added = max(added, len(full) - len(events))
             self.assertLessEqual(len(events), 14)
             if events[1][0] == "reply":  # a reply right after the first run, before any later letter
                 early += 1
             late += sum(1 for a, b in zip(events, events[1:]) if a[0] == "time" and b[0] == "review")
-        self.assertLessEqual(added, 2)
+        self.assertLessEqual(added, 3)  # R42: info_after_id is the third late event
         self.assertGreater(early, 5)
         self.assertGreater(late, 2)
 
@@ -475,7 +475,7 @@ class Fix88Checks(unittest.TestCase):
         added = 0
         for seed in range(1, 301):
             seq = model.generate(seed, 12)
-            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 2 LATE_KINDS events after the draw
+            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 3 LATE_KINDS events after the draw (R42)
             events = [event for event in seq["events"] if event[0] not in model.LATE_KINDS]
             added = max(added, len(seq["events"]) - len(events))
             self.assertLessEqual(len(events), 14)
@@ -487,7 +487,7 @@ class Fix88Checks(unittest.TestCase):
             if matches:
                 name = max(matches)[1]
                 starts[name] = starts.get(name, 0) + 1
-        self.assertLessEqual(added, 2)
+        self.assertLessEqual(added, 3)  # R42: info_after_id is the third late event
         self.assertGreaterEqual(sum(starts.values()), 120, starts)  # 40% of 300
         self.assertEqual(set(starts), set(model.SEEDED_STATES), starts)
         self.assertGreater(drafts, 20)  # draft mode: the held erasure
@@ -1727,7 +1727,16 @@ class MutateCheckTool(unittest.TestCase):
                                  "R36H", "R36I",
                                  "R37A", "R37B", "R37C", "R37D", "R37E",
                                  "R41A", "R41B", "R41C", "R41D", "R41E", "R41F", "R41G",
-                                 "R41H", "R41I", "R41J"]))  # R41b: greeting = the connection's own address (H), IPv6 literal (I), last resort (J)  # R41: EHLO name (A-C), tests/helpers.py shutdown_pool (D-G)  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
+                                 "R41H", "R41I", "R41J",
+                                 "R42A", "R42B", "R42C", "R42D", "R42E", "R42F", "R42G", "R42H", "R42I", "R42J",
+                                 "R42K", "R42L", "R42M", "R42N", "R42O", "R42P", "R42Q", "R42R",
+                                 "R42S", "R42T", "R42U", "R42V", "R42W", "R42X",
+                                 "R42Y", "R42Z", "R42AA", "R42AB",
+                                 "R42AC", "R42AD", "R42AE", "R42AF",
+                                 "R42AG", "R42AH", "R42AI", "R42AJ",
+                                 "R42AL", "R42AM", "R42AN", "R42AO", "R42AP", "R42AQ", "R42AR",
+                                 "R42AS", "R42AT", "R42AU",
+                                 "R42AV", "R42AW"]))  # R42g: two form dates of one chain: every form day kept (AV), every such date of an older home paused again (AW)  # R42f: a paused date the form replaces is cancelled (AS), read so in an older home (AT), a running past one stays missed (AU)  # R42e: 0011 superseded/answered letters (AG to AJ), the form date held under the pause (AL to AQ), a dismissed task of this pause (AR)  # R42d: review 42: 0011 and held cases (AC, AD), I32 widened (AE, AF)  # R42c: tests/model_invariants.py I32 attribution (Y too wide, Z and AA too narrow) and the info_after_id place (AB)  # R42b: a date v0.3.1 to v0.4.1 restarted under an open more_info task: the guard (S), the repair's days (T), the run's repair (U), the window reader (V), the repair at tasks done (W) and dismiss (X)  # R42: resume date (A-C), retry mark and H023 (D-H), no outside text (I-M), tests/helpers.py shutdown_pool (N-P), tests/model_invariants.py I32 and reach (Q, R)  # R41b: greeting = the connection's own address (H), IPv6 literal (I), last resort (J)  # R41: EHLO name (A-C), tests/helpers.py shutdown_pool (D-G)  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
         import importlib
         for name, ids in self.mc.KILLERS.items():
             self.assertTrue(ids, name)
@@ -2418,13 +2427,13 @@ class Round17Checks(unittest.TestCase):
             seq = model.generate(seed, 12, round14=True, round16=True, round17=True)
             self.assertTrue(seq["round17_paths"])
             self.assertTrue(seq["round17"])  # FIX116: I26, I27 and the all-silence-packs twin join the random tier
-            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 2 LATE_KINDS events after the draw
+            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 3 LATE_KINDS events after the draw (R42)
             events = [event for event in seq["events"] if event[0] not in model.LATE_KINDS]
             added = max(added, len(seq["events"]) - len(events))
             for name in starts:
                 prefix = model.ROUND17_STATES[name][0]
                 starts[name] += events[:len(prefix)] == prefix
-        self.assertLessEqual(added, 2)
+        self.assertLessEqual(added, 3)  # R42: info_after_id is the third late event
         self.assertEqual([name for name, n in starts.items() if n < 0.02 * 400], [], starts)
         for seed in range(1, 40):  # without the option every sequence is the one of round 16
             self.assertEqual(model.generate(seed, 12, round14=True, round16=True),
@@ -2675,13 +2684,13 @@ class Round18Findings(unittest.TestCase):
             seq = model.generate(seed, 12, round14=True, round16=True, round17=True, round18=True)
             self.assertTrue(seq["round18_paths"])
             self.assertTrue(seq["round18"])  # FIX122: I28 is judged in the random tier too
-            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 2 LATE_KINDS events after the draw
+            # R31 (part 3.2): judged on the drawn sequence; _late_events may add up to 3 LATE_KINDS events after the draw (R42)
             events = [event for event in seq["events"] if event[0] not in model.LATE_KINDS]
             added = max(added, len(seq["events"]) - len(events))
             for name in starts:
                 prefix = model.ROUND18_STATES[name][0]
                 starts[name] += events[:len(prefix)] == prefix
-        self.assertLessEqual(added, 2)
+        self.assertLessEqual(added, 3)  # R42: info_after_id is the third late event
         self.assertEqual([name for name, n in starts.items() if n < 0.02 * 400], [], starts)
         for seed in range(1, 40):  # without the option every sequence is the one of round 17
             self.assertEqual(model.generate(seed, 12, round14=True, round16=True, round17=True),
@@ -4128,11 +4137,20 @@ class Round41ShutdownPool(unittest.TestCase):
     wait.  ``Fix117Limits`` keeps its assertion that no worker is left running.  Each test is RED on 65d2a44 by an
     assertion (said per test)."""
 
-    def _shutdown(self, workers):
+    def _shutdown(self, workers, survivor=False):
+        """Run the helper on fake *workers*; return the seconds it waited.  R42: with *survivor* the helper must raise
+        ``helpers.PoolSurvivor`` (it is caught here and kept in ``self.raised``); without it, it must not raise."""
         clock = _R41Clock()
         pool = _R41Pool(workers)
+        self.raised = None
         with mock.patch.object(time, "monotonic", clock.monotonic), mock.patch.object(time, "sleep", clock.sleep):
-            helpers.shutdown_pool(pool)
+            if survivor:
+                # (getattr: on b51199f there is no PoolSurvivor, and the test must fail by an assertion, not an error)
+                with self.assertRaises(getattr(helpers, "PoolSurvivor", AssertionError)) as caught:
+                    helpers.shutdown_pool(pool)
+                self.raised = caught.exception
+            else:
+                helpers.shutdown_pool(pool)
         self.assertEqual(pool.shutdowns, [(False, True)])  # pending jobs cancelled, no wait on them
         return clock.now - 1000.0
 
@@ -4164,15 +4182,222 @@ class Round41ShutdownPool(unittest.TestCase):
 
     def test_c_a_worker_that_never_dies_does_not_hang_the_helper_and_stays_visible(self):
         # RED on 65d2a44: the helper never tries kill (the old helper did not hang either; the new one must not)
+        # R42: the helper now raises helpers.PoolSurvivor on such a worker (Round42ShutdownPool); the waits are unchanged
         worker = _R41Worker([True])
         ended = _R41Worker([True, False])  # a second worker that ends after terminate is not killed
-        elapsed = self._shutdown([worker, ended])
+        elapsed = self._shutdown([worker, ended], survivor=True)
         self.assertEqual(worker.calls.count("kill"), 1)
         self.assertNotIn("kill", ended.calls)
         self.assertLessEqual(elapsed, 10.2)  # two deadlines of 5 s, never more
         self.assertGreaterEqual(elapsed, 10)  # and it did wait both out
         self._joins_have_limits(worker)
-        self.assertTrue(worker.is_alive())  # left for the caller to see: Fix117Limits still fails on such a worker
+        self.assertTrue(worker.is_alive())
+
+
+class Round42ShutdownPool(Round41ShutdownPool):
+    """R42 (finding D): a worker that survives terminate, kill and both deadlines fails loudly wherever
+    ``helpers.shutdown_pool`` is used, without a hang, and the model suite's ``tearDownModule`` lets it through.  The
+    R41 tests run again here (inherited) with the same fakes.  Each new test says how it is RED on b51199f."""
+
+    def test_d_a_survivor_raises_pool_survivor_naming_it(self):
+        # RED on b51199f: the helper returns quietly; assertRaises(PoolSurvivor) fails
+        stuck = _R41Worker([True])
+        stuck.pid = 4242  # an invented pid, so the message can name it
+        elapsed = self._shutdown([stuck, _R41Worker([False])], survivor=True)
+        self.assertIsInstance(self.raised, AssertionError)  # a test failure, not an error
+        self.assertIn("1 of 2 pool worker(s) still alive", str(self.raised))
+        self.assertIn("4242", str(self.raised))
+        self.assertLessEqual(elapsed, 10.2)  # no hang: two deadlines, then the raise
+
+    def test_e_both_of_two_stubborn_workers_are_terminated_killed_and_waited_for(self):
+        # Kills a helper that handles only the first worker (mutant R42D1, workers[:1] / left[:1]): the second one
+        # is never terminated or killed, still reads alive and the helper raises PoolSurvivor
+        first = _R41Worker([True], dies_on_kill=True)
+        second = _R41Worker([True], dies_on_kill=True)
+        self._shutdown([first, second])  # no survivor: must not raise
+        for worker in (first, second):
+            self.assertEqual(worker.calls.count("terminate"), 1)
+            self.assertEqual(worker.calls.count("kill"), 1)
+            self.assertFalse(worker.is_alive())
+            self._joins_have_limits(worker)
+
+    def test_f_the_second_of_two_workers_surviving_is_reported(self):
+        # RED on b51199f: no raise.  Also kills a helper that checks only the first survivor
+        first = _R41Worker([True], dies_on_kill=True)
+        second = _R41Worker([True])
+        second.pid = 4343
+        self._shutdown([first, second], survivor=True)
+        self.assertIn("4343", str(self.raised))
+        self.assertIn("1 of 2 pool worker(s)", str(self.raised))  # only the second: the first was killed and is dead
+        self.assertFalse(first.is_alive())
+
+    def test_g_the_model_teardown_fails_on_a_survivor_and_still_prints_its_timing(self):
+        # RED on b51199f: tearDownModule calls the old helper, which returns quietly; nothing is raised
+        from tests import test_wp27_model
+        clock = _R41Clock()
+        pool = _R41Pool([_R41Worker([True])])
+        printed = []
+        with mock.patch.object(test_wp27_model, "_pool", pool), \
+                mock.patch.object(helpers, "watchdog_stop", lambda: None), \
+                mock.patch("builtins.print", lambda *a, **k: printed.append(a)), \
+                mock.patch.object(time, "monotonic", clock.monotonic), mock.patch.object(time, "sleep", clock.sleep):
+            with self.assertRaises(getattr(helpers, "PoolSurvivor", AssertionError)):
+                test_wp27_model.tearDownModule()
+        self.assertEqual(pool.shutdowns, [(False, True)])
+        self.assertTrue(printed)  # the timing line still comes out (try/finally)
+
+
+class Round42ResumeModel(unittest.TestCase):
+    """R42 (finding E): the model tier judges I32 on every real run (no reminder, silence letter or silence pack while a
+    more_info task of the request's pause is open), plays the orders of finding A as fixed sequences, and its random tier
+    reaches "ID answered, then more information asked".  Each test says how it is RED on b51199f."""
+
+    def _item(self, **change):
+        item = {"case": "BR-A", "task": 7, "request": "BR-A-01", "still_open": True, "reminders": [], "erasure": [],
+                "packs": []}
+        item.update(change)
+        return item
+
+    def test_a_check_i32_fires_on_each_output_while_the_task_is_open(self):
+        self.assertEqual(model.check_i32([self._item()]), [])
+        self.assertEqual(len(model.check_i32([self._item(reminders=["BR-A-02"])])), 1)
+        self.assertIn("erasure letter BR-A-03", model.check_i32([self._item(erasure=["BR-A-03"])])[0])
+        self.assertIn("silence_access pack", model.check_i32([self._item(packs=["silence_access"])])[0])
+        self.assertEqual(len(model.check_i32([self._item(reminders=["r"], erasure=["e"], packs=["silence_erasure"])])), 3)
+        # a task the run itself closed (never a person's answer: that comes between runs) is no fault
+        self.assertEqual(model.check_i32([self._item(still_open=False, reminders=["BR-A-02"])]), [])
+
+    def test_b_the_fixed_sequences_of_finding_a_are_in_the_tier_and_play_clean(self):
+        # RED on b51199f: the first and second sequences end in I32 (the reminder of the request goes out while the
+        # more_info task is open), the third the same way once the ID letter has left.  R42e (G1): the fourth and fifth
+        # (a web form submitted while the task is open) end in I32 on R42d too: the form's new date ran at once
+        names = [name for name, _brokers, _events, _must in model.FIXED_SEQUENCES]
+        for name, events, _must in model.R42_SEQUENCES:
+            self.assertIn(name, names)
+            found = model.play(["pt-people"], events)
+            self.assertIsNone(found, f"{name}: {found}")
+
+    @staticmethod
+    def _old_rule():
+        """b51199f's ``_resume_date``: the sent ID answer of the request is returned first, whatever task is open."""
+        from brokerrights import followup
+        real = followup._resume_date
+
+        def old_rule(conn, deadline):
+            request = conn.execute("SELECT ref FROM requests WHERE id = ?", (deadline["request_id"],)).fetchone()
+            sent = None if request is None else conn.execute(
+                "SELECT receipt_date FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' AND parent_ref = ? "
+                "AND state = 'sent' AND receipt_date IS NOT NULL ORDER BY id LIMIT 1",
+                (deadline["case_id"], request["ref"])).fetchone()
+            if sent is not None:
+                return followup._date(sent["receipt_date"])
+            return real(conn, deadline)
+        return old_rule
+
+    def test_c_i32_fires_on_the_codex_order_when_the_id_answer_is_read_first(self):
+        # The invariant bites: with the b51199f rule put back and R42b's guard and repair taken out (the program as it
+        # was), the codex order fires I32 and no other invariant first
+        from brokerrights import followup
+        with mock.patch.object(followup, "_resume_date", self._old_rule()), \
+                mock.patch.object(followup, "_info_task_holds", lambda conn, parent, last: False), \
+                mock.patch.object(followup, "_repause_early_restarts", lambda conn: 0):
+            found = model.play(["pt-people"], model.R42_SEQUENCES[0][1])
+        self.assertIsNotNone(found)
+        self.assertEqual(found.invariant, "I32", found)
+
+    def test_e_a_home_the_old_rule_keeps_damaging_sends_nothing_while_the_task_is_open(self):
+        # R42b: I32 judges a damaged home.  With the b51199f rule left in for the whole sequence, every run restarts
+        # the date again while the more_info task is open (the damage of v0.3.1 to v0.4.1, made anew on each run); the
+        # guard in silence_verdict and the repair before each run still keep every reminder, erasure letter and silence
+        # pack of that request back, so I32 never fires.  RED on R42 (and with the guard taken out): I32, as test_c.
+        # Other invariants may judge the restarted date itself, which no v0.4.2 home makes; only I32 is asserted
+        from brokerrights import followup
+        with mock.patch.object(followup, "_resume_date", self._old_rule()):
+            found = model.play(["pt-people"], model.R42_SEQUENCES[0][1])
+        self.assertTrue(found is None or found.invariant != "I32", found)
+
+    def test_d_the_random_tier_reaches_id_answered_then_more_information(self):
+        # RED on b51199f's model: no seed got an information demand after an answered ID demand on the same case
+        reached = []
+        for seed in range(1, 400):
+            events = model.generate(seed)["events"]
+            for i, event in enumerate(events):
+                if event[0] != "info_after_id":
+                    continue
+                demand = min(j for j in range(i) if events[j][0] == "reply" and events[j][2] == "id_request")
+                runs = [j for j in range(demand, i) if events[j][0] == "run_real"]
+                self.assertGreaterEqual(len(runs), 2, (seed, events))  # the ID answer left and the date restarted
+                self.assertEqual(event[1], events[demand][1])  # the same case
+                reached.append(seed)
+        self.assertGreaterEqual(len(reached), 3, reached)
+        for seed in model.LONG_TIER_SEEDS:
+            self.assertNotIn(seed, reached)
+
+    def test_f_a_pack_on_the_silence_of_another_letter_is_not_the_tasks(self):
+        # R42c (I2 21218, 21241, 22609, 22635): access BR-A-01 sent, the broker answers "moved" and asks for more
+        # information on it; the task answers the pause of BR-A-01.  The readdressed letter BR-A-02 has its own date and
+        # its own reminder BR-A-03, and the silence_access pack rests on that reminder's window.  RED on R42b: there is no
+        # i32_rests_on, and _check_i32 counted every silence_access pack of the case for an access request
+        details = [{"request_ref": "BR-A-01", "reminder_ref": "BR-A-03", "reason": "silence_access"}]
+        self.assertEqual(model.i32_rests_on("BR-A-01", details, {"BR-A-03": "BR-A-02"}, ["silence_access"]), (False, []))
+        # the erasure side (seed 40069): the task answers the pause of the erasure letter BR-A-03; its readdressed
+        # letter BR-A-04 went unanswered past its reminder BR-A-05.  The access silence before it rests on BR-A-01
+        details = [{"request_ref": "BR-A-01", "reminder_ref": "BR-A-02", "reason": "silence_access"},
+                   {"request_ref": "BR-A-03", "reminder_ref": "BR-A-05", "reason": "silence_erasure"}]
+        parents = {"BR-A-02": "BR-A-01", "BR-A-05": "BR-A-04"}
+        self.assertEqual(model.i32_rests_on("BR-A-03", details, parents, ["silence_erasure"]), (False, []))
+
+    def test_g_each_pack_on_the_silence_of_the_tasks_own_letter_still_counts(self):
+        # R42c, finding A kept: the codex order chases the letter whose pause the task answers.  The reminder BR-A-02
+        # reminded BR-A-01, so its silence_access pack counts, and the silence_erasure pack after the erasure letter sent
+        # on that silence counts too (two packs, two faults); a refusal pack is never a silence pack
+        details = [{"request_ref": "BR-A-01", "reminder_ref": "BR-A-02", "reason": "silence_access"}]
+        parents = {"BR-A-02": "BR-A-01"}
+        self.assertEqual(model.i32_rests_on("BR-A-01", details, parents, ["silence_access", "silence_erasure", "refusal"]),
+                         (True, ["silence_access", "silence_erasure"]))
+        self.assertEqual(len(model.check_i32([self._item(packs=["silence_access", "silence_erasure"])])), 2)
+        # the erasure letter's own pause: the pack on its own reminder's window counts for its task
+        details.append({"request_ref": "BR-A-03", "reminder_ref": "BR-A-04", "reason": "silence_erasure"})
+        parents["BR-A-04"] = "BR-A-03"
+        self.assertEqual(model.i32_rests_on("BR-A-03", details, parents, ["silence_erasure"]), (True, ["silence_erasure"]))
+        # a detail without reminder_ref is read on its chain root, as before R42c
+        self.assertEqual(model.i32_rests_on("BR-A-01", [{"request_ref": "BR-A-01", "reason": "silence_access"}], {},
+                                            ["silence_access"]), (True, ["silence_access"]))
+
+    def test_h_a_task_the_run_itself_opened_is_judged_too(self):
+        # R42d (review F7 a).  RED on R42c: there is no i32_judged_tasks; _check_i32 judged only the tasks read before the
+        # run, so a run that read the demand, restarted the date (old rule) and sent the reminder was never judged
+        before = [{"task": 7, "request": "BR-A-01"}, {"task": 8, "request": "BR-B-01"}]
+        after = [{"task": 7, "request": "BR-A-01"}, {"task": 9, "request": "BR-C-01"}]  # 8 closed, 9 opened in the run
+        self.assertEqual([item["task"] for item in model.i32_judged_tasks(before, after)], [7, 8, 9])
+        self.assertEqual(model.i32_judged_tasks([], after), after)
+        self.assertEqual(model.i32_judged_tasks(before, []), before)
+        # the task opened in the run with the request's reminder sent in that run: I32 fires
+        reminders, _erasure = model.i32_letters("BR-C-01", [("BR-C-02", "reminder", "BR-C-01")], {"BR-C-02": "BR-C-01"},
+                                                False)
+        self.assertEqual(len(model.check_i32([self._item(task=9, request="BR-C-01", reminders=reminders)])), 1)
+
+    def test_i_a_readdress_of_the_requests_reminder_counts_a_readdressed_letters_own_letters_do_not(self):
+        # R42d (review F7 b).  RED on R42c: there is no i32_letters, and _check_i32 watched only reminders and erasure
+        # letters, although a readdress of a reminder goes through that reminder's gate (mailer.silence_gate).
+        # BR-A-01 is the task's letter; BR-A-02 its readdressed letter ("we moved"), with its own date; BR-A-03 the
+        # reminder of BR-A-01, BR-A-05 the reminder of BR-A-02
+        parents = {"BR-A-03": "BR-A-01", "BR-A-05": "BR-A-02"}
+        new_sent = [("BR-A-03", "reminder", "BR-A-01"),
+                    ("BR-A-04", "readdress", "BR-A-03"),   # the reminder of BR-A-01 to a new address: the task's
+                    ("BR-A-05", "reminder", "BR-A-02"),    # the readdressed letter's own reminder: not the task's (Q6)
+                    ("BR-A-06", "readdress", "BR-A-05"),   # ... and its readdress letter: not the task's either
+                    ("BR-A-07", "readdress", "BR-A-01"),   # a readdress of the first letter is no silence letter
+                    ("BR-A-08", "erasure_objection", "BR-A-01")]
+        self.assertEqual(model.i32_letters("BR-A-01", new_sent, parents, False), (["BR-A-03", "BR-A-04"], []))
+        self.assertEqual(model.i32_letters("BR-A-01", new_sent, parents, True), (["BR-A-03", "BR-A-04"], ["BR-A-08"]))
+        # a task of the first letter never fires on the readdressed letter's own silence: its reminder, the readdress of
+        # that reminder and a pack on its window are all left out
+        details = [{"request_ref": "BR-A-01", "reminder_ref": "BR-A-05", "reason": "silence_access"}]
+        on_silence, packs = model.i32_rests_on("BR-A-01", details, parents, ["silence_access"])
+        own = [letter for letter in new_sent if letter[0] in ("BR-A-05", "BR-A-06", "BR-A-07")]
+        reminders, erasure = model.i32_letters("BR-A-01", own, parents, on_silence)
+        self.assertEqual(model.check_i32([self._item(reminders=reminders, erasure=erasure, packs=packs)]), [])
 
 
 # ---------------------------------------------------------------------------
@@ -6561,7 +6786,7 @@ class Round30C(unittest.TestCase):
         kinds = set()
         for seed in range(1, 60):
             events = model.generate(seed)["events"]
-            self.assertLessEqual(len(events), model.DEFAULT_MAX_STEPS + 4)
+            self.assertLessEqual(len(events), model.DEFAULT_MAX_STEPS + 5)  # R42: up to three late events
             for i, event in enumerate(events):
                 kinds.add(event[0])
                 if event[0] == "mailbox_reject":
@@ -6584,7 +6809,7 @@ class Round30C(unittest.TestCase):
                     old = model.generate(seed, **options)
                 kept = [event for event in new["events"] if event[0] not in late]
                 self.assertEqual(kept, old["events"], (seed, options))
-                self.assertLessEqual(len(new["events"]) - len(old["events"]), 2)
+                self.assertLessEqual(len(new["events"]) - len(old["events"]), 3)  # R42: info_after_id is the third
                 self.assertEqual({key: value for key, value in new.items() if key != "events"},
                                  {key: value for key, value in old.items() if key != "events"})
 
@@ -8913,7 +9138,8 @@ class Round37(unittest.TestCase):
         text = (root / "OPERATIONS.md").read_text(encoding="utf-8")
         start = text.index("## A dismissed ID-demand task (FIX68)")
         section = text[start:text.index("\n## ", start + 1)]
-        self.assertIn("or you close the case with `cases close REF --reason TEXT`; " + self.H024_DOC, section)  # RED before R37b
+        self.assertIn("What works today: you close the case with `cases close REF --reason TEXT`; " + self.H024_DOC,
+                      section)  # RED before R37b; R42g: the sentence R42e reworded
 
 
 if __name__ == "__main__":

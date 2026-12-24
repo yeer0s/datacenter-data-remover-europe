@@ -1442,7 +1442,9 @@ def deadline_outcome(conn, deadline, today=None):
     today = today or util.today_local()
     status = str(deadline["status"])
     extension = _chain_extended(conn, deadline)
-    if status == "cancelled":
+    # R42f (H2): a row stored missed that is still paused is one a form resubmission replaced (only tasks._fx_web_form of
+    # v0.3.1 to R42e wrote that pair): it neither ended nor was missed, so it reads as the cancelled row R42f writes
+    if status == "cancelled" or (status == "missed" and deadline["paused_from"] is not None):
         # An extension accepted in time cancels the statutory row: the same fact, and so the
         # same outcome, as one reviewed late (FIX71).
         return ("extended", None) if extension else ("cancelled", None)
@@ -1473,6 +1475,63 @@ def deadline_outcome(conn, deadline, today=None):
     return ("missed", None) if passed else (status, None)
 
 
+#: R42b: the reason ``silence_verdict`` gives when a ``more_info`` task of the request's own pause is open while that
+#: request's response date runs.  Only a home used with v0.3.1 to v0.4.1 has such a date (``_early_restart``); the run
+#: pauses it again (``_repause_early_restarts``), after which the ordinary paused reason holds the letter.
+_HELD_BY_INFO = "a more_info task of this request's pause is open"
+
+
+def _early_restart(conn, task):
+    """R42b: the response row that v0.3.1 to v0.4.1 restarted too early under this open ``more_info`` task, or ``None``.
+
+    Which request the task belongs to: the one the broker's message (payload ``message_id``) answers, by the one
+    attribution rule (``_reply_request``), and only if the task answers a pause (payload ``paused_from``, FIX74).  A
+    task opened with no open date keeps no stamp and paused nothing; a task ``_unfreeze_pause`` opens names no message.
+    The row is that request's newest live response row (statutory or extended): the row the demand paused, or the
+    extended row an extension notice made of it later.  The erasure letter, a letter by hand and a readdress letter
+    each have their own request and rows, so a task of an older request never holds their silence
+    (``_info_task_holds`` holds only the request's own date, or the chain's current date when it is that request's).
+    v0.4.2 never clears a pause while a ``more_info`` task of the case is open (``_resume_date``), so such a row that
+    started on or before the stamp and keeps no ``paused_from`` was restarted by the old rule.  A row a form
+    resubmission opened on the very day of the demand is a new date, not the paused one (the request then has an older
+    statutory row).  Returns ``(row, request, stamp)``."""
+    payload = json.loads(task["payload_json"] or "{}")
+    stamp = str(payload.get("paused_from") or "")[:10]
+    message_id = str(payload.get("message_id") or "")
+    if not stamp or not message_id.isdigit() or task["case_id"] is None:
+        return None
+    message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+    request = None if message is None else _reply_request(conn, int(task["case_id"]), message)
+    if request is None:
+        return None
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    rows = conn.execute(
+        "SELECT * FROM deadlines WHERE request_id = ? AND status != 'cancelled' AND kind IN (" + marks + ") ORDER BY id",
+        (int(request["id"]), *_RESPONSE_KINDS)).fetchall()
+    if not rows:
+        return None
+    row = rows[-1]
+    start = str(row["start_date"] or "")[:10]
+    if row["paused_from"] is not None or row["status"] not in ("open", "missed") or not start or start > stamp:
+        return None
+    if start == stamp and row["kind"] == "statutory_response" and conn.execute(
+            "SELECT COUNT(*) FROM deadlines WHERE request_id = ? AND kind = 'statutory_response'",
+            (int(request["id"]),)).fetchone()[0] > 1:
+        return None  # a date a form resubmission opened on the day of the demand: a new date
+    return row, request, stamp
+
+
+def _info_task_holds(conn, parent, last) -> bool:
+    """R42b: an open ``more_info`` task of the case answers the pause of *parent*'s own date, or of the chain's current
+    date *last*, and that date runs (``_early_restart``): the silence is not one until the task is done or declined."""
+    for task in conn.execute("SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'more_info' AND status = 'open' "
+                             "ORDER BY id", (int(parent["case_id"]),)).fetchall():
+        found = _early_restart(conn, task)
+        if found is not None and (int(found[0]["id"]) == int(last["id"]) or int(found[1]["id"]) == int(parent["id"])):
+            return True
+    return False
+
+
 def silence_verdict(conn, parent, today=None, reminder=False):
     """May a letter that exists because of SILENCE go out for *parent* today? (FIX70)
 
@@ -1499,6 +1558,9 @@ def silence_verdict(conn, parent, today=None, reminder=False):
     # a paused date of THIS letter holds the silence letter too, whichever date of the chain is the current one (R23, I2)
     if outcome == "paused" or any(row["status"] == "open" and row["paused_from"] for row in rows):
         return "early", "the response date is paused"
+    # R42b: a date v0.3.1 to v0.4.1 restarted while a more_info task of its own pause is open: held, never cancelled
+    if _info_task_holds(conn, parent, last):
+        return "early", _HELD_BY_INFO
     if outcome != "missed":
         if moved:
             return "obsolete", f"the response date moved to {last['due_date']} (extended or superseded)"
@@ -1521,27 +1583,54 @@ def _due_after_pause(deadline, paused_days: int) -> _dt.date:
 def _resume_one(conn, deadline, on: _dt.date) -> None:
     row = dict(deadline)
     on = max(on, _date(row["paused_from"]))
+    before = int(row["paused_days"] or 0)
     paused_days = clock.resume(row, on)
+    due = _due_after_pause(deadline, paused_days)
+    kept = _date(deadline["due_date"])
+    # R42e (G1): a form resubmission keeps the old date when it is later than a month from the form (tasks._fx_web_form);
+    # paused from its own first day (hold_form_date), that kept date moves on by the same days, so the recorded date never
+    # comes before it.  Only such a row: statutory, paused from its start day, after an older response row of its request
+    if (kept is not None and deadline["kind"] == "statutory_response"
+            and str(deadline["start_date"])[:10] == str(deadline["paused_from"])[:10]
+            and kept > _due_after_pause(deadline, before) and conn.execute(
+                "SELECT 1 FROM deadlines WHERE request_id = ? AND id < ? AND kind IN (?, ?)",
+                (deadline["request_id"], int(deadline["id"]), *_RESPONSE_KINDS)).fetchone() is not None):
+        due = max(due, clock.roll_weekend(kept + _dt.timedelta(days=paused_days - before)))
     conn.execute(
         "UPDATE deadlines SET paused_from = NULL, paused_days = ?, due_date = ?, "
         "updated_at = ? WHERE id = ?",
-        (paused_days, _due_after_pause(deadline, paused_days).isoformat(),
-         util.utcnow_iso(), int(deadline["id"])))
+        (paused_days, due.isoformat(), util.utcnow_iso(), int(deadline["id"])))
 
 
 def _resume_date(conn, deadline):
-    """The date a paused deadline restarts, or ``None`` while it must stay paused."""
+    """The date a paused deadline restarts, or ``None`` while it must stay paused.
+
+    R42: the date restarts only when every demand of THIS pause is answered, on the day the last one was answered.  An
+    open ``more_info`` task of the case keeps it paused, whatever ID answer is on file.  An ID answer (the sent
+    ``id_wall_reply`` of the request) answers only a pause that had begun when it reached the broker: one received
+    before ``paused_from`` answered an earlier pause, which it ended then, and it never ends a later one.  Before R42
+    the sent ID answer was read first and returned at once, so an information demand after an answered ID demand (or
+    while its letter was going out) lost its pause in the same run.  The days of earlier pauses are already in
+    ``paused_days``; ``_resume_one`` adds this pause's days to them.
+    R42e (G2): a ``more_info`` task of this pause (its stamp, or the form pause it names, ``_FORM_PAUSE``) answers it
+    only when done; when the last such task closed was DISMISSED the date stays paused whatever ID answer is on file, in
+    either order of the two demands (health H024 names it).  Before R42e an ID answer received on or after the stamp
+    restarted it once the task was dismissed.  A task of this pause done later than the dismissed one still restarts it.
+    """
     request = None
     if deadline["request_id"] is not None:
         request = conn.execute("SELECT ref FROM requests WHERE id = ?",
                                (deadline["request_id"],)).fetchone()
+    paused = _date(deadline["paused_from"])
+    answers = []
     if request is not None:
         sent = conn.execute(
             "SELECT receipt_date FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' "
             "AND parent_ref = ? AND state = 'sent' AND receipt_date IS NOT NULL "
             "ORDER BY id LIMIT 1", (deadline["case_id"], request["ref"])).fetchone()
-        if sent is not None:
-            return _date(sent["receipt_date"])
+        on = None if sent is None else _date(sent["receipt_date"])
+        if on is not None and (paused is None or on >= paused):  # R42: an answer to an earlier pause is not this one's
+            answers.append(on)
     waiting = conn.execute(
         "SELECT 1 FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' "
         "AND (state NOT IN ('sent', 'cancelled', 'failed', 'bounced') OR (state = 'failed' "
@@ -1552,22 +1641,185 @@ def _resume_date(conn, deadline):
         (deadline["case_id"],)).fetchone()
     if waiting is not None or open_task is not None:
         return None
-    paused = deadline["paused_from"]
     for task in conn.execute(
-            "SELECT done_at, payload_json FROM human_tasks WHERE case_id = ? AND kind = 'more_info' "
-            "AND status = 'done' AND done_at IS NOT NULL ORDER BY done_at DESC",
+            "SELECT status, done_at, payload_json FROM human_tasks WHERE case_id = ? AND kind = 'more_info' "
+            "AND status IN ('done', 'dismissed') AND done_at IS NOT NULL ORDER BY done_at DESC, id DESC",
             (deadline["case_id"],)).fetchall():
         on = routine._local_date(task["done_at"])
-        mine = json.loads(task["payload_json"]).get("paused_from")
+        payload = json.loads(task["payload_json"])
+        mine = payload.get("paused_from")
+        ours = deadline["paused_from"] in (mine, *(payload.get(_FORM_PAUSE) or ()))  # R42e/R42g: or any form date it held
+        if task["status"] == "dismissed":
+            if ours:
+                return None  # R42e (G2): this pause's last task was dismissed: paused whatever ID answer, H024 names it
+            continue
         # A task answers only the pause it was opened for (FIX74); a task row from before the
         # stamp existed has none and still counts.
-        if on is not None and (mine is None or mine == paused):
-            return on
-    return None
+        if on is not None and (mine is None or ours):
+            answers.append(on)
+            break
+    # R42: the last answer restarts the date (an ID answer and this pause's task: whichever came later)
+    return max(answers) if answers else None
+
+
+#: R42e (G1): the payload key of a ``more_info`` task that names the pause of a date a form resubmission opened while the
+#: task was open (``hold_form_date``).  The task answers that pause as well as its own (``paused_from``, FIX74).
+#: R42g: a list of days, one per such date: two form dates of one chain (the first letter's and its readdress letter's)
+#: can wait for the same task, and before R42g the second overwrote the first, which then stayed paused for good.
+_FORM_PAUSE = "form_paused_from"
+
+
+def _demand_root(conn, task):
+    """R42e (G1): ``(root, message)`` for a ``more_info`` task: the first letter of the chain whose request the broker's
+    demand answers, by the one attribution rule (payload ``message_id``, ``_reply_request``), or ``None`` (a task
+    ``_unfreeze_pause`` opens names no message).  One request is one chain: its letter, reminders, readdress letters and
+    ID answers (``_chain_root``); the erasure letter and a letter by hand are requests of their own."""
+    message_id = str(json.loads(task["payload_json"] or "{}").get("message_id") or "")
+    if not message_id.isdigit() or task["case_id"] is None:
+        return None
+    message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+    request = None if message is None else _reply_request(conn, int(task["case_id"]), message)
+    if request is None:
+        return None
+    return _chain_root(conn, request) or request, message
+
+
+def _mark_form_pause(conn, row, day, tasks) -> None:
+    """R42e (G1): pause *row* from *day*, and name that pause in each of *tasks* (``_FORM_PAUSE``).  R42g: the day is
+    added to the days the task already names, read from the stored row (a caller's row may be older)."""
+    conn.execute("UPDATE deadlines SET paused_from = ?, updated_at = ? WHERE id = ?",
+                 (day, util.utcnow_iso(), int(row["id"])))
+    for task in tasks:
+        stored = conn.execute("SELECT payload_json FROM human_tasks WHERE id = ?", (int(task["id"]),)).fetchone()
+        payload = json.loads(stored["payload_json"] or "{}")
+        days = payload.get(_FORM_PAUSE) or []
+        payload[_FORM_PAUSE] = days if day in days else days + [day]
+        conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?",
+                     (util.canonical_json(payload), int(task["id"])))
+
+
+def hold_form_date(conn, row, today) -> bool:
+    """R42e (G1): pause from *today* the statutory row a form resubmission has just opened (``tasks._fx_web_form``) while a
+    demand about the same request is not answered yet; True when it did.  The caller owns the transaction.
+
+    v0.3.1 to v0.4.2 before R42e cancelled the paused row (or left it missed) and opened this row running, so nothing held
+    it: a reminder, the erasure letter and a silence pack could follow while the broker's question was open (I32).  Now
+    the row is paused when an open ``more_info`` task answers a demand about the same request (``_demand_root``: a task
+    about another request never holds it), or when an ID answer to that request is still on its way (the letters
+    ``_resume_date`` waits for: not sent, cancelled, bounced or lost).  It is paused from the form's day, so a restart adds
+    only the days from then on.  ``_resume_date`` restarts it when the task is done or declined (its payload names this
+    pause, ``_FORM_PAUSE``) and the ID answer reached the broker on or after that day; a dismissed task leaves it paused
+    with H024, as for any date.  ``_resume_one`` keeps a later old date the form kept, moved on by the same days."""
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    root = _chain_root(conn, request) or request
+    tasks = []
+    for task in conn.execute("SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'more_info' AND status = 'open' "
+                             "ORDER BY id", (int(row["case_id"]),)).fetchall():
+        found = _demand_root(conn, task)
+        if found is not None and int(found[0]["id"]) == int(root["id"]):
+            tasks.append(task)
+    waiting = conn.execute(  # the request's own ID answer, as _resume_date reads it (parent_ref = the request)
+        "SELECT 1 FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' AND parent_ref = ? "
+        "AND (state NOT IN ('sent', 'cancelled', 'failed', 'bounced') OR (state = 'failed' "
+        "AND state_reason LIKE 'tempfail%' AND attempts < 3))", (int(row["case_id"]), str(request["ref"]))).fetchone()
+    if not tasks and waiting is None:
+        return False
+    _mark_form_pause(conn, row, today.isoformat(), tasks)
+    return True
+
+
+def _repause_form_date(conn, task) -> bool:
+    """R42e (G1): a home from before R42e whose form resubmission opened a running date under this open task: pause that
+    date from its first day (the form's day), as ``hold_form_date`` would have; R42g: every such date, True when it paused
+    at least one (before R42g it stopped at the first, so a second form date of the chain kept running).  Only a
+    statutory row still open (a row already written missed may have had its reminder: a known issue), not paused, of a
+    request of the task's chain, that started on or after the day of the demand and after an older response row of the
+    same request (a form resubmission; the first date of a request is never one, and a demand that came after the form
+    paused that date itself)."""
+    found = _demand_root(conn, task)
+    if found is None:
+        return False
+    root, message = found
+    since = str(json.loads(task["payload_json"] or "{}").get("paused_from") or "")[:10] or str(
+        routine._local_date(message["received_at"]) or "")
+    if not since:
+        return False
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    paused = False  # R42g: every such date (the first letter's and its readdress letter's form), not only the first
+    for row in conn.execute(
+            "SELECT d.* FROM deadlines d WHERE d.case_id = ? AND d.kind = 'statutory_response' AND d.status = 'open' "
+            "AND d.paused_from IS NULL AND d.start_date >= ? AND EXISTS (SELECT 1 FROM deadlines o "
+            "WHERE o.request_id = d.request_id AND o.id < d.id AND o.kind IN (" + marks + ")) ORDER BY d.id",
+            (int(task["case_id"]), since, *_RESPONSE_KINDS)).fetchall():
+        request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+        if request is not None and int((_chain_root(conn, request) or request)["id"]) == int(root["id"]):
+            _mark_form_pause(conn, row, str(row["start_date"])[:10], [task])
+            paused = True
+    return paused
+
+
+def repause_early_restart(conn, task) -> bool:
+    """R42b: pause again the date that v0.3.1 to v0.4.1 restarted while this open ``more_info`` task of its pause is
+    open.  True when it changed the row.  The caller owns the transaction.
+
+    The old rule (``_resume_date`` read the request's first sent ID answer before anything else) restarted the date on
+    ``max(that answer's receipt day, paused_from)`` (``_resume_one``) and added the days up to it to ``paused_days``.
+    The repair gives the row back the pause it had: ``paused_from`` = the task's stamp, those days taken off again (so
+    they are counted once, when the task is done), and a row ``_remind`` already wrote ``missed`` is ``open`` again (the
+    date it passed was not the real one).  Then it is exactly the row v0.4.2 would have kept: ``_resume_date`` restarts
+    it when the task is done or declined, and a dismissed task leaves it paused with H024, as in any home.  Only a
+    pause that is the task's own (``_early_restart``) on an open, unheld case, whose silence is not answered, whose
+    request has a sent ID answer (without one the old rule restarted nothing), and whose ``paused_days`` holds at least
+    those days; any other row is left as it is and ``silence_verdict`` still holds its letters while the task is open.
+    Every run calls it (``_repause_early_restarts``), and so do ``tasks done`` and ``tasks dismiss`` before they close a
+    ``more_info`` task, so a task worked before the first run after the upgrade finds its date repaired too.  A row the
+    old rule restarted is found only while its task is open: a task finished or dismissed before the upgrade cannot be
+    told from one whose date was rightly restarted."""
+    if task["kind"] != "more_info" or task["status"] != "open" or task["case_id"] is None:
+        return False
+    case = _case_row(conn, task["case_id"])
+    if case is None or not _case_open(case) or case["held_at"] is not None:
+        return False
+    if _repause_form_date(conn, task):  # R42e (G1): a form's date that ran under this task is paused from its first day
+        return True
+    found = _early_restart(conn, task)
+    if found is None:
+        return False
+    row, request, stamp = found
+    if deadline_outcome(conn, row)[0] not in ("open", "missed"):
+        return False  # met, answered late or extended: no silence of it is left to hold
+    sent = conn.execute(
+        "SELECT receipt_date FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' "
+        "AND parent_ref = ? AND state = 'sent' AND receipt_date IS NOT NULL "
+        "ORDER BY id LIMIT 1", (int(row["case_id"]), str(request["ref"]))).fetchone()  # the old rule's answer
+    paused = _date(stamp)
+    answer = None if sent is None else _date(sent["receipt_date"])
+    if paused is None or answer is None:
+        return False  # with no sent ID answer the old rule restarts nothing either: not its row
+    counted = max(0, (answer - paused).days)  # the days the old restart added for this pause
+    if int(row["paused_days"] or 0) < counted:
+        return False
+    conn.execute(
+        "UPDATE deadlines SET paused_from = ?, paused_days = ?, status = 'open', updated_at = ? WHERE id = ?",
+        (stamp, int(row["paused_days"] or 0) - counted, util.utcnow_iso(), int(row["id"])))
+    return True
+
+
+def _repause_early_restarts(conn) -> int:
+    """R42b: ``repause_early_restart`` for every open ``more_info`` task, in one transaction."""
+    count = 0
+    with db.transaction(conn):
+        for task in conn.execute("SELECT * FROM human_tasks WHERE kind = 'more_info' AND status = 'open' "
+                                 "ORDER BY id").fetchall():
+            count += int(repause_early_restart(conn, task))
+    return count
 
 
 def _resume_paused(ctx) -> int:
     conn = ctx.conn
+    _repause_early_restarts(conn)  # R42b: a date v0.3.1 to v0.4.1 restarted too early is paused again first
     marks = ", ".join("?" for _ in _RESPONSE_KINDS)
     rows = conn.execute(
         "SELECT * FROM deadlines WHERE status = 'open' AND paused_from IS NOT NULL "

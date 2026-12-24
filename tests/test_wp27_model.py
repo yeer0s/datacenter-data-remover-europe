@@ -634,11 +634,15 @@ class MutationsKilled(unittest.TestCase):
 
 def tearDownModule():
     helpers.watchdog_stop()
-    if _pool is not None:
-        helpers.shutdown_pool(_pool)  # FIX117: no wait; pending jobs cancelled, a stuck worker killed
-    print(f"\nmodel test tier: {TOTAL_SEQUENCES} sequences (max_steps {MAX_STEPS}) plus the fixed sequences in "
-          f"{max(_done_at, default=0):.0f}s wall-clock on {WORKERS} worker processes; the mutation check took "
-          f"{max(_mutation_seconds, default=0):.0f}s; the whole tier {time.monotonic() - _started:.0f}s")
+    try:
+        if _pool is not None:
+            # FIX117: no wait; pending jobs cancelled, a stuck worker killed.  R42: a worker that survives the kill raises
+            # helpers.PoolSurvivor here, so the tier fails (an error of tearDownModule) instead of ending quietly.
+            helpers.shutdown_pool(_pool)
+    finally:
+        print(f"\nmodel test tier: {TOTAL_SEQUENCES} sequences (max_steps {MAX_STEPS}) plus the fixed sequences in "
+              f"{max(_done_at, default=0):.0f}s wall-clock on {WORKERS} worker processes; the mutation check took "
+              f"{max(_mutation_seconds, default=0):.0f}s; the whole tier {time.monotonic() - _started:.0f}s")
 
 
 if __name__ == "__main__":

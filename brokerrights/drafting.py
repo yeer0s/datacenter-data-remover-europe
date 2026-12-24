@@ -722,6 +722,11 @@ def redraft_if_unapproved(conn, request_row) -> bool:
     Only requests in state ``drafted`` or ``failed`` are touched.  The request
     keeps its id and ref, so no UNIQUE constraint can fire.  An EN request or a
     language that is approved now is left unchanged (M13).
+
+    R42: a ``failed`` letter waiting for its retry keeps its ``tempfail`` reason,
+    because the retry is selected by ``state_reason LIKE 'tempfail%'`` (mailer,
+    followup, health, tasks).  Before R42 the redraft wrote its own reason over
+    it, so a skip after the redraft (a full cap) lost the letter for good.
     """
     state = _row_value(request_row, "state", None)
     if state not in ("drafted", "failed"):
@@ -750,7 +755,9 @@ def redraft_if_unapproved(conn, request_row) -> bool:
     with db.transaction(conn):
         cursor = conn.execute(
             "UPDATE requests SET language = 'en', template_id = ?, "
-            "template_sha256 = ?, body_sha256 = ?, state_reason = ?, "
+            "template_sha256 = ?, body_sha256 = ?, "
+            # R42: a letter waiting for its retry keeps the tempfail mark that makes it retryable
+            "state_reason = CASE WHEN state_reason LIKE 'tempfail%' THEN state_reason ELSE ? END, "
             "updated_at = ? WHERE id = ? AND state IN ('drafted', 'failed')",
             (
                 f"en/{kind}",

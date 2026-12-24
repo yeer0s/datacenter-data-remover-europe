@@ -217,9 +217,14 @@ def _work(conn, today: _dt.date, out: list) -> None:
             "(person only) run 'scheduler-setup', update the task line it prints, "
             "and check BR_HOME and BR_SCHEDULER_TOKEN_FILE in the task"))
 
+    # R42: a case in stage ``new`` counts too (before R42 it was left out, so a first letter lost after a redraft was
+    # silent and unnamed).  The one ``new`` case that something still follows is the one whose first letter the scope
+    # check cancelled: ``routine`` plans it again once its broker is back in scope (FIX143).
     silent_ids = [int(row["id"]) for row in conn.execute(
         "SELECT c.id FROM cases c WHERE c.id IN (" + drafting.open_case_ids_sql() + ") "
-        "AND c.stage NOT IN ('new', 'escalation_ready') "
+        "AND c.stage != 'escalation_ready' "
+        "AND NOT (c.stage = 'new' AND EXISTS (SELECT 1 FROM requests f WHERE f.case_id = c.id AND f.kind = 'access' "
+        "AND f.parent_ref = '' AND f.state = 'cancelled' AND f.state_reason = ?)) "
         "AND c.paused_at IS NULL "
         "AND c.held_at IS NULL "  # a held case is not silent: a person took it over (R23)
         "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.case_id = c.id "
@@ -229,7 +234,8 @@ def _work(conn, today: _dt.date, out: list) -> None:
         "AND t.status = 'open') "
         # a classified reply (a reviewed one too) that no run has applied yet: the next run follows up (FIX77)
         "AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.case_id = c.id AND x.direction = 'in' "
-        "AND x.classification IS NOT NULL AND x.needs_review = 0 AND x.handled_at IS NULL)").fetchall()
+        "AND x.classification IS NOT NULL AND x.needs_review = 0 AND x.handled_at IS NULL)",
+        (followup.routine.SCOPE_CANCELLED,)).fetchall()
         # An open deadline follows a case up unless its outcome says it is already answered (FIX71), or that an
         # extended row of the same chain has taken its date over: the chain's current row follows the case (16b-1).
         if not any(followup.deadline_outcome(conn, d, today)[0] not in ("met", "answered_late", "extended")
@@ -264,7 +270,8 @@ def _work(conn, today: _dt.date, out: list) -> None:
             "H024", "warn",
             f"{frozen} response deadline(s) are paused for an ID demand with no open task to "
             "answer it: the clock will never restart",
-            "run 'cases show' on the case; create the answer (or 'tasks done' a more_info task) "
+            "run 'cases show' on the case; unless a more_info task of this pause was dismissed (then no ID answer "
+            "restarts it), create the answer "
             "so the deadline resumes, or close the case, but if a 'dead_address' task of the case is refused, "
             "only once that refusal names 'cases close'"))
 

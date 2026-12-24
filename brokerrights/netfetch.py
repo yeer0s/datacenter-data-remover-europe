@@ -41,6 +41,19 @@ class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _failure(exc) -> str:
+    """R42: a failed fetch in our own words.  The server's own text (the reason phrase of an HTTP status, a bad status
+    a ``ValueError`` quotes) never goes in: the message reaches an agent in the run's warnings.  What is kept: the HTTP
+    status code, or the class of the error and its ``errno``."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"fetch failed: HTTP status {int(exc.code)}"
+    reason = exc
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        reason = exc.reason  # the socket or TLS error underneath (a text reason is not shown: it is named URLError)
+    code = getattr(reason, "errno", None)
+    return f"fetch failed: {type(reason).__name__}" + (f" (errno {code})" if isinstance(code, int) else "")
+
+
 def get_bytes(url: str, *, timeout: float = 10, max_bytes: int = 2_000_000,
               headers: dict | None = None) -> bytes:
     """GET *url* and return the body; refuse anything over *max_bytes*."""
@@ -59,7 +72,7 @@ def get_bytes(url: str, *, timeout: float = 10, max_bytes: int = 2_000_000,
     except FetchError:
         raise
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FetchError(util.redact(f"fetch failed: {exc}")) from exc
+        raise FetchError(_failure(exc)) from exc  # R42: no server text; the cause keeps the details (breach reads .code)
     if len(body) > max_bytes:
         raise FetchError("response larger than the size cap")
     return body

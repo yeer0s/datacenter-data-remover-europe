@@ -1780,6 +1780,77 @@ class TestMailer(unittest.TestCase):
         )
         self.assertEqual(outcomes["access_sent"]["stage"], "erasure_sent")
 
+    # -- R42 (finding B): a redraft never takes the retry mark off a failed letter ------------------------------------
+    def _r42_failed_letter(self, language):
+        """One first letter that met a temporary failure: state failed, ``tempfail ...``, attempts 1.  The templates
+        are a copy, so a test may edit one."""
+        original = drafting.TEMPLATES_DIR
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        copy = Path(tmp.name) / "templates"
+        shutil.copytree(original, copy)
+        drafting.TEMPLATES_DIR = copy
+        self.addCleanup(setattr, drafting, "TEMPLATES_DIR", original)
+        subject_id = self._subject()
+        self._ready()
+        contact = _insert_broker(self.conn, "d-pt-example", "pt.example", language=language,
+                                 contact="tempfail@pt.example")
+        planned = _plan_request(self.conn, subject_id, "d-pt-example", language=language, contact_id=contact)
+        self._draft()
+        self._send(dry=False)
+        row = _request(self.conn, planned["ref"])
+        self.assertEqual((row["state"], row["attempts"]), ("failed", 1))
+        self.assertTrue(row["state_reason"].startswith("tempfail"))
+        return planned["ref"], copy
+
+    def _r42_approve(self, langs):
+        self.conn.execute(
+            "INSERT INTO sample_reviews (approved_at, templates_sha256, approved_langs_json, samples_json) "
+            "VALUES (?, ?, ?, '[]')", (util.utcnow_iso(), drafting.templates_sha256(), util.canonical_json(langs)))
+
+    def test_r42_a_language_fallback_then_a_full_cap_keeps_the_retry(self):
+        # The order of the codex report.  RED on b51199f: after the capped run the row reads "redrafted: pt not
+        # approved", no run selects it again, and attempts stays 1 on the later day
+        ref, copy = self._r42_failed_letter("pt")
+        template = copy / "pt" / "access.txt"
+        template.write_text(template.read_text(encoding="utf-8") + "\nInvented edit for R42.\n", encoding="utf-8")
+        self._r42_approve(["en"])  # the edit lapsed both approvals; English only is approved again
+        real = mailer.caps_state
+
+        def full(*args, **kwargs):
+            state = dict(real(*args, **kwargs))
+            state["new_today"] = 50
+            return state
+
+        with mock.patch.object(mailer, "caps_state", full):
+            skipped = self._send(dry=False)
+        self.assertGreaterEqual(skipped["skipped"], 1)
+        row = _request(self.conn, ref)
+        self.assertEqual((row["state"], row["language"], row["attempts"]), ("failed", "en", 1))
+        self.assertTrue(row["state_reason"].startswith("tempfail"), row["state_reason"])
+
+        with mock.patch.dict(os.environ, {"BR_TODAY": "2027-06-01"}):
+            self._send(dry=False)  # the cap has cleared: the retry goes out (and meets the same temporary failure)
+        row = _request(self.conn, ref)
+        self.assertEqual(row["attempts"], 2)
+        self.assertTrue(row["state_reason"].startswith("tempfail"))
+
+    def test_r42_b_a_dry_run_after_a_template_change_keeps_the_retry(self):
+        # Step 3 of send_drafted ("redrafted: template changed") runs in a dry run too.  RED on b51199f: the dry run
+        # writes its reason over "tempfail ..." and the letter is never retried
+        ref, copy = self._r42_failed_letter("en")
+        template = copy / "en" / "access.txt"
+        template.write_text(template.read_text(encoding="utf-8") + "\nInvented edit for R42.\n", encoding="utf-8")
+        self._r42_approve(["en"])
+        with mock.patch.dict(os.environ, {"BR_TODAY": "2027-06-01"}):
+            self._send(dry=True)
+        row = _request(self.conn, ref)
+        self.assertEqual((row["state"], row["attempts"]), ("failed", 1))
+        self.assertTrue(row["state_reason"].startswith("tempfail"), row["state_reason"])
+        with mock.patch.dict(os.environ, {"BR_TODAY": "2027-06-02"}):
+            self._send(dry=False)
+        self.assertEqual(_request(self.conn, ref)["attempts"], 2)
+
 
 class TestScopeNeverCancelsOpenCases(unittest.TestCase):
     """FIX33: nothing is sent outside the scope; open cases are paused, not cancelled."""

@@ -659,6 +659,38 @@ class TestDrafting(unittest.TestCase):
                 self.assertFalse(drafting.redraft_if_unapproved(conn, second))
                 self.assertEqual(_request_row(conn, second_id)["language"], "pt")
 
+    def test_11b_r42_redraft_keeps_the_tempfail_mark_of_a_failed_letter(self):
+        # R42 (finding B).  RED on b51199f: the redraft writes "redrafted: pt not approved" over "tempfail 451 ...",
+        # and every reader of the retry (state_reason LIKE 'tempfail%') loses the letter
+        with temp_home():
+            with database() as conn:
+                subject_id = _add_subject(conn)
+                broker_id = _insert_broker(
+                    conn, "d-pt-people-example", "PT People",
+                    "pt-people.example", "PT", "pt",
+                )
+                case_id = _insert_case(conn, subject_id, broker_id, "BR-A2345672")
+                _fake_review(conn, ["en"])
+                failed_id = _insert_request(
+                    conn, ref="BR-A2345672-01", case_id=case_id, subject_id=subject_id,
+                    broker_id=broker_id, kind="access", language="pt", state="failed",
+                )
+                conn.execute("UPDATE requests SET state_reason = 'tempfail 451 invented try later', attempts = 1 "
+                             "WHERE id = ?", (failed_id,))
+                self.assertTrue(drafting.redraft_if_unapproved(conn, _request_row(conn, failed_id)))
+                row = _request_row(conn, failed_id)
+                self.assertEqual(row["language"], "en")  # the redraft itself still happens
+                self.assertEqual(row["state"], "failed")
+                self.assertEqual(row["attempts"], 1)  # the 3-attempt limit counts on
+                self.assertEqual(row["state_reason"], "tempfail 451 invented try later")
+                drafted_id = _insert_request(
+                    conn, ref="BR-A2345672-02", case_id=case_id, subject_id=subject_id,
+                    broker_id=broker_id, kind="access", language="pt", state="drafted", round_number=2,
+                )
+                self.assertTrue(drafting.redraft_if_unapproved(conn, _request_row(conn, drafted_id)))
+                # a letter with no tempfail mark gets the redraft reason as before
+                self.assertEqual(_request_row(conn, drafted_id)["state_reason"], "redrafted: pt not approved")
+
     def test_12b_reminder_cites_the_extended_deadline_not_the_cancelled_one(self):
         # FIX44 (Delta 3, 3): after a valid 3-month extension the one-month deadline is
         # cancelled; the letter must carry the effective date, 5 June 2027.

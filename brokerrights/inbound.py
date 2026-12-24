@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import db, drafting, mailer, normalise, paths, receipts, safety as safety_rules, util
-from .errors import SafetyRefusal
+from .errors import BrError, SafetyRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -849,6 +849,15 @@ def _done_name(folder: Path, name: str, raw: bytes) -> Path:
     return target
 
 
+def _failure(exc) -> str:
+    """R42: why one message could not be stored, for the run report (which an agent reads).  The message is broker
+    mail, and an error raised while parsing it may quote its headers or bytes, so only our own messages (a ``BrError``)
+    keep their text; any other error is named by its class.  The log line keeps the full text for the person."""
+    if isinstance(exc, BrError):
+        return util.redact(exc.msg)
+    return f"{type(exc).__name__} while storing the message (see the log)"
+
+
 def _ingest_maildrop(conn, cfg, result: dict) -> None:
     drop = paths.home() / "inbox-drop"
     done = drop / "done"
@@ -862,7 +871,7 @@ def _ingest_maildrop(conn, cfg, result: dict) -> None:
         except Exception as exc:  # one bad file never hides the others
             text = util.redact(str(exc))
             logger.error("maildrop file %s failed: %s", path.name, text)
-            result["errors"].append(f"{path.name}: {text}")
+            result["errors"].append(f"{path.name}: {_failure(exc)}")  # R42: the log keeps the text, the report does not
         else:
             result["files"] += 1
 
@@ -887,7 +896,7 @@ def _ingest_imap(conn, cfg, factory, result: dict) -> None:
             # Do not move the cursor past a message that was not stored.
             text = util.redact(str(exc))
             logger.error("IMAP UID %s failed: %s", item.uid, text)
-            result["errors"].append(f"UID {item.uid}: {text}")
+            result["errors"].append(f"UID {item.uid}: {_failure(exc)}")  # R42: the log keeps the text, the report does not
             stopped.add(item.prefix)
             continue
         key = item.prefix + "last_uid"

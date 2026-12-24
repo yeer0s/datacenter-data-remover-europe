@@ -133,6 +133,11 @@ def domain_of_email(addr):
     return registrable(host) or ""
 
 
+class ParseError(ValueError):
+    """R42: an upstream list that cannot be parsed.  The message is our own words, the list's label and a line number;
+    never the upstream text itself (``refresh`` puts it into a warning that an agent reads)."""
+
+
 class MiniYaml:
     """Strict line parser for the flat YAML shape of delistd data files (PyYAML not installed)."""
 
@@ -158,9 +163,24 @@ class MiniYaml:
 
     @staticmethod
     def loads(text, label="<text>"):
-        """Parse YAML *text*; raise ``ValueError`` naming *label* and the line on bad input."""
+        """Parse YAML *text*; raise ``ParseError`` (a ``ValueError``) naming *label* and the line NUMBER on bad input.
+
+        R42: the line itself is never in the message (before R42 it was, and ``refresh`` handed it to an agent); a bad
+        quoted scalar (``json.loads`` in ``scalar``) is reported the same way, by its line number."""
+        lines = text.splitlines()
+        state = {"n": 0}
+        try:
+            return MiniYaml._loads(lines, label, state)
+        except ParseError:
+            raise
+        except ValueError:
+            raise ParseError(f"{label}: unparsed line {state['n']}") from None
+
+    @staticmethod
+    def _loads(lines, label, state):
         out, top, cur, lastkey, item_indent, fold = {}, None, None, None, None, None
-        for n, line in enumerate(text.splitlines(), 1):
+        for n, line in enumerate(lines, 1):
+            state["n"] = n
             s = line.rstrip("\r\n")
             if not s.strip() or s.lstrip().startswith("#"):
                 continue
@@ -191,7 +211,7 @@ class MiniYaml:
                 continue
             m = re.match(r"([a-z_]+):(.*)$", body)
             if not m or cur is None:
-                raise ValueError(f"{label}: unparsed line {n}: {s!r}")
+                raise ParseError(f"{label}: unparsed line {n}")  # R42: the line number, never the line
             k, v = m.group(1), m.group(2)
             lastkey = k
             if v.strip() in (">-", ">", "|", "|-"):
@@ -390,10 +410,11 @@ def records_from_fck(text):
     """Parse f-ck ``more_brokers.json`` text into seed-shaped records."""
     try:
         data = json.loads(text)
-    except ValueError as exc:
-        raise ValueError(f"f-ck more_brokers.json: not valid JSON: {exc}") from None
+    except ValueError as exc:  # R42: where, never what (json.JSONDecodeError carries the position)
+        raise ParseError(f"f-ck more_brokers.json: not valid JSON at line {getattr(exc, 'lineno', '?')}, "
+                         f"column {getattr(exc, 'colno', '?')}") from None
     if not isinstance(data, dict) or not isinstance(data.get("brokers"), list):
-        raise ValueError("f-ck more_brokers.json: no 'brokers' list")
+        raise ParseError("f-ck more_brokers.json: no 'brokers' list")
     dead = {k.lower() for k in (data.get("dead") or {}) if "@" in k}
     out = []
     for i, r in enumerate(data["brokers"]):

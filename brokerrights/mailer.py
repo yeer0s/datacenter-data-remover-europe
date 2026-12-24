@@ -1356,8 +1356,11 @@ def send_drafted(
                 )
                 with db.transaction(conn):
                     conn.execute(
-                        "UPDATE requests SET template_sha256 = ?, "
-                        "body_sha256 = ?, state_reason = ?, updated_at = ? "
+                        "UPDATE requests SET template_sha256 = ?, body_sha256 = ?, "
+                        # R42: a letter waiting for its retry keeps the tempfail mark that makes it
+                        # retryable; a skip after this step must not lose it
+                        "state_reason = CASE WHEN state_reason LIKE 'tempfail%' "
+                        "THEN state_reason ELSE ? END, updated_at = ? "
                         "WHERE id = ? AND state IN ('drafted', 'failed')",
                         (
                             template_sha,

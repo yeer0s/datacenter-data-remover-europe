@@ -269,6 +269,9 @@ def _stuck_letter(conn, task):
 _LIVE_OUTCOMES = ("open", "missed")
 #: The reason ``followup.silence_verdict`` gives when a paused response date holds a silence letter (R23, I2).
 _HELD_BY_PAUSE = "the response date is paused"
+#: R42b: the reason it gives when an open ``more_info`` task of the request's own pause holds it (``followup._HELD_BY_INFO``;
+#: a literal here, as above, and a test keeps the two equal).
+_HELD_BY_INFO = "a more_info task of this request's pause is open"
 #: The states of a letter that is still on its way (point (a) of ``_something_follows``, besides a tempfail with tries left).
 _ON_ITS_WAY = ("planned", "drafted", "sending", "send_unknown", "form_pending")
 
@@ -340,7 +343,10 @@ def _window_follows(conn, case, window, today) -> bool:
         return True  # R31: no reminded letter to read (the program writes no such window): counted as before, never refused
     verdict, why = followup.silence_verdict(conn, reminded, today)
     if verdict == "early":
-        return why != _HELD_BY_PAUSE  # R31: not over yet follows; held by a pause it never ends while the pause stands
+        # R31: not over yet follows; held by a pause it never ends while the pause stands.  R42b: held by an open more_info
+        # task of the request's pause (a date v0.3.1 to v0.4.1 restarted) is the same: the window waits for the person,
+        # and the refusal names that task first
+        return why not in (_HELD_BY_PAUSE, _HELD_BY_INFO)
     return verdict == "ok"  # R31: answered, it stays missed; moved, the moved date's own row decides
 
 
@@ -714,16 +720,25 @@ def _fx_web_form(conn, task, payload, outcome, today) -> dict:
     for old in olds:
         old_due = _dt.date.fromisoformat(str(old["due_date"])[:10])
         due = max(due, old_due)
-        # A date still ahead is replaced; one already past is a fact and stays missed (FIX71).
+        # A date still ahead is replaced; one already past is a fact and stays missed (FIX71).  R42f (H2): a PAUSED date
+        # neither ended nor was missed, whatever its stored date: it is replaced too (v0.3.1 to R42e wrote it missed)
         conn.execute("UPDATE deadlines SET status = ?, updated_at = ? WHERE id = ?",
-                     ("missed" if old_due < today else "cancelled", now, int(old["id"])))
+                     ("missed" if old_due < today and old["paused_from"] is None else "cancelled", now, int(old["id"])))
     _insert_deadline(conn, int(request["case_id"]), int(request["id"]), "statutory_response",
                      today, due, mailer.DEADLINE_BASIS)
+    new = conn.execute("SELECT * FROM deadlines WHERE request_id = ? AND status = 'open' AND kind = 'statutory_response' "
+                       "ORDER BY id DESC LIMIT 1", (int(request["id"]),)).fetchone()
+    # R42e (G1): while a demand about this request is unanswered (an open more_info task about it, or its ID answer still
+    # on its way), the new date is paused from today, as the date it replaces was
+    held = followup.hold_form_date(conn, new, today)
     reason = str(request["state_reason"] or "")
     conn.execute("UPDATE requests SET state_reason = ?, updated_at = ? WHERE id = ?",
                  (f"{reason}; resubmitted by form, human:{task_id}", now, int(request["id"])))
-    return {"request": request["ref"], "request_state": request["state"],
-            "new_due_date": due.isoformat()}
+    result = {"request": request["ref"], "request_state": request["state"],
+              "new_due_date": due.isoformat()}
+    if held:
+        result["paused_from"] = today.isoformat()  # R42e (G1): the new date waits for that answer
+    return result
 
 
 def _fx_note(conn, task, payload, outcome, today) -> dict:
@@ -948,6 +963,8 @@ def done(conn, task_id: int, *, outcome=None, proof=None, confirmation=None, tod
         payload = _payload(task)
         _check_outcome(task, payload, outcome)
         now = util.utcnow_iso()
+        # R42b: a date v0.3.1 to v0.4.1 restarted under this task is paused again first, so it restarts from today
+        followup.repause_early_restart(conn, task)
         # Close first: the more_info resume looks at which tasks are still open.
         _close(conn, task_id, {"outcome": outcome}, now)
         effect = _EFFECTS.get(task["kind"], _fx_note)(conn, task, payload, outcome, today)
@@ -983,6 +1000,8 @@ def dismiss(conn, task_id: int, reason: str) -> dict:
     with db.transaction(conn):
         task = _open_row(conn, task_id)
         _refuse_stuck(conn, task)  # R29 T3: dismiss
+        # R42b: a date v0.3.1 to v0.4.1 restarted under this task is paused again first, as in any home (H024 names it)
+        followup.repause_early_restart(conn, task)
         conn.execute(
             "UPDATE human_tasks SET status = 'dismissed', decision_json = ?, done_at = ? "
             "WHERE id = ?",

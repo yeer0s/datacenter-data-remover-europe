@@ -298,10 +298,12 @@ def check_i5(cases, health_silent: int, person_silenced=()) -> list[str]:
     *cases*: dicts ``{ref, stage, paused, open_deadline, pending, open_task, held}``.
     *person_silenced*: case refs whose pending letters the person cancelled (``cases cancel-pending``).
     That silence is the person's choice, not a product fault (FIX88): the case is not reported, and
-    the H023 findings it causes are not counted against the model.
+    the H023 findings it causes are not counted against the model.  R42: a case in stage ``new`` is judged too, as H023
+    now judges it (its first letter lost after a redraft was silent and unnamed); the caller counts a first letter the
+    scope check cancelled as ``pending`` (``routine`` plans it again once the broker is back in scope).
     """
     raw = [str(c["ref"]) for c in cases
-           if not is_closed(c["stage"]) and c["stage"] != "new" and not c["paused"]
+           if not is_closed(c["stage"]) and not c["paused"]
            and not (c["open_deadline"] or c["pending"] or c["open_task"] or c["held"])]
     excused = {str(ref) for ref in person_silenced}
     silent = [ref for ref in raw if ref not in excused]
@@ -696,6 +698,73 @@ def check_i31(rows) -> list[str]:
     return sorted(bad)
 
 
+def check_i32(watch) -> list[str]:
+    """I32 (R42, finding A): while a ``more_info`` task of a request's pause is open, nothing chases that request's silence:
+    no reminder of it, no erasure letter sent on its silence, no silence pack.
+
+    *watch*: one dict per open ``more_info`` task with a pause stamp (``paused_from``) read BEFORE a real run, and per such
+    task the run itself opened (R42d, ``i32_judged_tasks``): ``{case, task (id), request (the ref of the request whose
+    demand opened the task), still_open (the task is still open after the run), reminders (refs of reminders of that
+    request first sent in the run, and of readdress letters of such a reminder, ``i32_letters``), erasure (refs of erasure
+    letters first sent in the run on a silence of that request), packs (reasons of silence packs first made in the run that
+    rest on that request's silence, ``i32_rests_on``)}``.  A
+    task the run closed is no fault; a person answers a task between runs, never in one.  Before R42 the sent ID answer of
+    an EARLIER pause restarted the date at once, and the run chased the request while the broker's question was open."""
+    bad = []
+    for item in watch:
+        if not item["still_open"]:
+            continue
+        where = f"case {item['case']}: more_info task {item['task']} of the pause of {item['request']} is open"
+        bad += [f"{where}, but reminder {ref} was sent" for ref in item["reminders"]]
+        bad += [f"{where}, but erasure letter {ref} was sent on its silence" for ref in item["erasure"]]
+        bad += [f"{where}, but a {reason} pack was made" for reason in item["packs"]]
+    return sorted(bad)
+
+
+def i32_rests_on(request: str, details: list, parents: dict, packs: list) -> tuple:
+    """I32 (R42c): which silences of a case rest on *request*, the letter whose pause the open ``more_info`` task answers.
+
+    *details*: the detail of each ``silence`` incident of the case, oldest first (``followup._escalate`` writes the only
+    ones: ``request_ref``, the chain root, ``reminder_ref``, the reminder whose window ended, and ``reason``); *parents*:
+    the ``parent_ref`` of each reminder of the case; *packs*: the reasons of the packs first made in the run.  A silence
+    rests on the letter its reminder reminded, not on the chain root: a readdressed letter has its own date and its own
+    reminder, and a task of the first letter's pause does not answer it (R23, I2: a paused date holds its own letter's
+    silence letters; seeds 21218, 21241, 22609, 22635 and 40069 made a pack on the readdressed letter's silence).  A
+    detail without ``reminder_ref`` is read on its ``request_ref``, as before.  Returns ``(on_silence, packs)``: whether a
+    silence of *request* escalated, and the silence packs of *packs* that rest on it: a pack when an incident of its
+    reason rests on *request*, and a ``silence_erasure`` pack also when *request*'s own silence escalated (the erasure
+    letter sent on that silence is what went unanswered)."""
+    rested = [(str(d.get("reason") or ""), parents.get(str(d.get("reminder_ref") or ""), str(d.get("request_ref") or "")))
+              for d in details]
+    on_silence = any(letter == request for _reason, letter in rested)
+    mine = [reason for reason in packs if reason in ("silence_access", "silence_erasure")
+            and ((reason, request) in rested or (reason == "silence_erasure" and on_silence))]
+    return on_silence, mine
+
+
+def i32_judged_tasks(before: list, after: list) -> list:
+    """I32 (R42d, review F7 a): the tasks a real run is judged for.  *before*: the open ``more_info`` tasks with a pause
+    stamp read before the run; *after*: the same, read after it.  A task the run itself opened (it read the broker's
+    demand in its ``classify`` step) is judged too: every reminder, erasure letter and silence pack of a run comes later,
+    in ``followup`` and ``send``, so the old rule could read the demand, restart the date and send the reminder in one run,
+    and the tasks read before the run did not hold that task."""
+    seen = {item["task"] for item in before}
+    return list(before) + [item for item in after if item["task"] not in seen]
+
+
+def i32_letters(request: str, new_sent: list, parents: dict, on_silence: bool) -> tuple:
+    """I32 (R42d, review F7 b): the letters first sent in a run that chase *request*'s silence.  *new_sent*: ``(ref, kind,
+    parent_ref)`` of each letter of the case first sent in the run; *parents*: the ``parent_ref`` of each reminder of the
+    case.  Returns ``(reminders, erasure)``: the reminders of *request*, and each readdress letter whose parent is such a
+    reminder (it inherits the reminder's gate, ``mailer.silence_gate``); and every erasure letter when *request*'s own
+    silence escalated (``i32_rests_on``).  A reminder of a readdressed letter reminds that letter, which has its own date,
+    so neither it nor its readdress letter is *request*'s."""
+    reminders = [ref for ref, kind, parent in new_sent if kind == "reminder" and parent == request]
+    reminders += [ref for ref, kind, parent in new_sent if kind == "readdress" and parents.get(parent) == request]
+    erasure = [ref for ref, kind, _parent in new_sent if kind == "erasure_objection" and on_silence]
+    return reminders, erasure
+
+
 def end_signature(conn) -> dict:
     """FIX126: what a case ends in, for a twin comparison: the letters by (kind, state), the packs by reason, the stage."""
     cases = {}
@@ -947,6 +1016,39 @@ FIXED_SEQUENCES = [
       ("run_real",)],
      ("reply", "reply_erasure")),  # seed 5089: the case was left with no deadline and no task (I5)
 ]
+
+#: R42 (finding A): the orders of an ID demand and an information demand, added to the fixed sequences of the model tier
+#: (clean on R42; on b51199f each fires I32: a reminder, then the erasure letter and the silence packs, while the
+#: more_info task of the request's pause is open).  ``(name, events, event kinds that must really apply)``.
+R42_SEQUENCES = [
+    ("ID answered, then more information asked and never answered",  # the codex report's order
+     [("run_real",), ("reply", 0, "id_request", "linked"), ("run_real",), ("time", 3), ("run_real",), ("time", 10),
+      ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 34), ("run_real",), ("time", 34), ("run_real",),
+      ("time", 34), ("run_real",)],
+     ("reply",)),
+    ("more information asked, then an ID demand, the task answered after the ID letter",
+     [("run_real",), ("time", 5), ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 2),
+      ("reply", 0, "id_request", "linked"), ("run_real",), ("time", 3), ("run_real",), ("time", 34), ("run_real",),
+      ("more_info_done", 0, "answered_by_human"), ("run_real",), ("time", 40), ("run_real",)],
+     ("reply", "more_info_done")),
+    ("an ID demand and an information demand unread until one run",
+     [("run_real",), ("time", 5), ("reply", 0, "id_request", "linked"), ("reply", 0, "more_info", "linked"),
+      ("run_real",), ("time", 34), ("run_real",), ("time", 34), ("run_real",)],
+     ("reply",)),
+    # R42e (G1, the outside check): a web form resubmitted while the more_info task is open opened a running date, so on
+    # v0.3.1 to R42d the reminder went out while the task was open (I32), in both orders of the two replies
+    ("more information asked, then the web form asked for and submitted while the task is open",
+     [("run_real",), ("time", 3), ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 2),
+      ("reply", 0, "use_form", "linked"), ("run_real",), ("time", 2), ("form_done", "submitted"), ("run_real",),
+      ("time", 34), ("run_real",)],
+     ("reply", "form_done")),
+    ("the web form asked for, then more information asked, the form submitted while the task is open",
+     [("run_real",), ("time", 3), ("reply", 0, "use_form", "linked"), ("run_real",), ("time", 2),
+      ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 2), ("form_done", "submitted"), ("run_real",),
+      ("time", 34), ("run_real",)],
+     ("reply", "form_done")),
+]
+FIXED_SEQUENCES += [(name, ["pt-people"], events, must) for name, events, must in R42_SEQUENCES]
 
 #: FIX88 findings, run by ``run(fix88=True)``: ``(invariant, name, brokers, events)``.  Each fired against the
 #: product before FIX80 to FIX87; ``test_wp27_model_harness.Fix88Findings`` asserts that none fires now.
@@ -1924,16 +2026,27 @@ def _set_mailboxes(conn, broker_id, local: str, domain: str) -> None:
 #: FIX175 (U1, U2): two events the weighted draw never makes: a mid-sequence ``dead_done`` (R29) and a mailbox that answers
 #: 550.  They are added after the draw from a separate stream, so the drawn events of every seed do not change; the played
 #: sequence does change for the seeds that get one (about 44 %, 1 - 0.75 ** 2).  R32 (F5): the seeds of ``LONG_TIER_SEEDS``
-#: get none, so that they replay the path they were kept for.
-LATE_KINDS = ("dead_done", "mailbox_reject")
+#: get none, so that they replay the path they were kept for.  R42 adds a third late kind, ``info_after_id`` (see
+#: ``_late_events``), so a few more seeds play a changed sequence.
+LATE_KINDS = ("dead_done", "mailbox_reject", "info_after_id")
 LATE_SHARE = 0.25
+#: R42 (finding A): the share of the sequences with an answered ID demand that get an information demand on the same case
+#: afterwards (``info_after_id``, a ``more_info`` reply, linked).  The weighted draw almost never made that order.
+INFO_AFTER_ID_SHARE = 0.5
 
 
 def _late_events(seed: int, events: list) -> list:
     """FIX175: returns *events* with two possible insertions, each in about one sequence in four: a ``("dead_done",)``
-    right after a random run_real, and a ``("mailbox_reject", index)`` right before a random run_real.  It draws only
-    from ``random.Random(seed * 7919 + 30)``, never from the main stream.  It inserts and replaces nothing, so removing
-    the LATE_KINDS gives the old events back.  The result may be 2 events longer than ``max_steps + 2``."""
+    right after a random run_real, and a ``("mailbox_reject", index)`` right before a random run_real.  R42: and a third,
+    in about one sequence in two of those whose draw holds an ``id_request`` reply with two real runs after it: an
+    ``("info_after_id", index)`` on the same case, right after a random real run from the second one after that reply on
+    (the first sends our ID answer, the second restarts the date; a late ``dead_done`` right after that run stays right
+    after it), so that "ID answered, then more information asked" is reached; the next real run (of the sequence or of
+    the drain) reads it.  R42c: until then it went right BEFORE that run, so the date could still be paused (seed 76: one
+    real run between); the seeds that get it and every draw are the same, only the place moved past the chosen run.  It
+    draws only from ``random.Random(seed * 7919 + 30)``, never from the main stream, and the R42 draw comes after the two
+    older ones, so they are unchanged.  It inserts and replaces nothing, so removing the LATE_KINDS gives
+    the old events back.  The result may be 3 events longer than ``max_steps + 2``."""
     rng2 = random.Random(seed * 7919 + 30)
     events = list(events)
     runs = [i for i, event in enumerate(events) if event[0] == "run_real"]
@@ -1944,6 +2057,13 @@ def _late_events(seed: int, events: list) -> list:
         indexes = [event[1] for event in events if event[0] in _INDEX_ONLY]
         index = rng2.choice(indexes) if indexes else rng2.randrange(3)
         events.insert(rng2.choice(runs), ("mailbox_reject", index))
+    demand = next((i for i, event in enumerate(events) if event[0] == "reply" and event[2] == "id_request"), None)
+    if demand is not None:
+        later = [i for i, event in enumerate(events) if i > demand and event[0] == "run_real"][1:]
+        if later and rng2.random() < INFO_AFTER_ID_SHARE:
+            at = rng2.choice(later) + 1  # R42c: AFTER the run (before it, seed 76 had one run between: no restart yet)
+            at += 1 if at < len(events) and events[at][0] == "dead_done" else 0  # a late dead_done stays after its run
+            events.insert(at, ("info_after_id", events[demand][1]))
     return events
 
 
@@ -2433,6 +2553,8 @@ class Runner:
             self._task_outcome("unknown_outcome", event[1], event[2])
         elif kind == "tasks_letter":
             self._tasks_letter(event[1], *event[2:3])
+        elif kind == "info_after_id":  # R42 (finding A): the broker asks for more information after our ID answer left
+            self._reply(event[1], "more_info", link="linked")
         elif kind == "dead_done":
             self._dead_done()
         elif kind == "send_unknown":
@@ -2872,6 +2994,7 @@ class Runner:
         try:
             before_stages = self._stages(conn)
             before_sent = self._sent_ids(conn)
+            i32_before = self._i32_watch(conn) if real else None  # R42: I32 on every real run of every sequence
         finally:
             conn.close()
         closed_before = {ref for ref, stage in before_stages.items() if is_closed(stage)}
@@ -2905,6 +3028,7 @@ class Runner:
                 if bad:
                     raise Violation("I1", step, f"letter sent on closed case {bad}")
                 self._check_silence_letters(conn, before_sent, step)
+                self._check_i32(conn, i32_before, step)
                 self._check_release_sent(conn, step)
                 if self.round17:
                     self._check_i26(conn, step)
@@ -3052,6 +3176,58 @@ class Runner:
                     (int(case["id"]),))])  # a retry still waits
             if bad:
                 raise Violation("I21", step, f"the run after the release on {ref}: " + "; ".join(bad))
+
+    def _i32_watch(self, conn) -> dict:
+        """I32 (R42), read before a real run: each open ``more_info`` task with a pause stamp (``_i32_tasks``), and the ids
+        of the sent letters and of the silence packs already there."""
+        return {"tasks": self._i32_tasks(conn), "sent": self._sent_ids(conn),
+                "packs": {int(r[0]) for r in conn.execute("SELECT id FROM complaints")}}
+
+    @staticmethod
+    def _i32_tasks(conn) -> list:
+        """I32: each open ``more_info`` task with a pause stamp and the request whose demand opened it (the product's own
+        attribution, ``followup._reply_request``).  Read before a real run and, for the tasks the run opened, after it."""
+        tasks = []
+        for task in conn.execute(
+                "SELECT t.id, t.case_id, t.payload_json, c.ref FROM human_tasks t JOIN cases c ON c.id = t.case_id "
+                "WHERE t.kind = 'more_info' AND t.status = 'open' ORDER BY t.id").fetchall():
+            payload = json.loads(task["payload_json"] or "{}")
+            if not payload.get("paused_from") or not str(payload.get("message_id") or "").isdigit():
+                continue  # no pause stamp: the demand paused no date (it came after the date, or before any letter)
+            message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(payload["message_id"]),)).fetchone()
+            request = None if message is None else followup._reply_request(conn, int(task["case_id"]), message)
+            if request is None:
+                continue
+            tasks.append({"case": str(task["ref"]), "case_id": int(task["case_id"]), "task": int(task["id"]),
+                          "request": str(request["ref"]), "kind": str(request["kind"])})
+        return tasks
+
+    def _check_i32(self, conn, before: dict, step: int) -> None:
+        """I32 (R42, finding A), after a real run: see ``check_i32``."""
+        watch = []
+        for item in i32_judged_tasks(before["tasks"], self._i32_tasks(conn)):  # R42d: also a task the run opened
+            status = conn.execute("SELECT status FROM human_tasks WHERE id = ?", (item["task"],)).fetchone()
+            new_sent = [(str(r["ref"]), str(r["kind"]), str(r["parent_ref"] or "")) for r in conn.execute(
+                "SELECT id, ref, kind, parent_ref FROM requests WHERE case_id = ? AND sent_at IS NOT NULL "
+                "AND kind IN ('reminder', 'erasure_objection', 'readdress') ORDER BY id", (item["case_id"],)).fetchall()
+                if int(r["id"]) not in before["sent"]]
+            # R42c: each silence and each new pack is the task's only when it rests on the task's letter (i32_rests_on)
+            details = [json.loads(i["detail_json"] or "{}") for i in conn.execute(
+                "SELECT detail_json FROM incidents WHERE kind = 'silence' AND case_id = ? ORDER BY id", (item["case_id"],))]
+            parents = {str(r["ref"]): str(r["parent_ref"] or "") for r in conn.execute(
+                "SELECT ref, parent_ref FROM requests WHERE case_id = ? AND kind = 'reminder'", (item["case_id"],))}
+            new_packs = [str(pack["reason"]) for pack in conn.execute(
+                "SELECT id, reason FROM complaints WHERE case_id = ? ORDER BY id", (item["case_id"],)).fetchall()
+                if int(pack["id"]) not in before["packs"]]
+            on_silence, packs = i32_rests_on(item["request"], details, parents, new_packs)
+            reminders, erasure = i32_letters(item["request"], new_sent, parents, on_silence)  # R42d: readdress too
+            watch.append({
+                "case": item["case"], "task": item["task"], "request": item["request"],
+                "still_open": status is not None and str(status["status"]) == "open",
+                "reminders": reminders, "erasure": erasure, "packs": packs})
+        bad = check_i32(watch)
+        if bad:
+            raise Violation("I32", step, "; ".join(bad))
 
     @staticmethod
     def _chain_response_rows(conn, case_id: int, ref: str) -> list:
@@ -3539,7 +3715,10 @@ class Runner:
                     (cid, *PENDING)).fetchone()) or bool(conn.execute(
                     "SELECT 1 FROM messages WHERE case_id = ? AND direction = 'in' AND "
                     "classification IS NOT NULL AND needs_review = 0 AND handled_at IS NULL",
-                    (cid,)).fetchone()),
+                    (cid,)).fetchone()) or (str(case["stage"]) == "new" and bool(conn.execute(
+                    # R42: a first letter the scope check cancelled is planned again once its broker is back in scope
+                    "SELECT 1 FROM requests WHERE case_id = ? AND kind = 'access' AND parent_ref = '' "
+                    "AND state = 'cancelled' AND state_reason = ?", (cid, routine.SCOPE_CANCELLED)).fetchone())),
                 "open_task": self._has_live_task(conn, case),
                 "held": cid in held})
         findings = health.check(conn, config.load_config())

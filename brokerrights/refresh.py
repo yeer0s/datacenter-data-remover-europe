@@ -322,6 +322,15 @@ def _apply(conn, upstream, ops) -> None:
             _event(conn, "upstream_removed", broker_id=op["broker_id"], source=source)
 
 
+def _parse_failure(exc) -> str:
+    """R42: why an upstream list could not be parsed, in our own words.  A ``normalise.ParseError`` says which line; any
+    other error (a ``KeyError`` names a key, an ``int()`` error quotes its value) is named by its class only, because
+    the reason reaches an agent in the run's warnings."""
+    if isinstance(exc, normalise.ParseError):
+        return util.redact(str(exc))
+    return f"{type(exc).__name__} while reading the list"
+
+
 def _abort(conn, upstream, reason, warnings, **detail) -> dict:
     uid = upstream["id"]
     _event(conn, "refresh_aborted", source=f"upstream:{uid}",
@@ -349,7 +358,7 @@ def _run_one(conn, upstream, fetch, today, warnings) -> dict:
             parser = PARSERS[upstream.get("format")]
             records = parser(raw.decode("utf-8"))
         except (KeyError, ValueError) as exc:
-            return _abort(conn, upstream, "cannot parse: " + util.redact(str(exc)), warnings)
+            return _abort(conn, upstream, "cannot parse: " + _parse_failure(exc), warnings)
         reason = _guard(conn, upstream, records)
         if reason:
             return _abort(conn, upstream, reason, warnings, records=len(records))
@@ -452,7 +461,7 @@ def cmd_diff(args) -> dict:
     try:
         records = PARSERS[upstream["format"]](text)
     except (KeyError, ValueError) as exc:
-        raise UsageError(f"cannot parse {args.file}: {exc}") from exc
+        raise UsageError(f"cannot parse {args.file}: {_parse_failure(exc)}") from exc
     conn = _connect()
     try:
         guard = _guard(conn, upstream, records)

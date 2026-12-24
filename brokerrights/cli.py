@@ -444,7 +444,11 @@ def cmd_status(args) -> dict:
         try:
             extra = provider()
         except Exception as exc:  # a provider must not break status
-            data.setdefault("provider_errors", []).append(util.redact(str(exc)))
+            # R42: our own words only.  A provider reads rows that hold broker and list text, and a KeyError or a
+            # value error quotes it; ``provider_errors`` is a text field an agent reads.  The log keeps the full text.
+            logging.getLogger("brokerrights").error("status provider failed: %s", util.redact(str(exc)))
+            name = getattr(provider, "__qualname__", None) or type(provider).__name__
+            data.setdefault("provider_errors", []).append(f"{name} failed: {type(exc).__name__}")
         else:
             if isinstance(extra, dict):
                 data.update(extra)

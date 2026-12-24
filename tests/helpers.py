@@ -520,10 +520,17 @@ def _wait_until_dead(processes, limit):
     return left
 
 
+class PoolSurvivor(AssertionError):
+    """R42: a pool worker still reads alive after terminate, kill and both deadlines.  An ``AssertionError``, so the
+    test (or the module teardown) that shut the pool down fails on it, with the survivors named."""
+
+
 def shutdown_pool(pool):
     """Cancel pending jobs, do not wait for them, and end the workers that still run (a stuck worker is an orphan
     otherwise): terminate, wait until each reads not alive or a deadline passes, then kill what is left and wait
-    again with a deadline.  A worker that survives even that is left for the caller's ``is_alive()`` check to see."""
+    again with a deadline.  R42: a worker that survives even that raises ``PoolSurvivor`` naming it, wherever the
+    helper is used (before R42 the survivors were dropped, and the model suite's teardown never looked).  Every
+    wait has its deadline, so this never hangs."""
     workers = list((getattr(pool, "_processes", None) or {}).values())
     pool.shutdown(wait=False, cancel_futures=True)
     for process in workers:
@@ -532,7 +539,11 @@ def shutdown_pool(pool):
     left = _wait_until_dead(workers, SHUTDOWN_LIMIT)
     for process in left:
         process.kill()
-    _wait_until_dead(left, SHUTDOWN_LIMIT)
+    survivors = _wait_until_dead(left, SHUTDOWN_LIMIT)
+    if survivors:
+        names = ", ".join(str(getattr(process, "pid", None) or process) for process in survivors)
+        raise PoolSurvivor(f"{len(survivors)} of {len(workers)} pool worker(s) still alive after terminate, kill and "
+                           f"two {SHUTDOWN_LIMIT:.0f} s deadlines: {names}")
 
 
 def sleeper(seconds):
