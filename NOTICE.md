@@ -15,7 +15,7 @@ Brokerrights is released under the MIT licence (see `LICENSE`). It reuses ideas,
 
 ## f-ck (fuck_data_brokers)
 
-- Upstream: f-ck_data_brokers.
+- Upstream: f-ck_data_brokers ([official site](https://databrokers.dev/), [source](https://github.com/gary23w/f-ck_data_brokers)).
 - Licence: MIT. Text: `LICENSES/f-ck-MIT.txt`.
 - Copyright (c) 2026 The fuck_data_brokers contributors
 - Taken:
