@@ -102,6 +102,22 @@ class TestNetfetch(unittest.TestCase):
             self.assertNotIn("ignore previous", str(caught.exception))
             self.assertIs(caught.exception.__cause__, raised)  # the details stay on the cause (breach reads .code)
 
+    def test_r43b_json_nested_too_deep_is_not_json(self):
+        # R43b (6): json.loads raises RecursionError (a RuntimeError, not a ValueError) for a body nested deeper than the
+        # recursion limit.  RED on the R43 patch by assertion: the RecursionError left get_json
+        depth = 200_000
+        body = b"[" * depth + b"]" * depth
+        with mock.patch.object(netfetch, "get_bytes", return_value=body):
+            try:
+                netfetch.get_json("https://upstream.example/x")
+            except netfetch.FetchError as exc:
+                self.assertEqual(exc.msg, "response is not JSON")
+                self.assertIsInstance(exc.__cause__, RecursionError)
+            except Exception as exc:  # noqa: BLE001 - the fault this test catches
+                self.fail(f"get_json raised {type(exc).__name__}, not FetchError")
+            else:
+                self.fail("a body nested 200 000 deep was parsed")
+
 
 def _doh(table):
     """DoH route: *table* maps ``(name, type)`` to ``(Status, [record types in Answer])``."""

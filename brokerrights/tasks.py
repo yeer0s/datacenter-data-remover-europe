@@ -43,8 +43,9 @@ _OUTCOMES = {
     "verify_link": ("clicked",),
     "more_info": ("answered_by_human", "declined"),
     "erasure_draft": ("discarded",),
-    "new_address": ("readdress",),
+    "new_address": ("readdress", "written_by_hand"),  # R45: written_by_hand records a letter the person wrote
     "unknown_outcome": ("was_sent", "not_sent"),
+    "confirm_date": ("confirmed", "corrected"),  # R44: corrected needs --date YYYY-MM-DD
 }
 _OUTCOME_OPTIONAL = frozenset({"verify_link"})
 _BOUNCE_OUTCOMES = ("bounce_confirmed", "not_a_bounce")
@@ -148,12 +149,22 @@ def _age_days(created_at, today: _dt.date) -> int:
     return 0 if day is None else max((today - day).days, 0)
 
 
-def done_command(task_id: int, kind: str, case_ref: str | None = None) -> str:
-    """The exact command a human runs to close a task (shown by the pages)."""
+def done_command(task_id: int, kind: str, case_ref: str | None = None, by_hand: bool = False) -> str:
+    """The exact command a human runs to close a task (shown by the pages).  R45 (rule 1): *by_hand* is a ``new_address``
+    task of a letter that exists because of silence (``_by_hand_letter``): the program does not re-send it, so the command
+    records the letter the person wrote, and ``--outcome readdress`` is not offered (it is refused)."""
+    if kind == "new_address" and by_hand:
+        return (f"python -m brokerrights tasks done {task_id} --outcome written_by_hand  # once you have checked the new "
+                f"address and written the letter to it yourself (`python -m brokerrights cases show "
+                f"{case_ref or '<case-ref>'} --reply` shows the broker's replies); if you will not write: "
+                f"python -m brokerrights tasks dismiss {task_id} --reason TEXT (health then names the case, H026)")
     if kind == "erasure_draft":
         release = f"python -m brokerrights cases release-erasure {case_ref or '<case-ref>'}"
         return (f"{release}  # sends the draft; to discard it instead: "
                 f"python -m brokerrights tasks done {task_id} --outcome discarded")
+    if kind == "confirm_date":  # R44
+        return (f"python -m brokerrights tasks done {task_id} --outcome confirmed  # or, with the right date: "
+                f"python -m brokerrights tasks done {task_id} --outcome corrected --date YYYY-MM-DD")
     outcomes = _OUTCOMES.get(kind)
     suffix = f" --outcome {outcomes[0]}" if outcomes else ""
     command = f"python -m brokerrights tasks done {task_id}{suffix}"
@@ -191,7 +202,8 @@ def _agent_payload(conn, task, payload: dict) -> dict:
 
 
 #: Payload keys that hold text a broker wrote; an agent never sees them (D2).
-_BROKER_TEXT_KEYS = ("excerpt", "attachments", "transcript", "domain", "links", "unsafe_links")
+_BROKER_TEXT_KEYS = ("excerpt", "attachments", "transcript", "domain", "links", "unsafe_links",
+                     "new_address")  # R45: an address a broker's reply named is broker text
 
 
 def _no_broker_text(payload: dict, case_ref) -> dict:
@@ -272,6 +284,9 @@ _HELD_BY_PAUSE = "the response date is paused"
 #: R42b: the reason it gives when an open ``more_info`` task of the request's own pause holds it (``followup._HELD_BY_INFO``;
 #: a literal here, as above, and a test keeps the two equal).
 _HELD_BY_INFO = "a more_info task of this request's pause is open"
+#: R44: the reason it gives while a date a pause or a web form changed waits for a person (``followup.AWAITS_CONFIRMATION``;
+#: a literal here too, and a test keeps the two equal).
+_HELD_FOR_CONFIRMATION = "the response date was changed by a pause or a web form and waits for a person to confirm it"
 #: The states of a letter that is still on its way (point (a) of ``_something_follows``, besides a tempfail with tries left).
 _ON_ITS_WAY = ("planned", "drafted", "sending", "send_unknown", "form_pending")
 
@@ -315,8 +330,14 @@ def _reminder_acts(conn, case, request, deadline) -> bool:
     return not windows or "open" in windows  # R31: a window opens for this date, or the open one is moved to it
 
 
-def _response_date_follows(conn, case, deadline) -> bool:
-    """A response date follows the case only as the current response row of its chain whose reminder can still act (R31)."""
+def _response_date_follows(conn, case, deadline, today=None) -> bool:
+    """A response date follows the case only as the current response row of its chain whose reminder can still act (R31).
+
+    R47: not while the R44 gate holds the date behind a chain whose date cannot be confirmed now
+    (``followup._confirm_blocked``: paused, or held by an open ``more_info`` task).  No reminder goes and no
+    ``confirm_date`` task opens until that pause's own way out restarts it (an ID answer sent, the task worked); when that
+    way out is gone (the ID answer bounced), nothing of this date ever acts.
+    """
     request = None if deadline["request_id"] is None else conn.execute(
         "SELECT * FROM requests WHERE id = ?", (int(deadline["request_id"]),)).fetchone()
     if request is None:
@@ -324,7 +345,64 @@ def _response_date_follows(conn, case, deadline) -> bool:
     current = followup.chain_current_response(conn, request)
     if current is None or int(current["id"]) != int(deadline["id"]):
         return False  # R31 (R17-1): another row holds the chain's date; this one is never reminded
+    if any(followup._confirm_blocked(conn, root) for root in followup.awaiting_confirmation(conn, request, today)):
+        return False  # R47: held behind a paused date; only the pause's own way out restarts it
     return _reminder_acts(conn, case, request, deadline)
+
+
+def _held_by_another_chain(conn, request, root, today) -> bool:
+    """R47b: does a chain other than *root*'s still hold the silence of *request* with a date that cannot be confirmed now
+    (``followup._confirm_blocked``: paused, or held by an open ``more_info`` task)?  For an erasure letter the gate also
+    waits for the access chain (``followup._confirmation_roots``), so confirming the erasure date alone frees nothing:
+    only that pause's own way out restarts it (an ID answer sent, the task worked), as in point (b)."""
+    return any(int(other["id"]) != int(root["id"]) and followup._confirm_blocked(conn, other)
+               for other in followup.awaiting_confirmation(conn, request, today))
+
+
+def _pack_requests(conn, case) -> list:
+    """R47b: the requests named by the silence incidents of the case's pack reason (what ``silence_pack_awaits`` reads)."""
+    found = []
+    for row in conn.execute("SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence' ORDER BY id",
+                            (int(case["id"]),)).fetchall():
+        detail = json.loads(row["detail_json"] or "{}")
+        if detail.get("reason") != str(case["stage_reason"] or ""):
+            continue
+        silent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (str(detail.get("request_ref") or ""), int(case["id"]))).fetchone()
+        if silent is not None:
+            found.append(silent)
+    return found
+
+
+def _confirmation_acts(conn, case, root, today) -> bool:
+    """R47: does confirming *root*'s changed date make the program act?  Its current response row must still get its
+    reminder (``_reminder_acts``), or an open reminder_window wait for this very confirmation (its silence is held for
+    it), or the ``escalation_ready`` case's silence pack wait for it.  A chain whose only reminder bounced has none of
+    these: confirmed, the date goes missed with no window and no pack, so the wait alone does not follow the case.
+    R47b: none of the three counts while another chain the same silence waits for cannot be confirmed now
+    (``_held_by_another_chain``: the erasure date of a case whose access date is paused for good)."""
+    current = followup.chain_current_response(conn, root)
+    request = None if current is None or current["request_id"] is None else conn.execute(
+        "SELECT * FROM requests WHERE id = ?", (int(current["request_id"]),)).fetchone()
+    if request is not None and _held_by_another_chain(conn, request, root, today):
+        request = None  # R47b: confirmed, its reminder is still held behind the other chain's paused date
+    if request is not None and _reminder_acts(conn, case, request, current):
+        return True
+    for window in conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind = 'reminder_window'"
+                               " AND status = 'open' ORDER BY id", (int(case["id"]),)).fetchall():
+        reminder = None if window["request_id"] is None else conn.execute(
+            "SELECT * FROM requests WHERE id = ?", (int(window["request_id"]),)).fetchone()
+        reminded = None if reminder is None else conn.execute(
+            "SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+            (str(reminder["parent_ref"]), int(case["id"]))).fetchone()
+        if reminded is None or int(root["id"]) not in [int(row["id"]) for row in
+                                                       followup._confirmation_roots(conn, reminded)]:
+            continue  # the window of another chain (an erasure letter's window also waits for the access chain)
+        if (followup.silence_verdict(conn, reminded, today)[1] == _HELD_FOR_CONFIRMATION
+                and not _held_by_another_chain(conn, reminded, root, today)):
+            return True  # R47: the window's silence waits for this confirmation, then escalates
+    return case["stage"] == "escalation_ready" and followup.silence_pack_awaits(conn, case, today) and any(
+        not _held_by_another_chain(conn, silent, root, today) for silent in _pack_requests(conn, case))
 
 
 def _window_follows(conn, case, window, today) -> bool:
@@ -346,7 +424,9 @@ def _window_follows(conn, case, window, today) -> bool:
         # R31: not over yet follows; held by a pause it never ends while the pause stands.  R42b: held by an open more_info
         # task of the request's pause (a date v0.3.1 to v0.4.1 restarted) is the same: the window waits for the person,
         # and the refusal names that task first
-        return why not in (_HELD_BY_PAUSE, _HELD_BY_INFO)
+        # R44: held for a person's confirmation is the same: it waits for the person, and point (d) of
+        # ``_something_follows`` counts that wait
+        return why not in (_HELD_BY_PAUSE, _HELD_BY_INFO, _HELD_FOR_CONFIRMATION)
     return verdict == "ok"  # R31: answered, it stays missed; moved, the moved date's own row decides
 
 
@@ -361,7 +441,7 @@ def _date_follows(conn, case, deadline, today) -> bool:
         return False
     if deadline["kind"] == "reminder_window":
         return _window_follows(conn, case, deadline, today)
-    return _response_date_follows(conn, case, deadline)
+    return _response_date_follows(conn, case, deadline, today)
 
 
 def _resume_owes_reminder(conn, case_id) -> bool:
@@ -388,8 +468,14 @@ def _something_follows(conn, case_id, letter_ref) -> bool:
     (not held by a pause, not answered; when the response date moved, that date's own row decides); or a resumed
     case whose held reminder is still owed (the rule of health's H023, ``health._held_reminder_owed``); or (R36) a case
     paused now (``paused_at``: its broker is out of scope or disabled) with a date that passed and will owe its reminder
-    when the case resumes (``_resume_owes_reminder``); (c) a ready complaint pack of the case.  Other open tasks do not
-    count.  Read from the rows, never from payload text.  The dates are read on today's local date (``util.today_local``).
+    when the case resumes (``_resume_owes_reminder``); (c) a ready complaint pack of the case; (d) (R44) a response date
+    of the case that a pause or a web form changed and that waits for a person's confirmation
+    (``followup.pending_confirmations``) and is not paused now (R44b: ``followup._confirm_blocked``): its reminder,
+    erasure letter and pack follow once it is confirmed, and the ``confirm_date`` task (or health H025) shows the wait;
+    (e) (R44d) an ``escalation_ready`` case whose silence pack waits for a date a person confirmed or corrected to a later
+    one (``followup.confirmed_date_ahead``): the pack is built once that date and its grace have passed.
+    Other open tasks do not count.  Read from the rows, never from payload text.  The dates are read on today's local
+    date (``util.today_local``).
     """
     case_id, letter_ref = int(case_id), str(letter_ref)
     today = util.today_local()
@@ -417,6 +503,20 @@ def _something_follows(conn, case_id, letter_ref) -> bool:
         return True
     if case is not None and case["paused_at"] is not None and _resume_owes_reminder(conn, case_id):
         return True  # R36: the resume will owe that reminder (and its pack); the case is not left
+    if case is not None and any(not followup._confirm_blocked(conn, root)
+                                and _confirmation_acts(conn, case, root, today)
+                                for root in followup.pending_confirmations(conn, case_id, today)):
+        # R44 (d): a date waits for the person's confirmation; once given, its silence letters follow.  R44b: a date
+        # paused now is not followed by the confirmation (none is asked while it is paused): only the pause's own rule
+        # (an open task, an ID answer on its way, H024) can restart it, and (b) reads a paused date as not acting.
+        # R47: only when the confirmation makes something act (``_confirmation_acts``); a bounced only reminder does not.
+        # R47b: nor a confirmation whose silence another chain still holds with a date paused now (``_held_by_another_chain``)
+        return True
+    if (case is not None and case["stage"] == "escalation_ready" and case["held_at"] is None
+            and any(followup.confirmed_date_ahead(conn, root, today) for root in followup._case_roots(conn, case_id))
+            and followup.silence_pack_awaits(conn, case, today)):
+        # R44d (4): a person entered a later date: the silence pack waits for that date and its grace, then follows
+        return True
     pack = conn.execute(
         "SELECT 1 FROM complaints WHERE complaints.case_id = ?"
         " AND complaints.status = 'ready'"
@@ -622,7 +722,16 @@ def _task_summary(conn, task, today: _dt.date) -> dict:
                 key = "" if internal is None else str(internal)
     else:
         shown = _agent_payload(conn, task, _payload(task))
-    command = done_command(int(task["id"]), task["kind"], None if case is None else str(case["ref"]))
+    letter = _by_hand_letter(conn, task)  # R45 (rule 1): a silence letter the program does not re-send
+    command = done_command(int(task["id"]), task["kind"], None if case is None else str(case["ref"]),
+                           by_hand=letter is not None)
+    if letter is not None:
+        shown = dict(shown)
+        shown.update({"by_hand": True, "letter_ref": str(letter["ref"]), "letter_kind": str(letter["kind"])})
+        if not agent and not shown.get("new_address"):
+            contact = brokers.pick_contact(conn, str(task["broker_id"] or (case["broker_id"] if case else "")))
+            shown["new_address"] = (str(contact["value"]) if contact is not None else
+                                    "none on record: run brokers set-contact first, then check it")
     stuck = _stuck_letter(conn, task)
     if stuck is not None:
         others = _other_open_tasks(conn, task)  # R32 (F1): while the person can still act, the first step is not cases close
@@ -720,6 +829,11 @@ def _fx_web_form(conn, task, payload, outcome, today) -> dict:
     for old in olds:
         old_due = _dt.date.fromisoformat(str(old["due_date"])[:10])
         due = max(due, old_due)
+        if old["paused_from"] is not None:
+            # R43d: a date paused now is worth what it would be had its pause ended today (followup._resumed, the rule of a
+            # restart): the days that pause lasted before the form are kept too.  Before R43d only its stored date was
+            # kept, so those days were lost.  _kept_date reads the same worth from this row later (its paused_from stays)
+            due = max(due, clock.roll_weekend(followup._replaced_value(conn, old, today)))
         # A date still ahead is replaced; one already past is a fact and stays missed (FIX71).  R42f (H2): a PAUSED date
         # neither ended nor was missed, whatever its stored date: it is replaced too (v0.3.1 to R42e wrote it missed)
         conn.execute("UPDATE deadlines SET status = ?, updated_at = ? WHERE id = ?",
@@ -778,12 +892,34 @@ def _resume_after_more_info(conn, task) -> int:
     return count
 
 
+def _by_hand_letter(conn, task):
+    """R45 (rule 1): the letter a ``new_address`` task is about when that letter exists only because of silence (a
+    reminder, or an erasure letter planned on silence; ``followup.silence_letter``), else ``None``.  Read from the letter's
+    row each time, so a task an older version opened (a bounce of a reminder, a "moved" reply) is read the same way."""
+    if task["kind"] != "new_address" or task["case_id"] is None:
+        return None
+    ref = str(_payload(task).get("request_ref") or "")
+    row = conn.execute("SELECT * FROM requests WHERE case_id = ? AND ref = ?", (int(task["case_id"]), ref)).fetchone()
+    if row is None or not followup.silence_letter(conn, row):
+        return None
+    return followup.resent_letter(conn, row)
+
+
 def _fx_new_address(conn, task, payload, outcome, today) -> dict:
     case = _case(conn, task["case_id"])
     if case is None:
         raise UsageError(f"task {task['id']} has no case to readdress")
+    if outcome == "written_by_hand":  # R45 (rule 1): the person wrote the letter; the program sends nothing
+        return {"note": "recorded: you wrote the letter yourself; the program sent nothing and planned nothing"}
     if not drafting.case_is_open(case):
         raise UsageError(f"case {case['ref']} is closed; dismiss the task instead")
+    letter = _by_hand_letter(conn, task)
+    if letter is not None:
+        raise UsageError(
+            f"{letter['ref']} ({letter['kind']}) exists only because the broker was silent, so the program does not "
+            f"re-send it to a new address. Check the address, write to it yourself, then run: python -m brokerrights "
+            f"tasks done {task['id']} --outcome written_by_hand (or python -m brokerrights tasks dismiss {task['id']} "
+            "--reason TEXT; health then names the case, H026)")
     broker_id = str(task["broker_id"] or case["broker_id"])
     contact = brokers.pick_contact(conn, broker_id)
     if contact is None:
@@ -944,8 +1080,12 @@ def _close(conn, task_id: int, decision: dict, now: str) -> None:
         (util.canonical_json(decision), now, task_id))
 
 
-def done(conn, task_id: int, *, outcome=None, proof=None, confirmation=None, today=None) -> dict:
-    """Close one open task and apply its effect; the caller has passed the human gate."""
+def done(conn, task_id: int, *, outcome=None, proof=None, confirmation=None, today=None, date=None) -> dict:
+    """Close one open task and apply its effect; the caller has passed the human gate.
+
+    R44: *date* (``--date YYYY-MM-DD``) is the response date a person enters on a ``confirm_date`` task with ``--outcome
+    corrected``; any other task kind refuses it.  This function is the only route that confirms a date
+    (``followup.confirm_date``), and ``cmd_tasks_done`` reaches it only after ``safety.require_human``."""
     today = today or util.today_local()
     outcome = (outcome or "").strip() or None
     confirmation = (confirmation or "").strip() or None
@@ -962,12 +1102,17 @@ def done(conn, task_id: int, *, outcome=None, proof=None, confirmation=None, tod
         _refuse_stuck(conn, task)  # R29 T3: done
         payload = _payload(task)
         _check_outcome(task, payload, outcome)
+        if date is not None and task["kind"] != "confirm_date":
+            raise UsageError("--date only applies to a confirm_date task")
         now = util.utcnow_iso()
         # R42b: a date v0.3.1 to v0.4.1 restarted under this task is paused again first, so it restarts from today
         followup.repause_early_restart(conn, task)
         # Close first: the more_info resume looks at which tasks are still open.
         _close(conn, task_id, {"outcome": outcome}, now)
-        effect = _EFFECTS.get(task["kind"], _fx_note)(conn, task, payload, outcome, today)
+        if task["kind"] == "confirm_date":  # R44: the person confirms or corrects a date a pause or a web form changed
+            effect = followup.confirm_date(conn, task, outcome, date, today)
+        else:
+            effect = _EFFECTS.get(task["kind"], _fx_note)(conn, task, payload, outcome, today)
         if task["kind"] == "more_info" and outcome == "answered_by_human":
             effect["deadlines_resumed"] = _resume_after_more_info(conn, task)
 
@@ -1113,10 +1258,16 @@ def cmd_tasks_done(args) -> dict:
     from . import cli
 
     safety.require_human(f"tasks done {args.id}", f"DONE {args.id}")
+    day = None
+    if getattr(args, "date", None):  # R44: the response date a person enters on a confirm_date task
+        try:
+            day = _dt.date.fromisoformat(str(args.date))
+        except ValueError as exc:
+            raise UsageError(f"--date needs a date as YYYY-MM-DD, not {args.date!r}") from exc
     conn = _connect()
     try:
         data = done(conn, int(args.id), outcome=args.outcome, proof=args.proof,
-                    confirmation=args.confirmation)
+                    confirmation=args.confirmation, date=day)
     finally:
         conn.close()
     if not cli._wants_json(args):
@@ -1181,6 +1332,8 @@ def register(subparsers) -> None:
     leaf.add_argument("--proof", metavar="FILE", default=None)
     leaf.add_argument("--confirmation", metavar="TEXT", default=None)
     leaf.add_argument("--outcome", metavar="OUTCOME", default=None)
+    leaf.add_argument("--date", metavar="YYYY-MM-DD", default=None,
+                      help="confirm_date with --outcome corrected: the right response date")  # R44
     leaf.set_defaults(func=cmd_tasks_done, command="tasks done")
 
     leaf = sub.add_parser("dismiss", help="close a task without effect (human only)",

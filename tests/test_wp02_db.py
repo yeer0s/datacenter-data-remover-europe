@@ -302,7 +302,7 @@ class TestDatabase(unittest.TestCase):
 
             conn = db.connect()
             try:
-                self.assertEqual(db.migrate(conn), [5, 6, 7, 8, 9, 10, 11])  # R42: 0011
+                self.assertEqual(db.migrate(conn), [5, 6, 7, 8, 9, 10, 11, 12, 13])  # R42: 0011; R43: 0012; R44: 0013
                 row = conn.execute("SELECT task_key, case_id FROM human_tasks").fetchone()
                 self.assertEqual((row["task_key"], row["case_id"]), ("k-dangling", None))
                 self.assertTrue(db.integrity_ok(conn))
@@ -338,7 +338,7 @@ class TestDatabase(unittest.TestCase):
                     conn.execute("UPDATE requests SET state = ?, state_reason = ?, attempts = ? WHERE ref = ?",
                                  (state, reason, attempts, ref))
                 conn.commit()
-                self.assertEqual(db.migrate(conn), [11])
+                self.assertEqual(db.migrate(conn), [11, 12, 13])  # R43: a home at 10 runs 0011 and 0012 in one call; R44: 0013
                 after = {row["ref"]: (row["state"], row["state_reason"], row["attempts"])
                          for row in conn.execute("SELECT ref, state, state_reason, attempts FROM requests")}
                 for ref in ("BR-ABCD2345-01", "BR-ABCD2345-02", "BR-ABCD2345-03"):
@@ -392,7 +392,7 @@ class TestDatabase(unittest.TestCase):
                     conn.execute("UPDATE requests SET kind = ?, state = ?, state_reason = ?, attempts = ?, created_at = ? "
                                  "WHERE ref = ?", (kind, state, reason, attempts, created, ref))
                 conn.commit()
-                self.assertEqual(db.migrate(conn), [11])
+                self.assertEqual(db.migrate(conn), [11, 12, 13])  # R43: 0012 finds no correction receipt here; R44: 0013
                 after = {row["ref"]: (row["state"], row["state_reason"], row["attempts"])
                          for row in conn.execute("SELECT ref, state, state_reason, attempts FROM requests")}
                 for ref in ("BR-HELD2345-01", "BR-HELD2345-02"):
@@ -484,7 +484,7 @@ class TestDatabase(unittest.TestCase):
                              "'2026-02-05', 'L03', '2026-01-09', 'open', ?, ?)",
                              (paused_case, ids["BR-PAUS2345-01"], NOW, NOW))
                 conn.commit()
-                self.assertEqual(db.migrate(conn), [11])
+                self.assertEqual(db.migrate(conn), [11, 12, 13])  # R43: 0012 finds no correction receipt here; R44: 0013
                 after = {row["ref"]: (row["state"], str(row["state_reason"] or ""), row["attempts"])
                          for row in conn.execute("SELECT ref, state, state_reason, attempts FROM requests")}
                 for ref in ("BR-ABCD2345-02", "BR-PAUS2345-02"):  # (b)
@@ -514,6 +514,139 @@ class TestDatabase(unittest.TestCase):
                 self.assertIn("1 response deadline(s) are paused",
                               next(item["message"] for item in found if item["code"] == "H024"))
                 self.assertEqual(db.migrate(conn), [])  # applied once
+            finally:
+                conn.close()
+
+    # -- R43 (F3): migration 0012, a second class correction after a letter by hand -----------------------------------
+    def _r43_home_at(self, home, last):
+        """A home whose database stops at migration *last* (the files up to it, copied as 0011's tests do)."""
+        folder = home.parent / f"up-to-{last:04d}"
+        folder.mkdir()
+        for path in MIGRATIONS_DIR.glob("00*.sql"):
+            if int(path.name[:4]) <= last:
+                (folder / path.name).write_bytes(path.read_bytes())
+        conn = db.connect()
+        self.assertEqual(db.migrate(conn, migrations_dir=folder)[-1], last)
+        return conn
+
+    def _r43_cases(self, conn):
+        """Three held cases (held 2026-02-01, when the first correction came) with one handled reply each and the
+        receipt of that first correction.  Returns ``{name: (case_id, broker_id, message_id)}`` and the subject."""
+        subject_id = add_subject(conn)
+        found = {}
+        for name in ("second", "none", "noproof"):
+            broker_id = add_broker(conn, f"b-{name}")
+            case_id = add_case(conn, subject_id, broker_id, ref=f"BR-R43{name[:4].upper()}")
+            conn.execute("UPDATE cases SET held_at = '2026-02-01T00:00:00Z' WHERE id = ?", (case_id,))
+            message_id = conn.execute(
+                "INSERT INTO messages (direction, case_id, message_id_hdr, received_at, size_bytes, classification, "
+                "handled_at, created_at) VALUES ('in', ?, ?, '2026-01-20T00:00:00Z', 1, 'refused', "
+                "'2026-01-20T00:00:00Z', ?)", (case_id, f"<r43-{name}@example.net>", NOW)).lastrowid
+            found[name] = (case_id, broker_id, int(message_id))
+        for name in found:  # the first correction of each case: acknowledged -> refused, the hold
+            self._r43_receipt(conn, found[name][2], "refused", "acknowledged", "2026-02-01T00:00:00Z")
+        return found, subject_id
+
+    def _r43_receipt(self, conn, message_id, cls, previous, created):
+        """The receipt ``classify.set_class`` writes for a correction, with its canonical meta."""
+        from brokerrights import util
+
+        seq = int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM receipts").fetchone()[0]) + 1
+        meta = util.canonical_json({"decision": "classify_set", "message_id": message_id, "class": cls,
+                                    "previous": previous})
+        conn.execute("INSERT INTO receipts (seq, kind, ref_table, ref_id, content_path, content_sha256, meta_json, "
+                     "created_at, prev_hash, row_hash) VALUES (?, 'human_decision', 'messages', ?, NULL, ?, ?, ?, ?, ?)",
+                     (seq, str(message_id), "0" * 64, meta, created, "0" * 64, f"{seq:064d}"))
+
+    def _r43_letter(self, conn, subject_id, case, ref, created, state="failed", reason="redrafted: template changed",
+                    attempts=1, kind="objection_dm"):
+        """A letter a person ordered by hand on the held case (tasks letter: objection_dm or withdraw_consent)."""
+        case_id, broker_id, _message = case
+        add_request(conn, case_id, subject_id, broker_id, ref, parent_ref=f"task-{ref}")
+        conn.execute("UPDATE requests SET kind = ?, state = ?, state_reason = ?, attempts = ?, "
+                     "created_at = ? WHERE ref = ?", (kind, state, reason, attempts, created, ref))
+
+    def _r43_states(self, conn):
+        return {row["ref"]: (row["state"], str(row["state_reason"] or ""))
+                for row in conn.execute("SELECT ref, state, state_reason FROM requests")}
+
+    def test_r43_a_home_at_10_a_second_correction_cancels_the_letter_0011_revives(self):
+        # R43 (F3).  RED on 487e054 by assertion: there is no 0012, so 0011 gives BR-R43SECO-01 its mark back and it is
+        # sendable (state failed, not cancelled), although the second correction of 02-10 came after it was ordered
+        from brokerrights import mailer
+
+        with temp_home() as home:
+            conn = self._r43_home_at(home, 10)
+            try:
+                cases, subject_id = self._r43_cases(conn)
+                second, none, noproof = cases["second"], cases["none"], cases["noproof"]
+                # ordered by hand 02-05, failed once and lost its mark (old versions); corrected again 02-10
+                self._r43_letter(conn, subject_id, second, "BR-R43SECO-01", "2026-02-05T00:00:00Z")
+                self._r43_receipt(conn, second[2], "acknowledged", "refused", "2026-02-10T00:00:00Z")
+                # ordered by hand after that second correction: nothing corrected it since, it still goes (another
+                # kind, so 0011 does not take it for a second order of BR-R43SECO-01)
+                self._r43_letter(conn, subject_id, second, "BR-R43SECO-02", "2026-02-15T00:00:00Z",
+                                 kind="withdraw_consent")
+                # a lost letter by hand on a case with no second correction: it still goes
+                self._r43_letter(conn, subject_id, none, "BR-R43NONE-01", "2026-02-05T00:00:00Z")
+                # receipts after the letter that are not a correction of a handled reply: the same class set again,
+                # and a class set on a reply not handled yet (the next run handles it, nothing is held by it)
+                self._r43_letter(conn, subject_id, noproof, "BR-R43NOPR-01", "2026-02-05T00:00:00Z")
+                self._r43_receipt(conn, noproof[2], "refused", "refused", "2026-02-10T00:00:00Z")
+                unhandled = conn.execute(
+                    "INSERT INTO messages (direction, case_id, message_id_hdr, received_at, size_bytes, classification, "
+                    "created_at) VALUES ('in', ?, '<r43-unhandled@example.net>', '2026-02-09T00:00:00Z', 1, 'refused', "
+                    "?)", (noproof[0], NOW)).lastrowid
+                self._r43_receipt(conn, int(unhandled), "no_data", "refused", "2026-02-10T00:00:00Z")
+                # (the second correction of BR-R43SECO's reply says nothing about the letters of the other two cases)
+                conn.commit()
+                migrated = db.migrate(conn)
+                after = self._r43_states(conn)
+                state, reason = after["BR-R43SECO-01"]
+                self.assertEqual(state, "cancelled", reason)
+                self.assertIn("migration 0012", reason)
+                self.assertTrue(reason.startswith("held: a person corrected the class of a reply"), reason)
+                for ref in ("BR-R43SECO-02", "BR-R43NONE-01", "BR-R43NOPR-01"):
+                    state, reason = after[ref]
+                    self.assertEqual(state, "failed", ref)
+                    self.assertTrue(reason.startswith("tempfail"), (ref, reason))  # 0011's mark: the retry stands
+                sendable = {str(row["ref"]) for row in mailer._select_sendable(conn)}
+                self.assertNotIn("BR-R43SECO-01", sendable)
+                self.assertLessEqual({"BR-R43SECO-02", "BR-R43NONE-01", "BR-R43NOPR-01"}, sendable)
+                self.assertEqual(migrated, [11, 12, 13])  # a home at 10 runs both in one call (R44: and 0013)
+                self.assertEqual(db.migrate(conn), [])  # applied once
+            finally:
+                conn.close()
+
+    def test_r43_b_a_home_at_11_cancels_the_letter_in_whatever_unsent_state_a_run_left_it(self):
+        # R43 (F3).  A home at 11 has run since the upgrade: the revived letter failed again (a new tempfail reason, no
+        # 0011 mark), or was redrafted, or is being sent.  0012 cancels each unsent one, never one that may have gone.
+        # RED on 487e054 by assertion: no 0012, the three unsent letters stay as they are
+        with temp_home() as home:
+            conn = self._r43_home_at(home, 11)
+            try:
+                cases, subject_id = self._r43_cases(conn)
+                second = cases["second"]
+                letters = {  # ref: (state, reason, attempts)
+                    "BR-R43SECO-01": ("failed", "tempfail 451 invented answer", 2),  # failed again after the upgrade
+                    "BR-R43SECO-02": ("drafted", "tempfail (mark restored by migration 0011; was: x)", 1),
+                    "BR-R43SECO-03": ("planned", None, 0),
+                    "BR-R43SECO-04": ("send_unknown", None, 2),  # may have gone: left alone
+                    "BR-R43SECO-05": ("sent", None, 2),  # gone: it cannot be called back
+                    "BR-R43SECO-06": ("failed", "tempfail 451 invented answer", 3),  # no try left: never goes
+                }
+                for day, (ref, (state, reason, attempts)) in enumerate(letters.items(), start=2):
+                    self._r43_letter(conn, subject_id, second, ref, f"2026-02-0{day}T00:00:00Z", state, reason, attempts)
+                self._r43_receipt(conn, second[2], "acknowledged", "refused", "2026-02-10T00:00:00Z")
+                conn.commit()
+                migrated = db.migrate(conn)
+                after = self._r43_states(conn)
+                for ref in ("BR-R43SECO-01", "BR-R43SECO-02", "BR-R43SECO-03"):
+                    self.assertEqual(after[ref][0], "cancelled", ref)
+                    self.assertIn("migration 0012", after[ref][1])
+                for ref in ("BR-R43SECO-04", "BR-R43SECO-05", "BR-R43SECO-06"):
+                    self.assertEqual(after[ref], (letters[ref][0], letters[ref][1] or ""), ref)
+                self.assertEqual(migrated, [12, 13])  # R44: 0013 too
             finally:
                 conn.close()
 

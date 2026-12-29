@@ -75,6 +75,16 @@ def _date(value) -> _dt.date | None:
         return None
 
 
+def _instant(value) -> _dt.datetime | None:
+    """R43c (2): a stored ISO-8601 stamp as an aware UTC datetime (a stamp with no zone is read as UTC), or ``None`` if
+    it cannot be read (as ``tasks._instant``, which this module cannot import)."""
+    try:
+        when = _dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return when.replace(tzinfo=_dt.timezone.utc) if when.tzinfo is None else when.astimezone(_dt.timezone.utc)
+
+
 def _json_list(value) -> list:
     try:
         data = json.loads(value or "[]")
@@ -443,8 +453,13 @@ def _supersede_silence(conn, case, request, extended_due) -> None:
 
 
 def _chain_end(conn, root):
-    """The last day any live date of *root*'s chain reaches (a response date or a reminder window), or None."""
-    dates = [_date(row["due_date"]) for row in _chain_response_rows(conn, root)]
+    """The last day any live date of *root*'s chain reaches (a response date or a reminder window), or None.
+
+    R44d (2): once a person confirmed or corrected the chain's date (``confirmed_row``), that row alone is the chain's
+    response date: a later row of another letter of the chain (a readdress letter's own date) does not stretch it."""
+    rows = _chain_response_rows(conn, root)
+    pinned = [row for row in rows if confirmed_row(conn, row)]
+    dates = [_date(row["due_date"]) for row in (pinned or rows)]
     for reminder in conn.execute("SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder'",
                                  (int(root["case_id"]),)).fetchall():
         if _chain_root(conn, reminder)["id"] == root["id"]:
@@ -565,11 +580,18 @@ def _withdraw_silence_pack_for_reply(m):
     return root
 
 
+#: R47b (rule 1): the address a revived letter goes to.  A letter the mailer already tried (``attempts`` > 0, kept through
+#: every cancel and revival) keeps the address it was tried at; only ``mailer._recipient_check`` may point it elsewhere,
+#: and it hands the retry of a silence letter to the person instead.  A letter never tried takes the active address.
+_REVIVED_CONTACT = "contact_id = CASE WHEN COALESCE(attempts, 0) > 0 THEN contact_id ELSE ? END, "
+
+
 def _replan_gate_cancelled_erasure(conn, case, contact) -> None:
-    """Queue again the silence erasure that the send gate cancelled; its one-row key keeps it."""
+    """Queue again the silence erasure that the send gate cancelled; its one-row key keeps it.  R47b: a letter already
+    tried keeps its address (``_REVIVED_CONTACT``)."""
     conn.execute(
         "UPDATE requests SET state = 'planned', state_reason = NULL, "
-        "contact_id = ?, body_sha256 = NULL, updated_at = ? WHERE case_id = ? "
+        + _REVIVED_CONTACT + "body_sha256 = NULL, updated_at = ? WHERE case_id = ? "
         "AND kind = 'erasure_objection' AND state = 'cancelled' "
         "AND state_reason LIKE 'send gate:%'",
         (int(contact["id"]), util.utcnow_iso(), int(case["id"])))
@@ -716,10 +738,15 @@ def _fx_moved(ctx, m) -> None:
         (str(m.case["broker_id"]), new_id,
          util.canonical_json({"message_id": m.id, "new": new_value,
                               "old": None if old is None else str(old["value"])}), now))
-    if not case_is_held(conn, m.case["id"]):  # a held case sends no letter by itself (R23)
+    if silence_letter(conn, m.request):
+        # R45 (rule 1): a reminder or an erasure letter planned on silence is never re-sent to a new address by the
+        # program itself: the person gets the new_address task, with the address as data to check (a held case too,
+        # so the letter is not forgotten when the hold ends)
+        by_hand_task(conn, m.case, m.request, new_value)
+    elif not case_is_held(conn, m.case["id"]):  # a held case sends no letter by itself (R23)
         routine.insert_planned(
-            conn, case_row=m.case, broker_row=m.broker, kind="readdress",
-            parent_ref=m.ref, contact_id=new_id, dry=not ctx.send)
+                conn, case_row=m.case, broker_row=m.broker, kind="readdress",
+                parent_ref=m.ref, contact_id=new_id, dry=not ctx.send)
 
 
 def _close_after_claim(ctx, m, incident_kind, stage) -> None:
@@ -936,10 +963,114 @@ def task_if_stalled_after_bounce(conn, request) -> None:
             or conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND status != 'withdrawn'",
                             (int(case["id"]),)).fetchone() is not None):
         return
+    if silence_letter(conn, request):  # R45 (rule 1): the program does not re-send it; the person does, by hand
+        by_hand_task(conn, case, request, None)
+        return
     _open_task(conn, "new_address", case, str(request["ref"]),
                {"request_ref": str(request["ref"]), "broker_id": str(request["broker_id"]),
                 "reason": "hard bounce: every response date is missed and nothing is planned; another address exists, "
                           "order the letter to it with tasks done --outcome readdress, or close the case"})
+
+
+#: R45 (rule 1, the owner's choice): the program never re-sends a reminder or an erasure letter planned on silence to a new
+#: address by itself.  This is the reason it cancels such a readdress letter that an older version planned or drafted
+#: (``hand_over_silence_readdresses``; the send gate, ``mailer.silence_gate``, gives it too).  The case is never lost: the
+#: same moment opens the ``new_address`` task that hands the re-send to the person (``by_hand_task``).
+READDRESS_BY_HAND = ("the program no longer re-sends a reminder or an erasure letter planned on silence to a new address "
+                     "by itself; the new_address task of this case says what to do by hand")
+#: R45 (rule 1): the note of that task (its exact commands are in ``tasks list`` / ``tasks show``, ``tasks.done_command``).
+BY_HAND_NOTE = ("the program does not re-send this letter to a new address by itself, because it exists only because the "
+                "broker was silent. Check the new address first: `python -m brokerrights cases show CASE --reply` shows "
+                "the broker's replies. If it is right, write to it yourself from your own mailbox, quoting the letter's "
+                "reference (`python -m brokerrights cases show CASE` lists the letter and when it was sent); then close "
+                "this task with --outcome written_by_hand. If you do not write, dismiss the task: health then names the "
+                "case (H026) until it is closed")
+
+
+def resent_letter(conn, request):
+    """R45: the letter a ``readdress`` letter re-sends: its parent, through every readdress of a readdress.  ``None`` when a
+    parent is missing or the walk loops; any other letter is returned as it is."""
+    if request is None:
+        return None
+    seen, row = {int(request["id"])}, request
+    while row["kind"] == "readdress":
+        parent_ref = str(row["parent_ref"] or "")
+        if not parent_ref:
+            return None
+        row = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                           (parent_ref, int(request["case_id"]))).fetchone()
+        if row is None or int(row["id"]) in seen:
+            return None
+        seen.add(int(row["id"]))
+    return row
+
+
+def silence_letter(conn, request) -> bool:
+    """R45 (rule 1): does *request* exist only because the broker was silent?  A reminder; an erasure letter whose parent's
+    chain has a silence incident that is not data-driven (the send gate's own reading, FIX82 and FIX92); a readdress letter
+    is read as the letter it re-sends (``resent_letter``).  The first request, an ID answer, an erasure letter a data reply
+    justified and a letter ordered by hand (objection_dm, withdraw_consent) are not: their readdresses work as before."""
+    letter = resent_letter(conn, request)
+    if letter is None or not str(letter["parent_ref"] or ""):
+        return False
+    if letter["kind"] == "reminder":
+        return True
+    if letter["kind"] != "erasure_objection":
+        return False
+    case_id, parent_ref = int(letter["case_id"]), str(letter["parent_ref"])
+
+    def _root_of(ref):
+        row = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?", (str(ref or ""), case_id)).fetchone()
+        return None if row is None else int(_chain_root(conn, row)["id"])
+
+    root_id = _root_of(parent_ref)
+    for row in conn.execute("SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence'", (case_id,)).fetchall():
+        detail = json.loads(row["detail_json"] or "{}")
+        if detail.get("data_driven"):
+            continue
+        if detail.get("request_ref") == parent_ref or (root_id is not None and _root_of(detail.get("request_ref")) == root_id):
+            return True
+    return False
+
+
+def by_hand_task(conn, case, letter, address) -> None:
+    """R45 (rule 1): open the ``new_address`` task that hands the re-send of a silence letter to the person.  Keyed on the
+    letter to re-send (a readdress letter is read as the letter it re-sends), with *address* (the new address a reply named,
+    or the one an older version's readdress letter had) as data to check.  None on a closed case, which sends nothing.  A
+    held case gets the task too: the letter it cancels must not vanish when the hold ends.  ``tasks done --outcome
+    readdress`` refuses such a task (``tasks._fx_new_address``); ``--outcome written_by_hand`` closes it."""
+    letter = resent_letter(conn, letter)
+    if letter is None or case is None or not drafting.case_id_is_open(conn, case["id"]):
+        return
+    payload = {"request_ref": str(letter["ref"]), "letter_kind": str(letter["kind"]), "by_hand": True,
+               "reason": "a letter that exists because of silence is not re-sent to a new address by the program",
+               "note": BY_HAND_NOTE.replace("CASE", str(case["ref"]))}
+    if address:
+        payload["new_address"] = str(address)
+    _open_task(conn, "new_address", case, str(letter["ref"]), payload)
+
+
+def hand_over_silence_readdresses(conn) -> int:
+    """R45 (rule 1): cancel every readdress letter an older version planned or drafted (or left failed and waiting for a
+    retry) that would re-send a silence letter, before this run drafts or sends anything, and open its ``by_hand_task``.
+    A cancelled readdress letter is never planned again: only a ``moved`` reply (which now opens the task instead) and
+    ``tasks done --outcome readdress`` (which now refuses a silence letter) plan one.  Letters already handed to the
+    mailbox (``sending``, ``send_unknown``) and closed cases are left alone.  Returns how many were cancelled."""
+    rows = conn.execute(
+        "SELECT * FROM requests WHERE kind = 'readdress' AND (state IN ('planned', 'drafted') "
+        "OR (state = 'failed' AND state_reason LIKE 'tempfail%')) ORDER BY id").fetchall()
+    count = 0
+    for row in rows:
+        if not drafting.case_id_is_open(conn, row["case_id"]) or not silence_letter(conn, row):
+            continue
+        contact = None if row["contact_id"] is None else conn.execute(
+            "SELECT value FROM broker_contacts WHERE id = ?", (int(row["contact_id"]),)).fetchone()
+        with db.transaction(conn):
+            conn.execute("UPDATE requests SET state = 'cancelled', state_reason = ?, updated_at = ? WHERE id = ?",
+                         (READDRESS_BY_HAND, util.utcnow_iso(), int(row["id"])))
+            by_hand_task(conn, _case_row(conn, row["case_id"]), row, None if contact is None else contact["value"])
+        count += 1
+    return count
 
 
 def held_case_ids(conn) -> set:
@@ -1399,10 +1530,20 @@ def chain_current_response(conn, request):
     whole chain, whether it came before or after the readdress letter was made (16b-1).  The newest date wins:
     the extended row, or a later letter's own date.  The send gate, reminder planning, escalation and health read
     this one function.  ``None`` when the chain has no live response row.
+
+    R44b (3): a row stored ``missed`` that still has ``paused_from`` is one a web form replaced (``deadline_outcome`` reads
+    it ``cancelled``): it never wins, however late its stored date.  R44b (4): once a person confirmed or corrected the
+    chain's date (``confirm_date``) and its history has not changed since, the row the person's date was written into
+    is the current one, so an EARLIER corrected date drives the timing even when another row of the chain is later.
     """
-    rows = _chain_response_rows(conn, request)
+    rows = [row for row in _chain_response_rows(conn, request)
+            if not (row["status"] == "missed" and row["paused_from"] is not None)]
     if not rows:
         return None
+    pinned = _confirmed_row_id(conn, _chain_root(conn, request) or request)
+    for row in rows:
+        if pinned is not None and int(row["id"]) == pinned:
+            return row
     return max(rows, key=lambda row: (str(row["due_date"] or ""), int(row["id"])))
 
 
@@ -1412,9 +1553,16 @@ def _chain_extended(conn, deadline) -> bool:
     The notice belongs to the whole chain, whichever letter it answered and whenever that letter was made, so
     a statutory row reads ``extended`` when the chain holds a live extended row dated after it (a cancelled
     statutory row, which the notice itself closed, reads ``extended`` for any live extended row of the chain).
+
+    R44d (2): the row a person's still-valid confirmation wrote its date into (``confirmed_row``) is never read
+    ``extended``: the person's date owns the chain, so no other row of it may take its reminder away.  And an extended
+    row stored ``missed`` that still has ``paused_from`` is one a web form replaced (``chain_current_response`` never
+    lets it win): it moves no live statutory row on.
     """
     if deadline["kind"] != "statutory_response" or deadline["request_id"] is None:
         return False
+    if confirmed_row(conn, deadline):
+        return False  # R44d (2): the person's date is the chain's date; an extended row beside it vetoes nothing
     request = conn.execute("SELECT * FROM requests WHERE id = ?", (deadline["request_id"],)).fetchone()
     if request is None:
         return False
@@ -1423,6 +1571,8 @@ def _chain_extended(conn, deadline) -> bool:
     for row in _chain_response_rows(conn, request):
         if row["kind"] != "extended_response":
             continue
+        if not cancelled and row["status"] == "missed" and row["paused_from"] is not None:
+            continue  # R44d (2): a row a web form replaced while it was paused extends no live date
         later = _date(row["due_date"])
         if cancelled or (due is not None and later is not None and later > due):
             return True
@@ -1532,6 +1682,543 @@ def _info_task_holds(conn, parent, last) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# R44 (the owner's ruling): a date that a pause or a web form changed waits for a person
+# ---------------------------------------------------------------------------
+
+#: R44: the reason ``silence_verdict`` gives while a date a pause or a web form changed waits for a person to confirm it.
+#: Every caller reads it as ``early``: the letter is held, never cancelled, and no date is written ``missed`` for it.
+AWAITS_CONFIRMATION = "the response date was changed by a pause or a web form and waits for a person to confirm it"
+
+#: R44: the ``effect.decision`` of a ``confirm_date`` task a person closed with ``tasks done``.
+DATE_CONFIRMED = "date_confirmed"
+
+#: R44: the reason of an unsent reminder cancelled when a person confirms a date that has not passed yet.  It starts with
+#: the send gate's prefix, so ``_remind`` plans the reminder again once the confirmed date has passed.
+_CONFIRMED_REMINDER = "send gate: a person confirmed the response date; planned again once it passes"
+
+
+def _chain_requests(conn, root) -> list:
+    """R44: every request of the case whose chain root is *root* (the root, its reminders, readdress and ID answers)."""
+    return [row for row in conn.execute("SELECT * FROM requests WHERE case_id = ? ORDER BY id", (int(root["case_id"]),))
+            if int((_chain_root(conn, row) or row)["id"]) == int(root["id"])]
+
+
+def _chain_date_rows(conn, root) -> list:
+    """R44: the date history of *root*'s chain: every response row (statutory or extended, cancelled and missed
+    included) of every request of the chain, oldest first."""
+    ids = {int(row["id"]) for row in _chain_requests(conn, root)}
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    return [row for row in conn.execute(
+        "SELECT * FROM deadlines WHERE case_id = ? AND kind IN (" + marks + ") ORDER BY id",
+        (int(root["case_id"]), *_RESPONSE_KINDS)).fetchall() if row["request_id"] is not None
+        and int(row["request_id"]) in ids]
+
+
+def _date_ran_on(conn, root, day) -> bool:
+    """R44b (5): did a date of *root*'s chain still run on *day*: had a response row of the chain started, and had its
+    stored date plus the grace not passed?  Only then could a demand that came that day pause it (``_remind`` writes a
+    row ``missed`` only after its date plus the grace).  Every row counts, cancelled and missed included: a row a form
+    replaced later ran until the form.  A pause only ever moves a stored date later, so a home where an older version
+    lost the pause still counts the demand."""
+    if day is None:
+        return False
+    grace = _dt.timedelta(days=_REMINDER_GRACE_DAYS)
+    for row in _chain_date_rows(conn, root):
+        start, due = _date(row["start_date"]), _date(row["due_date"])
+        if start is not None and due is not None and start <= day <= due + grace:
+            return True
+    return False
+
+
+def _id_answer_day(conn, letter) -> _dt.date | None:
+    """R44b (5): the local day the ID demand that an ID answer letter answers came: the earliest ``id_demand`` incident of
+    the case whose message answers the letter's parent (the one attribution rule, ``_reply_request``), else the day the
+    letter was made (an older home, or rows made by hand)."""
+    days = []
+    for incident in conn.execute("SELECT message_id FROM incidents WHERE case_id = ? AND kind = 'id_demand' "
+                                 "AND message_id IS NOT NULL ORDER BY id", (int(letter["case_id"]),)).fetchall():
+        message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(incident["message_id"]),)).fetchone()
+        answered = None if message is None else _reply_request(conn, int(letter["case_id"]), message)
+        if answered is not None and str(answered["ref"]) == str(letter["parent_ref"] or ""):
+            day = routine._local_date(message["received_at"])
+            if day is not None:
+                days.append(day)
+    return min(days) if days else routine._local_date(letter["created_at"])
+
+
+def _chain_demands(conn, root) -> list:
+    """R44: the demands that paused (or could pause) a date of *root*'s chain, as ids: each ID answer letter of the chain
+    (an ID demand came) and each ``more_info`` or ``id_request`` task whose payload names a pause and whose demand is
+    about the chain (``_demand_root``).  A pause that ended on the day it began leaves no trace on the row; these do.
+    R44b (5): a demand counts only when it came while a date of the chain still ran (``_date_ran_on``): one that came
+    after the date was missed paused nothing, so ordinary silence stays automatic."""
+    found = [f"r{int(row['id'])}" for row in _chain_requests(conn, root)
+             if row["kind"] == "id_wall_reply" and _date_ran_on(conn, root, _id_answer_day(conn, row))]
+    for task in conn.execute("SELECT * FROM human_tasks WHERE case_id = ? AND kind IN ('more_info', 'id_request') "
+                             "ORDER BY id", (int(root["case_id"]),)).fetchall():
+        stamp = json.loads(task["payload_json"] or "{}").get("paused_from")
+        if not stamp:
+            continue
+        demand = _demand_root(conn, task)
+        if demand is not None and int(demand[0]["id"]) == int(root["id"]) and _date_ran_on(conn, root, _date(stamp)):
+            found.append(f"t{int(task['id'])}")
+    return found
+
+
+def date_changed(conn, root) -> bool:
+    """R44 (design 1): has a pause or a web form ever changed the date of *root*'s chain?  Read from the history, never
+    from the current row alone: a response row of the chain has or had a pause (``paused_from`` set, ``paused_days``
+    > 0), a demand that pauses the date came (``_chain_demands``), or a request of the chain was resubmitted by a web
+    form (a second statutory row of one request, or the form's mark in its ``state_reason``).  An extension notice alone,
+    a readdress letter alone or a reply changes nothing here: ordinary silence stays automatic."""
+    rows = _chain_date_rows(conn, root)
+    if any(row["paused_from"] is not None or int(row["paused_days"] or 0) > 0 for row in rows):
+        return True
+    counted: dict = {}
+    for row in rows:
+        if row["kind"] == "statutory_response":
+            counted[int(row["request_id"])] = counted.get(int(row["request_id"]), 0) + 1
+    if any(number > 1 for number in counted.values()):
+        return True
+    if any("resubmitted by form" in str(row["state_reason"] or "") for row in _chain_requests(conn, root)):
+        return True
+    return bool(_chain_demands(conn, root))
+
+
+def date_fingerprint(conn, root) -> str:
+    """R44 (design 4): a SHA-256 of *root*'s date history: each response row's id, kind, first day, date, pause start and
+    paused days, and the demands of the chain.  A new pause, form, extension, readdress date or a changed date changes
+    it; a row's status does not (an ordinary ``open`` -> ``missed`` keeps a confirmation)."""
+    rows = [[int(row["id"]), str(row["kind"]), str(row["start_date"] or "")[:10], str(row["due_date"] or "")[:10],
+             str(row["paused_from"] or "")[:10], int(row["paused_days"] or 0)] for row in _chain_date_rows(conn, root)]
+    return util.sha256_hex(util.canonical_json({"rows": rows, "demands": _chain_demands(conn, root)}).encode("utf-8"))
+
+
+def _last_confirmation(conn, root) -> dict | None:
+    """R44: the effect of the newest ``confirm_date`` task a person closed with ``tasks done`` for *root*, or ``None``."""
+    for task in conn.execute("SELECT decision_json FROM human_tasks WHERE kind = 'confirm_date' AND case_id = ? "
+                             "AND task_key = ? AND status = 'done' ORDER BY id DESC",
+                             (int(root["case_id"]), str(root["ref"]))).fetchall():
+        effect = (json.loads(task["decision_json"] or "{}") or {}).get("effect") or {}
+        if isinstance(effect, dict) and effect.get("decision") == DATE_CONFIRMED:
+            return effect
+    return None
+
+
+def date_confirmed(conn, root) -> bool:
+    """R44 (design 3, 4): a person confirmed (or corrected) the date of *root*'s chain and its history has not changed
+    since (the fingerprint the confirmation stored equals the current one)."""
+    effect = _last_confirmation(conn, root)
+    return effect is not None and effect.get("fingerprint") == date_fingerprint(conn, root)
+
+
+def _confirmed_row_id(conn, root) -> int | None:
+    """R44b (4): the id of the response row a person's still-valid confirmation of *root*'s chain wrote its date into
+    (``confirm_date``'s ``deadline_id``), or ``None``: no confirmation, or the history changed since (fingerprint)."""
+    effect = _last_confirmation(conn, root)
+    if effect is None or not str(effect.get("deadline_id") or "").isdigit():
+        return None
+    if effect.get("fingerprint") != date_fingerprint(conn, root):
+        return None
+    return int(effect["deadline_id"])
+
+
+def confirmed_row(conn, deadline) -> bool:
+    """R44d (1, 2): the ONE reading of "a person's date owns this row": *deadline* is the response row a person's
+    still-valid confirmation of its chain wrote its date into (``_confirmed_row_id``).  For such a chain no other row may
+    veto that date: ``chain_current_response`` returns it, ``_chain_extended`` never reads it ``extended``,
+    ``_later_date_in_ref_chain`` never gives its reminder to a later date of another letter, and ``_chain_end`` reads
+    the chain's response date from it alone."""
+    if deadline["kind"] not in _RESPONSE_KINDS or deadline["request_id"] is None:
+        return False
+    if conn.execute("SELECT 1 FROM human_tasks WHERE kind = 'confirm_date' AND case_id = ? AND status = 'done' LIMIT 1",
+                    (int(deadline["case_id"]),)).fetchone() is None:
+        return False  # no person ever closed a confirm_date task of the case (the common case: one cheap query)
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(deadline["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    return _confirmed_row_id(conn, _chain_root(conn, request) or request) == int(deadline["id"])
+
+
+def unconfirmed_changed_date(conn, deadline) -> bool:
+    """R44d (3): is *deadline* a response date that a pause or a web form changed and that no person has confirmed?
+    True for a response row of a chain whose date was changed (``date_changed``) and is not confirmed, when the row is
+    the chain's current date or carries a pause itself.  Such a date is the program's own reckoning: ``_remind`` never
+    writes it ``missed`` because a reply came late, and a complaint pack says it is not confirmed instead of saying it
+    ended with no reply or with a late one (``complaints._outcome``).  Nothing is held by it."""
+    if deadline["kind"] not in _RESPONSE_KINDS or deadline["request_id"] is None:
+        return False
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(deadline["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    root = _chain_root(conn, request) or request
+    if not date_changed(conn, root) or date_confirmed(conn, root):
+        return False
+    if deadline["paused_from"] is not None or int(deadline["paused_days"] or 0) > 0:
+        return True
+    current = chain_current_response(conn, root)
+    return current is not None and int(current["id"]) == int(deadline["id"])
+
+
+def _silence_matters(conn, root, today=None) -> bool:
+    """R44 (design 8): can a silence of *root*'s chain still make a letter or a pack?  Not when the case is closed, the
+    chain has no live response row, its current date was answered (met or late) or a reply that settles the whole case
+    came in time.  R44b (2): a case paused for scope (broker out of scope or disabled) still matters: the pause ends by
+    itself once the broker is back, so its silence can still make a letter or a pack, and the gate keeps holding it (a
+    pack ``build_ready`` would otherwise build).  Only the task waits for the resume (``_ask_confirmations``)."""
+    case = _case_row(conn, root["case_id"])
+    if case is None or not _case_open(case):
+        return False
+    current = chain_current_response(conn, root)
+    if current is None or deadline_outcome(conn, current, today)[0] in ("met", "answered_late", "cancelled"):
+        return False
+    return not _case_wide_reply_in_time(conn, int(root["case_id"]), root)
+
+
+def _awaits(conn, root, today=None) -> bool:
+    """R44: *root*'s chain waits for a person: its date was changed, its silence still matters, and it is not confirmed."""
+    return date_changed(conn, root) and _silence_matters(conn, root, today) and not date_confirmed(conn, root)
+
+
+def _confirmation_roots(conn, request) -> list:
+    """R44: the chains whose dates decide the silence of *request*: its own chain, and for an erasure letter (its own
+    root) also the chain of the access letter it follows (``parent_ref``)."""
+    root = _chain_root(conn, request) or request
+    roots = [root]
+    if root["kind"] == "erasure_objection" and str(root["parent_ref"] or ""):
+        access = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (str(root["parent_ref"]), int(root["case_id"]))).fetchone()
+        if access is not None:
+            access = _chain_root(conn, access) or access
+            if int(access["id"]) != int(root["id"]):
+                roots.append(access)
+    return roots
+
+
+def awaiting_confirmation(conn, request, today=None) -> list:
+    """R44 (design 2): the ONE predicate of the gate: the chain roots whose changed date must be confirmed by a person
+    before a silence letter or pack of *request* may be made or sent (empty: the silence is ordinary, automatic).
+    ``silence_verdict`` (the send gate and dry-run, ``_escalate``, the window reading of ``tasks``), ``_remind``,
+    ``_chase_missed_dates``, ``_remind_held`` and the silence packs (``silence_pack_awaits``) all read it."""
+    return [root for root in _confirmation_roots(conn, request) if _awaits(conn, root, today)]
+
+
+def _case_roots(conn, case_id) -> list:
+    """R44: the chain root of every request of the case that has a response row, once each, oldest first."""
+    seen, roots = set(), []
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    for row in conn.execute("SELECT DISTINCT request_id FROM deadlines WHERE case_id = ? AND request_id IS NOT NULL "
+                            "AND kind IN (" + marks + ") ORDER BY request_id", (int(case_id), *_RESPONSE_KINDS)).fetchall():
+        request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+        if request is None:
+            continue
+        root = _chain_root(conn, request) or request
+        if int(root["id"]) not in seen:
+            seen.add(int(root["id"]))
+            roots.append(root)
+    return roots
+
+
+def pending_confirmations(conn, case_id, today=None) -> list:
+    """R44: the chain roots of the case whose date waits for a person (``_awaits``)."""
+    return [root for root in _case_roots(conn, case_id) if _awaits(conn, root, today)]
+
+
+def silence_pack_awaits(conn, case, today=None) -> bool:
+    """R44: does the ``silence_access`` / ``silence_erasure`` pack of this ``escalation_ready`` case wait for a person?
+    True when a silence incident of the case's reason names a request whose chain ``awaiting_confirmation`` holds.
+
+    R44d (4): also while a date a person confirmed or corrected for one of those chains (its own, and for an erasure
+    letter the access chain too, ``_confirmation_roots``) has not passed with its grace (``confirmed_date_ahead``): a
+    person who entered a LATER date said that the older silence was no silence yet, so its pack waits for that date."""
+    reason = str(case["stage_reason"] or "")
+    if reason not in ("silence_access", "silence_erasure"):
+        return False
+    for row in conn.execute("SELECT detail_json FROM incidents WHERE case_id = ? AND kind = 'silence' ORDER BY id",
+                            (int(case["id"]),)).fetchall():
+        detail = json.loads(row["detail_json"] or "{}")
+        if detail.get("reason") != reason:
+            continue
+        request = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                               (str(detail.get("request_ref") or ""), int(case["id"]))).fetchone()
+        if request is None:
+            continue
+        if awaiting_confirmation(conn, request, today):
+            return True
+        if any(confirmed_date_ahead(conn, root, today) for root in _confirmation_roots(conn, request)):
+            return True  # R44d (4)
+    return False
+
+
+def _row_confirmed(conn, row) -> bool:
+    """R44 (design 3): is *row* a date of a chain a person confirmed (and whose history has not changed since)?  The
+    repair passes (``_restore_kept_dates``, ``_hold_id_only_form_dates``, ``_repause_form_date``,
+    ``repause_early_restart``) leave such a row alone: the confirmed date drives the timing."""
+    if row["request_id"] is None:
+        return False
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    root = _chain_root(conn, request) or request
+    return _last_confirmation(conn, root) is not None and date_confirmed(conn, root)
+
+
+def _confirm_blocked(conn, root) -> str:
+    """R44 (design 4): why the date of *root*'s chain cannot be confirmed now ("" when it can): a date of the chain is
+    paused, or an open ``more_info`` task of its pause holds it (``_info_task_holds``)."""
+    current = chain_current_response(conn, root)
+    if current is None:
+        return "the request has no live response date"
+    if any(row["status"] == "open" and row["paused_from"] is not None for row in _chain_response_rows(conn, root)):
+        return "the response date is paused now"
+    if _info_task_holds(conn, root, current):
+        return _HELD_BY_INFO
+    return ""
+
+
+def _date_explained(conn, root) -> dict:
+    """R44 (design 7): how the program worked out the date it shows for *root*'s chain, for the task and ``cases show``."""
+    rows = _chain_date_rows(conn, root)
+    current = chain_current_response(conn, root)
+    firsts: dict = {}
+    forms = []
+    for row in rows:
+        if row["kind"] != "statutory_response":
+            continue
+        if int(row["request_id"]) in firsts:
+            forms.append(str(row["start_date"])[:10])
+        else:
+            firsts[int(row["request_id"])] = str(row["start_date"])[:10]
+    extended = [row for row in rows if row["kind"] == "extended_response"]
+    start = firsts.get(int(root["id"])) or (min(firsts.values()) if firsts else None)
+    # R44d (5): the days paused on the dates a web form replaced (``_form_day``): their stored paused days, and for a
+    # date still paused at the form the days up to the form (``_resumed``, the one rule ``_replaced_value`` follows).
+    # They are carried in the date the form kept (F6), so the person needs them to get from the parts to the date shown
+    before_form = 0
+    for row in rows:
+        if current is not None and int(row["id"]) == int(current["id"]):
+            continue
+        day = _form_day(conn, row)
+        if day is None:
+            continue
+        before_form += _resumed(conn, row, day)[0] if row["paused_from"] is not None else int(row["paused_days"] or 0)
+    return {"request_ref": str(root["ref"]), "shown_date": None if current is None else str(current["due_date"])[:10],
+            "start_date": start, "paused_days": 0 if current is None else int(current["paused_days"] or 0),
+            "paused_before_form": before_form, "form_days": forms,
+            # R44d (5): the extension's start day is the request's first day; the date it set is its own date
+            "extension_from": str(extended[-1]["start_date"])[:10] if extended else None,
+            "extended_date": str(extended[-1]["due_date"])[:10] if extended else None,
+            "missed_rows": sum(1 for row in rows if row["status"] == "missed")}
+
+
+#: R44 (design 7): what the task tells the person; ``{...}`` are filled from ``_date_explained``.
+_CONFIRM_NOTE = (
+    "The program changed the response date of request {request_ref} because of a pause or a web form, and it will not "
+    "send a reminder, an erasure letter or make a \"no reply\" complaint pack for it until you confirm the date. "
+    "Date shown: {shown_date}. Worked out from: first day {start_date}; {paused_days} paused day(s) (days the broker "
+    "waited for an answer from you){before_form}{forms}{extension}. This date MAY BE WRONG. Known wrong dates: (1) in a "
+    "home used with an older version, a second web form over the first can show a date that is too early; (2) after an "
+    "extension notice that came after a web form, the days paused before the form can be missing; (3) an extension "
+    "notice that came during a pause may have been rejected as late, so no extended date is shown. Work out the right "
+    "date: one month from the day the broker received the request (a weekend moves it to the Monday), plus every paused "
+    "day; after a web form, never earlier than one month from the form's day plus the days paused after the form; after "
+    "an extension notice the broker sent within the first month, two months more. Check it against the letters and "
+    "replies in `cases show {case_ref} --reply`. Then run, yourself, at a terminal: {commands}. Already sent letters "
+    "and already built packs cannot be undone.")
+
+
+def _confirm_commands(task_id) -> str:
+    return (f"`python -m brokerrights tasks done {task_id} --outcome confirmed` if the date is right, or "
+            f"`python -m brokerrights tasks done {task_id} --outcome corrected --date YYYY-MM-DD` with the right date")
+
+
+def _confirm_payload(conn, root, case, task_id, fingerprint) -> dict:
+    info = _date_explained(conn, root)
+    forms = "" if not info["form_days"] else "; web form(s) submitted on " + ", ".join(info["form_days"])
+    # R44d (5): the extension names the date it set (its row's own date), not the request's first day it counts from
+    extension = "" if not info["extended_date"] else f"; an extension notice (extended date {info['extended_date']})"
+    before_form = "" if not info["paused_before_form"] else (
+        f"; {info['paused_before_form']} day(s) paused before a web form, on the date(s) the form replaced (the form "
+        "kept them)")
+    commands = _confirm_commands(task_id)
+    note = _CONFIRM_NOTE.format(request_ref=info["request_ref"], shown_date=info["shown_date"],
+                                start_date=info["start_date"], paused_days=info["paused_days"],
+                                before_form=before_form, forms=forms, extension=extension, case_ref=str(case["ref"]),
+                                commands=commands)
+    return {**info, "fingerprint": fingerprint, "date_note": note, "commands": commands}
+
+
+#: R44: the states ``cases show`` gives a changed date.
+_CONFIRM_STATES = {"waiting": "waits for your confirmation (no reminder, erasure letter or silence pack until then)",
+                   "paused": "paused now; the program asks for your confirmation once the pause ends",
+                   "confirmed": "confirmed by you", "not_needed": "changed, but its silence no longer matters",
+                   # R44b (2): nothing is sent or built while the broker is out of scope; the resume asks
+                   "out_of_scope": "waits for your confirmation; the broker is out of scope or disabled, so the program "
+                                   "asks once the case resumes (nothing is sent or built until then)"}
+
+
+def confirmation_view(conn, case_id, today=None) -> list:
+    """R44 (design 7): one entry per chain of the case whose date a pause or a web form changed: its state, the date the
+    program shows, the date a person confirmed (if any) and the open ``confirm_date`` task."""
+    entries = []
+    for root in _case_roots(conn, case_id):
+        if not date_changed(conn, root):
+            continue
+        effect = _last_confirmation(conn, root)
+        if date_confirmed(conn, root):
+            state = "confirmed"
+        elif not _silence_matters(conn, root, today):
+            state = "not_needed"
+        elif _case_row(conn, case_id)["paused_at"] is not None:
+            state = "out_of_scope"
+        elif _confirm_blocked(conn, root):
+            state = "paused"
+        else:
+            state = "waiting"
+        task = conn.execute("SELECT id FROM human_tasks WHERE kind = 'confirm_date' AND case_id = ? AND task_key = ? "
+                            "AND status = 'open' ORDER BY id DESC LIMIT 1", (int(case_id), str(root["ref"]))).fetchone()
+        current = chain_current_response(conn, root)
+        entries.append({"request_ref": str(root["ref"]), "state": _CONFIRM_STATES[state],
+                        "shown_date": None if current is None else str(current["due_date"])[:10],
+                        "confirmed_date": (effect or {}).get("date") if state == "confirmed" else None,
+                        "task_id": None if task is None else int(task["id"])})
+    return entries
+
+
+def _close_confirm_task(conn, task, decision: str, note: str) -> None:
+    """R44: the program closes a ``confirm_date`` task it no longer needs (``done``, never ``date_confirmed``)."""
+    conn.execute("UPDATE human_tasks SET status = 'done', decision_json = ?, done_at = ? WHERE id = ?",
+                 (util.canonical_json({"outcome": None, "effect": {"decision": decision, "note": note}}),
+                  util.utcnow_iso(), int(task["id"])))
+
+
+def _ask_confirmations(ctx, today, held=frozenset()) -> int:
+    """R44 (design 7, 8): exactly one open ``confirm_date`` task per date that waits for a person, every run.
+
+    A chain whose date was changed (``date_changed``), whose silence still matters and that has no valid confirmation
+    gets a task (key: the chain root's ref) once its date can be confirmed (not paused, no open ``more_info`` task of
+    its pause).  A task whose fingerprint no longer matches (a new pause, form, extension or date) is closed as
+    ``voided`` and a new one is opened with the new date; a dismissed task that is still needed is opened again on the
+    next run.  A task the chain no longer needs (answered, case closed, broker out of scope, confirmed, or the date is
+    paused again) is closed by the program (``not_needed`` or ``voided``).  A held case keeps its task as it is.
+    Nothing here confirms anything: only ``tasks done`` does.  Returns the number of tasks opened."""
+    conn = ctx.conn
+    opened = 0
+    with db.transaction(conn):
+        for task in conn.execute("SELECT * FROM human_tasks WHERE kind = 'confirm_date' AND status = 'open' "
+                                 "ORDER BY id").fetchall():
+            case = _case_row(conn, task["case_id"])
+            if case is not None and int(case["id"]) in held and _case_open(case) and case["paused_at"] is None:
+                continue
+            root = None if case is None else conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                                                          (str(task["task_key"]), int(case["id"]))).fetchone()
+            if root is None or not _awaits(conn, root, today) or case["paused_at"] is not None:
+                # R44b (2): a case paused for scope still holds its letters and pack (``_awaits``), but its task waits for
+                # the resume (design 8): the run that resumes the case opens it again, below
+                _close_confirm_task(conn, task, "not_needed", "the date no longer waits for a person "
+                                    "(confirmed, answered, case closed or the broker is out of scope)")
+                continue
+            payload = json.loads(task["payload_json"] or "{}")
+            if _confirm_blocked(conn, root) or payload.get("fingerprint") != date_fingerprint(conn, root):
+                _close_confirm_task(conn, task, "voided", "the date history changed (a pause, a web form, an "
+                                    "extension or a new date): a new task shows the new date once it can be confirmed")
+        for case in conn.execute("SELECT * FROM cases ORDER BY id").fetchall():
+            if not _case_open(case) or case["paused_at"] is not None or int(case["id"]) in held:
+                continue
+            for root in pending_confirmations(conn, int(case["id"]), today):
+                if _confirm_blocked(conn, root):
+                    continue  # paused now: the pause and its own task hold the date; asked once it restarts
+                if conn.execute("SELECT 1 FROM human_tasks WHERE kind = 'confirm_date' AND case_id = ? AND task_key = ? "
+                                "AND status = 'open'", (int(case["id"]), str(root["ref"]))).fetchone() is not None:
+                    continue
+                fingerprint = date_fingerprint(conn, root)
+                task_id = int(conn.execute(
+                    "INSERT INTO human_tasks (kind, case_id, broker_id, task_key, payload_json, status, created_at) "
+                    "VALUES ('confirm_date', ?, ?, ?, '{}', 'open', ?)",
+                    (int(case["id"]), str(case["broker_id"]), str(root["ref"]), util.utcnow_iso())).lastrowid)
+                conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?",
+                             (util.canonical_json(_confirm_payload(conn, root, case, task_id, fingerprint)), task_id))
+                opened += 1
+    return opened
+
+
+#: R44d (5): what a refusal of ``tasks done`` says on a held case (a person corrected the class of a handled reply): the
+#: program asks nothing there and sends nothing by itself, so it promises no new task.
+_HELD_NO_TASK = ("the case is on hold (you corrected the class of a reply), so the program opens no new task and sends "
+                 "nothing by itself; follow the case by hand (its `hold` task says what still stands)")
+
+
+def confirm_date(conn, task, outcome, date, today) -> dict:
+    """R44 (design 3, 4, 5): the effect of ``tasks done`` on a ``confirm_date`` task; the caller passed the human gate
+    (``safety.require_human``) and owns the transaction.  ``confirmed`` keeps the date shown, ``corrected`` writes the
+    date the person entered (``--date``) into the chain's current response row.  Refused (nothing written) when the case
+    is closed, the date is paused or held by an open ``more_info`` task, the history changed since the task was opened,
+    or the entered date is before the request's first day.  A row stored ``missed`` (older versions wrote it when they
+    planned the reminder) is ``open`` again when the confirmed date plus the grace has not passed; every unsent
+    reminder of the chain is then cancelled with the send gate's prefix, so ``_remind`` plans it once that date has
+    passed.  A sent letter and a built pack stay as they are."""
+    case = _case_row(conn, task["case_id"])
+    if case is None or not _case_open(case):
+        raise UsageError("the case is closed; dismiss the task instead")
+    root = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                        (str(task["task_key"]), int(case["id"]))).fetchone()
+    if root is None:
+        raise UsageError(f"task {task['id']} names request {task['task_key']!r}, which does not exist")
+    # R44d (5): a held case is never asked (``_ask_confirmations`` skips it), so its refusal promises no new task
+    held = case["held_at"] is not None
+    blocked = _confirm_blocked(conn, root)
+    if blocked:
+        raise UsageError(f"the date of request {root['ref']} cannot be confirmed now: {blocked}; " + (
+            _HELD_NO_TASK if held else "the program opens a new task once the pause has ended"))
+    payload = json.loads(task["payload_json"] or "{}")
+    if payload.get("fingerprint") != date_fingerprint(conn, root):
+        raise UsageError(f"the dates of request {root['ref']} changed since this task was opened (a pause, a web form, "
+                         "an extension or a new date); " + (
+                             _HELD_NO_TASK if held else "the next run of the program opens a new task with the new date"))
+    current = chain_current_response(conn, root)
+    shown = _date(current["due_date"])
+    if outcome == "confirmed":
+        if date is not None and date != shown:
+            raise UsageError("--outcome confirmed keeps the date shown; to enter another date use --outcome corrected "
+                             "--date YYYY-MM-DD")
+        chosen = shown
+    else:
+        if date is None:
+            raise UsageError("--outcome corrected needs --date YYYY-MM-DD (the right response date)")
+        chosen = date
+    # R44b (4): the request's first day is the first day of the chain's first letter, never a later letter's (a
+    # readdress letter's own row starts when it was received, after the request's right date may already be)
+    start = _date(_date_explained(conn, root)["start_date"]) or _date(current["start_date"])
+    if chosen is None or (start is not None and chosen < start):
+        raise UsageError(f"the date {chosen} is before the request's first day {start}")
+    now = util.utcnow_iso()
+    reopened = False
+    cancelled = 0
+    still_runs = today <= chosen + _dt.timedelta(days=_REMINDER_GRACE_DAYS)
+    status = str(current["status"])
+    if status == "missed" and still_runs:
+        status, reopened = "open", True
+    conn.execute("UPDATE deadlines SET due_date = ?, status = ?, updated_at = ? WHERE id = ?",
+                 (chosen.isoformat(), status, now, int(current["id"])))
+    if still_runs:
+        refs = [str(row["ref"]) for row in _chain_requests(conn, root) if row["kind"] != "reminder"]
+        for ref in refs:
+            cancelled += conn.execute(
+                "UPDATE requests SET state = 'cancelled', state_reason = ?, updated_at = ? WHERE case_id = ? "
+                "AND kind = 'reminder' AND parent_ref = ? AND (state IN ('planned', 'drafted') OR (state = 'failed' "
+                "AND state_reason LIKE 'tempfail%' AND attempts < 3))",
+                (_CONFIRMED_REMINDER, now, int(case["id"]), ref)).rowcount
+    # R44b (4): the row the date was written into stays the chain's current row while the history is unchanged
+    # (``chain_current_response`` reads ``deadline_id``), so the entered date drives the timing, earlier or later
+    return {"decision": DATE_CONFIRMED, "request_ref": str(root["ref"]), "date": chosen.isoformat(),
+            "deadline_id": int(current["id"]),
+            "computed": None if shown is None else shown.isoformat(), "fingerprint": date_fingerprint(conn, root),
+            "reopened": reopened, "reminders_cancelled": cancelled,
+            "note": (f"the response date of {root['ref']} is {chosen.isoformat()}, confirmed by you; the program times "
+                     "the reminder, the erasure letter and the complaint pack from it")}
+
+
 def silence_verdict(conn, parent, today=None, reminder=False):
     """May a letter that exists because of SILENCE go out for *parent* today? (FIX70)
 
@@ -1561,6 +2248,10 @@ def silence_verdict(conn, parent, today=None, reminder=False):
     # R42b: a date v0.3.1 to v0.4.1 restarted while a more_info task of its own pause is open: held, never cancelled
     if _info_task_holds(conn, parent, last):
         return "early", _HELD_BY_INFO
+    # R44 (the owner's ruling): a date a pause or a web form changed is not read until a person confirmed it.  Held,
+    # before the moved/obsolete and grace readings below: no caller turns it into cancelled, obsolete or missed
+    if awaiting_confirmation(conn, parent, today):
+        return "early", AWAITS_CONFIRMATION
     if outcome != "missed":
         if moved:
             return "obsolete", f"the response date moved to {last['due_date']} (extended or superseded)"
@@ -1573,6 +2264,29 @@ def silence_verdict(conn, parent, today=None, reminder=False):
     return "ok", ""
 
 
+def confirmed_date_ahead(conn, parent, today=None) -> str:
+    """R44b: why a silence letter of *parent* is held rather than cancelled when ``silence_verdict`` reads its date as
+    moved (``obsolete``): the chain's current row is the one a person's still-valid confirmation wrote its
+    date into (``_confirmed_row_id``), and that date has not passed.  The send gate (``mailer.silence_gate``) holds an
+    erasure letter an older version queued on the earlier silence until then; cancelling it would lose it, as its
+    window already ended.  "" when it does not apply.
+
+    R44d (4): the same reading holds the "no reply" pack of an older silence (``silence_pack_awaits``) and refuses
+    ``cases release-erasure`` while the confirmed date, plus the two days of grace, is ahead: a silence counts only after
+    the date plus the grace, as everywhere else (``silence_verdict``)."""
+    today = today or util.today_local()
+    current = chain_current_response(conn, parent)
+    if current is None or _confirmed_row_id(conn, _chain_root(conn, parent) or parent) != int(current["id"]):
+        return ""
+    if deadline_outcome(conn, current, today)[0] not in ("open", "missed"):
+        return ""  # answered (in time or late) or cancelled: no silence waits for this date
+    due = _date(current["due_date"])
+    if due is None or today > due + _dt.timedelta(days=_REMINDER_GRACE_DAYS):
+        return ""
+    return (f"the response date {str(current['due_date'])[:10]} a person confirmed has not passed "
+            f"(with its {_REMINDER_GRACE_DAYS} days of grace)")
+
+
 def _due_after_pause(deadline, paused_days: int) -> _dt.date:
     start = _date(deadline["start_date"])
     if deadline["kind"] == "extended_response":
@@ -1580,22 +2294,90 @@ def _due_after_pause(deadline, paused_days: int) -> _dt.date:
     return clock.response_due(start, paused_days)
 
 
-def _resume_one(conn, deadline, on: _dt.date) -> None:
+def _form_day(conn, old) -> _dt.date | None:
+    """R43d: the day a form resubmission replaced the response row *old*, or ``None`` when no form replaced it.
+
+    ``tasks._fx_web_form`` opens its statutory row right after it writes the rows it replaces ``cancelled`` or ``missed``,
+    so the row that replaced *old* is the next response row of the same request, and the form's day is that row's first
+    day.  An extension notice also cancels a statutory row and keeps its ``paused_from`` (``_fx_extension``), but the row
+    after it is then an extended row, which carries that pause itself: such a row was not replaced by a form."""
+    after = conn.execute(
+        "SELECT kind, start_date FROM deadlines WHERE request_id = ? AND id > ? AND kind IN (?, ?) ORDER BY id LIMIT 1",
+        (int(old["request_id"]), int(old["id"]), *_RESPONSE_KINDS)).fetchone()
+    if after is None or after["kind"] != "statutory_response":
+        return None
+    return _date(after["start_date"])
+
+
+def _replaced_value(conn, old, day) -> _dt.date | None:
+    """R43d: what the response row *old* is worth to a form resubmission submitted on *day* that replaces it, before any
+    weekend roll: its stored date, or, when it is paused, what it would have been had its pause ended on *day*
+    (``_resumed``, the one rule ``_resume_one`` follows).  Before R43d a paused row was worth its stored date, so the days
+    its pause had lasted before the form were lost from the date the form kept.  *day* ``None`` = not replaced by a form."""
+    if old["paused_from"] is None or day is None:
+        return _date(old["due_date"])
+    return _resumed(conn, old, day)[2]
+
+
+def _kept_date(conn, deadline) -> _dt.date | None:
+    """R43 (F1): the old date a form resubmission kept for this row, or ``None``.
+
+    ``tasks._fx_web_form`` opens the new statutory row with the later of a month from the form and the date of each open
+    response row it replaces (an accepted extension, say).  The rows it replaced are cancelled or missed and their date
+    is never written again, so the kept date is read from them: the latest date of an older response row of the same
+    request, when it is later than a month from this row's own first day.  A first row of a request has no older row,
+    and an extended row is never a form's row.  The row's own stored date is not read: before R43 it was, and a pause
+    that did not start on the form's day (a question after the form) lost the kept date (``_resume_one``).  R43b (2): only
+    a row the form can have replaced counts: the form keeps the rows open when it is submitted and writes each of them
+    ``cancelled`` or ``missed``, so an older row in another state (an extended row already ``met`` before the form, say)
+    was never kept and is not read.  R43d: a replaced row that keeps its ``paused_from`` (v0.3.1 to v0.4.2 wrote it so as
+    well, ``missed`` before R42f) is worth what it would have been had its pause ended on the day of the form that replaced
+    it (``_replaced_value``); a chain of forms counts each day once, as each row's worth ends on the next form's day."""
+    if deadline["kind"] != "statutory_response" or deadline["request_id"] is None:
+        return None
+    kept = None
+    for old in conn.execute(
+        "SELECT * FROM deadlines WHERE request_id = ? AND id < ? AND kind IN (?, ?) "
+        "AND status IN ('cancelled', 'missed')",
+        (int(deadline["request_id"]), int(deadline["id"]), *_RESPONSE_KINDS)).fetchall():
+        value = _replaced_value(conn, old, _form_day(conn, old))  # R43d
+        if value is not None and (kept is None or value > kept):
+            kept = value
+    if kept is None or kept <= _due_after_pause(deadline, 0):
+        return None
+    return kept
+
+
+def _resumed(conn, deadline, on: _dt.date):
+    """R43d: the date calculation of ``_resume_one``, pure (it writes nothing): ``(paused_days, due, carry)`` for
+    *deadline* when its pause ends on *on* (a row that is not paused keeps its days).
+
+    ``due`` is the date ``_resume_one`` writes.  R42e (G1): a form resubmission keeps the old date when it is later than a
+    month from the form (tasks._fx_web_form); every paused day moves that kept date on too, so the recorded date never
+    comes before it.  R43 (F1): every pause of the row counts, not only one that starts on the form's day (a question after
+    the form shortened it to a month from the form plus the days), and the date is the kept date plus ALL paused days,
+    rolled off a weekend once, as the ordinary date is (``_kept_date``).  A date already recorded later is never moved back.
+    ``carry`` is what a form submitted on *on* that replaces the row keeps, before the weekend roll (``_replaced_value``):
+    the kept date plus all paused days for a row that has one, else the stored date plus the days of the pause that ends on
+    *on* (the stored date already holds the earlier ones).  It is the rule ``_kept_date`` always had: the kept date is the
+    stored date of the replaced row and every paused day is added to it once, rolled off a weekend once at the end."""
     row = dict(deadline)
-    on = max(on, _date(row["paused_from"]))
     before = int(row["paused_days"] or 0)
+    if row["paused_from"] is not None:
+        on = max(on, _date(row["paused_from"]))
     paused_days = clock.resume(row, on)
     due = _due_after_pause(deadline, paused_days)
-    kept = _date(deadline["due_date"])
-    # R42e (G1): a form resubmission keeps the old date when it is later than a month from the form (tasks._fx_web_form);
-    # paused from its own first day (hold_form_date), that kept date moves on by the same days, so the recorded date never
-    # comes before it.  Only such a row: statutory, paused from its start day, after an older response row of its request
-    if (kept is not None and deadline["kind"] == "statutory_response"
-            and str(deadline["start_date"])[:10] == str(deadline["paused_from"])[:10]
-            and kept > _due_after_pause(deadline, before) and conn.execute(
-                "SELECT 1 FROM deadlines WHERE request_id = ? AND id < ? AND kind IN (?, ?)",
-                (deadline["request_id"], int(deadline["id"]), *_RESPONSE_KINDS)).fetchone() is not None):
-        due = max(due, clock.roll_weekend(kept + _dt.timedelta(days=paused_days - before)))
+    stored = _date(deadline["due_date"])
+    carry = (stored or due) + _dt.timedelta(days=paused_days - before)
+    kept = _kept_date(conn, deadline)
+    if kept is not None:
+        carry = kept + _dt.timedelta(days=paused_days)
+        due = max(due, clock.roll_weekend(carry), stored or due)
+    return paused_days, due, carry
+
+
+def _resume_one(conn, deadline, on: _dt.date) -> None:
+    paused_days, due, _carry = _resumed(conn, deadline, on)  # R43d: one rule, also for the date a form keeps
     conn.execute(
         "UPDATE deadlines SET paused_from = NULL, paused_days = ?, due_date = ?, "
         "updated_at = ? WHERE id = ?",
@@ -1737,7 +2519,9 @@ def _repause_form_date(conn, task) -> bool:
     statutory row still open (a row already written missed may have had its reminder: a known issue), not paused, of a
     request of the task's chain, that started on or after the day of the demand and after an older response row of the
     same request (a form resubmission; the first date of a request is never one, and a demand that came after the form
-    paused that date itself)."""
+    paused that date itself).  The row keeps its paused days (R43c: the R43b reset to 0 is gone; it also erased days a
+    pause from before the form's day had counted).  A day the row was already paused since the form is then counted again
+    by the pause from that day, so its date can come later, never earlier (a known issue)."""
     found = _demand_root(conn, task)
     if found is None:
         return False
@@ -1754,7 +2538,8 @@ def _repause_form_date(conn, task) -> bool:
             "WHERE o.request_id = d.request_id AND o.id < d.id AND o.kind IN (" + marks + ")) ORDER BY d.id",
             (int(task["case_id"]), since, *_RESPONSE_KINDS)).fetchall():
         request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
-        if request is not None and int((_chain_root(conn, request) or request)["id"]) == int(root["id"]):
+        if (request is not None and int((_chain_root(conn, request) or request)["id"]) == int(root["id"])
+                and not _row_confirmed(conn, row)):  # R44: a date a person confirmed is never paused again by a repair
             _mark_form_pause(conn, row, str(row["start_date"])[:10], [task])
             paused = True
     return paused
@@ -1790,6 +2575,8 @@ def repause_early_restart(conn, task) -> bool:
     row, request, stamp = found
     if deadline_outcome(conn, row)[0] not in ("open", "missed"):
         return False  # met, answered late or extended: no silence of it is left to hold
+    if _row_confirmed(conn, row):
+        return False  # R44: a date a person confirmed is never paused again by a repair
     sent = conn.execute(
         "SELECT receipt_date FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' "
         "AND parent_ref = ? AND state = 'sent' AND receipt_date IS NOT NULL "
@@ -1817,9 +2604,188 @@ def _repause_early_restarts(conn) -> int:
     return count
 
 
+def _restore_kept_dates(conn) -> int:
+    """R43 (F1), homes used with a version before 0.4.3: the date of a form resubmission that kept a later old date and
+    was restarted after a pause that did not start on the form's day was written as a month from the form plus the
+    paused days, and the kept date was lost.  The date it should have is rebuilt without doubt from what is stored: the
+    kept date stays in the replaced rows (``_kept_date``) and the row keeps all its paused days, so the date is
+    ``_resume_one``'s own: the later of the ordinary date and the kept date plus every paused day, rolled off a weekend
+    once.  Only a statutory row of an open case that is open, not paused now; a paused row gets that date when it
+    restarts.  R43d: also a row that never had a paused day of its own (before R43d only one restarted at least once,
+    ``paused_days`` > 0): a row a form opened while the row it replaced was paused lost the days of that pause before the
+    form (``_kept_date`` now counts them), whether or not it was paused itself later.  The date is ``_resumed``'s, the one
+    rule of ``_resume_one``.  In a healthy home it equals the stored date (a form of v0.4.3 stores the same date,
+    ``tasks._fx_web_form``), so nothing moves.  A row whose stored date is that late or later is
+    left alone, so a second run changes nothing.  R43b (4): a row already written ``missed`` is opened again with that date
+    only when nothing of its silence has left (``_reminder_only_drafted``: its reminder is planned, drafted or waiting for
+    a retry, none went, no pack) and that date has not passed; its unsent reminder is cancelled by the send gate's rule
+    (``_cancel_reopened_reminders``), so ``_remind`` plans it again once the restored date has passed.  Before R43b such a
+    row was left ``missed`` and the send gate let its reminder go before the restored date.  Any other ``missed`` row may
+    have had its reminder (a known issue).  Every run calls it after the two repause passes and before any date is read
+    (``_resume_paused``): a row those passes pause again gets its date when it restarts."""
+    count = 0
+    today = util.today_local()
+    with db.transaction(conn):
+        for row in conn.execute("SELECT * FROM deadlines WHERE kind = 'statutory_response' AND status IN ('open', "
+                                "'missed') AND paused_from IS NULL ORDER BY id").fetchall():  # R43d: paused_days 0 too
+            case = _case_row(conn, row["case_id"])
+            kept = None if case is None or not _case_open(case) else _kept_date(conn, row)
+            if kept is None or _row_confirmed(conn, row):  # R44: a date a person confirmed is never moved
+                continue
+            due = _resumed(conn, row, today)[1]  # R43d: _resume_one's own rule; the row is not paused, so on is not read
+            stored = _date(row["due_date"])
+            if row["status"] == "missed":
+                if due < today:  # R43b (4): the restored date has passed too, so the date stays missed
+                    continue
+                if not _reminder_only_drafted(conn, row):  # R43b (4): its reminder may have gone, or a pack was made
+                    continue
+                conn.execute("UPDATE deadlines SET status = 'open', due_date = ?, updated_at = ? WHERE id = ?",
+                             (due.isoformat(), util.utcnow_iso(), int(row["id"])))
+                _cancel_reopened_reminders(conn, row)
+                count += 1
+                continue
+            if stored is not None and stored >= due:
+                continue
+            conn.execute("UPDATE deadlines SET due_date = ?, updated_at = ? WHERE id = ?",
+                         (due.isoformat(), util.utcnow_iso(), int(row["id"])))
+            count += 1
+    return count
+
+
+def _id_answer_holds_form_date(conn, row) -> bool:
+    """R43 (F2): would ``hold_form_date`` have paused this form date for the request's ID answer?  True when an ID answer
+    to the row's request (``parent_ref`` = that request, as ``hold_form_date`` reads it) already existed when the form
+    was submitted (the letter was written no later than the row) and either (a) it is still on its way (not sent,
+    cancelled, bounced or lost: ``send_unknown`` and a tempfail with tries left count as on its way), or (b) it was sent
+    and reached the broker after the form's day.  An ID demand that came after the form paused the form's date itself."""
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+    start = _date(row["start_date"])
+    if request is None or start is None:
+        return False
+    for letter in conn.execute(
+            "SELECT * FROM requests WHERE case_id = ? AND kind = 'id_wall_reply' AND parent_ref = ? AND created_at <= ? "
+            "ORDER BY id", (int(row["case_id"]), str(request["ref"]), str(row["created_at"]))).fetchall():
+        state = str(letter["state"])
+        retry = (state == "failed" and str(letter["state_reason"] or "").startswith("tempfail")
+                 and int(letter["attempts"] or 0) < 3)
+        if retry or state not in ("sent", "cancelled", "failed", "bounced"):
+            return True  # (a) still on its way
+        reached = _date(letter["receipt_date"])
+        if state == "sent" and reached is not None and reached > start:
+            return True  # (b) it reached the broker after the form's day
+    return False
+
+
+def _reminder_only_drafted(conn, row) -> bool:
+    """R43 (F2): a form date the old version wrote ``missed`` when it planned the reminder, and nothing of that silence
+    has left: the row is its chain's current date, a reminder of its request is planned, drafted or waiting for a retry,
+    none is sending, unknown or sent, and the case has no complaint pack that is not withdrawn."""
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+    current = None if request is None else chain_current_response(conn, request)
+    if current is None or int(current["id"]) != int(row["id"]):
+        return False
+    reminders = conn.execute("SELECT state, state_reason, attempts FROM requests WHERE case_id = ? AND kind = 'reminder' "
+                             "AND parent_ref = ?", (int(row["case_id"]), str(request["ref"]))).fetchall()
+    unsent = [r for r in reminders if r["state"] in ("planned", "drafted") or (
+        r["state"] == "failed" and str(r["state_reason"] or "").startswith("tempfail") and int(r["attempts"] or 0) < 3)]
+    if not unsent or any(r["state"] in ("sending", "send_unknown", "sent") for r in reminders):
+        return False
+    return conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND status != 'withdrawn'",
+                        (int(row["case_id"]),)).fetchone() is None
+
+
+#: R43b (5): the reason of a reminder cancelled when a repair opens its ``missed`` date again.  It starts with the send
+#: gate's prefix, so ``_remind`` (and ``_date_reminded``) treat it as a reminder the gate cancelled and plan it again for
+#: the date once that date has passed, and nothing else reads it as a letter still waiting (``tasks._something_follows``).
+_REOPENED_REMINDER = "send gate: the response date was opened again by the v0.4.3 repair; planned again once it passes"
+
+
+def _cancel_reopened_reminders(conn, row) -> None:
+    """R43b (5): cancel every unsent reminder of *row*'s request (planned, drafted, or waiting for a tempfail retry: the
+    ones ``_reminder_only_drafted`` found) when a repair opens the ``missed`` row again.  Before R43b the reminder stayed
+    drafted: the send gate held it while the date was paused, but if the ID answer then failed or was cancelled the date
+    stayed paused for good and the reminder waited for ever, counted as a letter that still follows the case."""
+    request = conn.execute("SELECT ref FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()  # R43b (5)
+    if request is None:
+        return
+    conn.execute(
+        "UPDATE requests SET state = 'cancelled', state_reason = ?, updated_at = ? WHERE case_id = ? AND kind = 'reminder' "
+        "AND parent_ref = ? AND (state IN ('planned', 'drafted') OR (state = 'failed' AND state_reason LIKE 'tempfail%' "
+        "AND attempts < 3))", (_REOPENED_REMINDER, util.utcnow_iso(), int(row["case_id"]), str(request["ref"])))
+
+
+def _form_pause_tasks(conn, row) -> list:
+    """R43b (1): the ``more_info`` tasks ``hold_form_date`` would have named in the pause of this form date on the form's
+    day: the tasks of the case whose demand is about the same request's chain (``_demand_root``) that are open now, or
+    were done or dismissed when or after the form was submitted.  R43c (2): that moment is the row's ``created_at`` and
+    the task's ``done_at`` (both ``util.utcnow_iso``), compared as instants, a tie counting; R43b compared local days, so
+    a task closed earlier on the form's day was named and froze the date.  A task closed before the form was not open
+    when the form was submitted."""
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(row["request_id"]),)).fetchone()
+    created = _instant(row["created_at"])
+    if request is None:
+        return []
+    root = _chain_root(conn, request) or request
+    found = []
+    for task in conn.execute("SELECT * FROM human_tasks WHERE case_id = ? AND kind = 'more_info' "
+                             "AND status IN ('open', 'done', 'dismissed') ORDER BY id", (int(row["case_id"]),)).fetchall():
+        if task["status"] != "open":
+            closed = _instant(task["done_at"])
+            if closed is None or created is None or closed < created:  # R43c (2): closed before the form was submitted
+                continue
+        demand = _demand_root(conn, task)
+        if demand is not None and int(demand[0]["id"]) == int(root["id"]):
+            found.append(task)
+    return found
+
+
+def _hold_id_only_form_dates(conn) -> int:
+    """R43 (F2), homes used with v0.3.1 to v0.4.1: a form resubmitted while only the request's ID answer was open (no
+    ``more_info`` task) opened its date running, and the v0.4.2 repair (``_repause_early_restarts``) looks at open
+    ``more_info`` tasks only, so that date kept running.  This pass pauses it from its first day (the form's), as
+    ``hold_form_date`` does now: ``_resume_paused`` then restarts it when the ID answer reached the broker, in the same
+    run when that already happened, adding the days from the form to that day.  Only a statutory row of an open case
+    that is not held, after an older response row of its request, not paused, that never had a paused day
+    (``paused_days`` = 0: no day can be counted twice, and once restarted the row has its days and is never taken
+    again), whose ID answer ``_id_answer_holds_form_date``.  The row is ``open``, or ``missed`` with only an unsent
+    reminder (``_reminder_only_drafted``): it is open again and that reminder is cancelled by the send gate's rule
+    (R43b (5), ``_cancel_reopened_reminders``), so ``_remind`` plans it again once the restarted date has passed.  A row
+    with paused days, or missed after its reminder went, is left as it is (a known issue).  R43b (1): the pause names the
+    ``more_info`` tasks ``hold_form_date`` would have named when the form was submitted (``_form_pause_tasks``; R43c:
+    by instant, not by day), so such a task done
+    later restarts the date on that day and one dismissed leaves it paused (H024); before R43b the pause named none, so
+    the task's end was not read and the ID answer alone restarted the date."""
+    count = 0
+    marks = ", ".join("?" for _ in _RESPONSE_KINDS)
+    with db.transaction(conn):
+        for row in conn.execute(
+                "SELECT d.* FROM deadlines d WHERE d.kind = 'statutory_response' AND d.status IN ('open', 'missed') "
+                "AND d.paused_from IS NULL AND IFNULL(d.paused_days, 0) = 0 AND EXISTS (SELECT 1 FROM deadlines o "
+                "WHERE o.request_id = d.request_id AND o.id < d.id AND o.kind IN (" + marks + ")) ORDER BY d.id",
+                _RESPONSE_KINDS).fetchall():
+            case = _case_row(conn, row["case_id"])
+            if case is None or not _case_open(case) or case["held_at"] is not None:
+                continue
+            if row["status"] == "missed" and not _reminder_only_drafted(conn, row):
+                continue
+            if _row_confirmed(conn, row):  # R44: a date a person confirmed is never paused again by a repair
+                continue
+            if not _id_answer_holds_form_date(conn, row):
+                continue
+            if row["status"] == "missed":
+                _cancel_reopened_reminders(conn, row)  # R43b (5)
+            conn.execute("UPDATE deadlines SET status = 'open', updated_at = ? WHERE id = ?",
+                         (util.utcnow_iso(), int(row["id"])))
+            _mark_form_pause(conn, row, str(row["start_date"])[:10], _form_pause_tasks(conn, row))
+            count += 1
+    return count
+
+
 def _resume_paused(ctx) -> int:
     conn = ctx.conn
     _repause_early_restarts(conn)  # R42b: a date v0.3.1 to v0.4.1 restarted too early is paused again first
+    _hold_id_only_form_dates(conn)  # R43 (F2): a form date that ran while only the ID answer was open is paused
+    _restore_kept_dates(conn)  # R43 (F1): a date restarted without the kept date gets it back; R43b (3): after both
     marks = ", ".join("?" for _ in _RESPONSE_KINDS)
     rows = conn.execute(
         "SELECT * FROM deadlines WHERE status = 'open' AND paused_from IS NOT NULL "
@@ -2039,6 +3005,10 @@ def _later_date_in_ref_chain(conn, request, deadline, today) -> bool:
     """
     if request["kind"] == "erasure_objection":
         return False  # the erasure letter is its own request (R26, D2): its date is reminded whatever the other dates are
+    if confirmed_row(conn, deadline):
+        # R44d (1): a person confirmed or corrected this date: it is the chain's one date, so a later date of a readdress
+        # letter does not take its reminder (that row is written missed as not current and never reminded either)
+        return False
     root = _hand_root_id(conn, request)
     own = _date(deadline["due_date"])
     for row in conn.execute(
@@ -2128,6 +3098,10 @@ def _remind(ctx, today, held=frozenset()) -> int:
         case = _case_row(conn, deadline["case_id"])
         if request is None or case is None or not _case_open(case):
             continue
+        if outcome != "answered_late" and awaiting_confirmation(conn, request, today):
+            # R44: a date a pause or a web form changed waits for a person: no reminder is planned and the row stays open
+            # (an unconfirmed date never becomes a ``missed`` fact a letter or pack cites); ``_ask_confirmations`` asks
+            continue
         current = chain_current_response(conn, request)
         if current is not None and int(current["id"]) != int(deadline["id"]):
             # R17-1: the chain has ONE current response date and at most one reminder per missed date: another
@@ -2135,6 +3109,11 @@ def _remind(ctx, today, held=frozenset()) -> int:
             with db.transaction(conn):
                 conn.execute("UPDATE deadlines SET status = 'missed', updated_at = ? "
                              "WHERE id = ?", (util.utcnow_iso(), int(deadline["id"])))
+            continue
+        if outcome == "answered_late" and unconfirmed_changed_date(conn, deadline):
+            # R44d (3): a date a pause or a web form changed that no person confirmed is never written ``missed``, also
+            # when a reply came after it: the row stays open (its silence no longer matters, so no task asks), and a
+            # complaint pack states no response date for it at all (R45, rule 2: ``complaints._outcome``)
             continue
         if outcome == "answered_late" or _later_date_in_ref_chain(conn, request, deadline, today):
             # a late reply: the date stays missed, no reminder; and a date a later letter of the chain
@@ -2167,10 +3146,11 @@ def _remind(ctx, today, held=frozenset()) -> int:
                         dry=not ctx.send) is None:
                     # The send gate cancelled the reminder planned for an earlier date (an
                     # extension, FIX70); the one-row key keeps that row, so it is planned again
-                    # for this silence.
+                    # for this silence.  R47b: a reminder already tried keeps the address it was tried at
+                    # (``_REVIVED_CONTACT``), so a replaced address hands its retry to the person at send time.
                     conn.execute(
                         "UPDATE requests SET state = 'planned', state_reason = NULL, "
-                        "contact_id = ?, body_sha256 = NULL, updated_at = ? WHERE case_id = ? "
+                        + _REVIVED_CONTACT + "body_sha256 = NULL, updated_at = ? WHERE case_id = ? "
                         "AND kind = 'reminder' AND parent_ref = ? AND state = 'cancelled' "
                         "AND state_reason LIKE 'send gate:%'",
                         (int(contact["id"]), util.utcnow_iso(), int(case["id"]),
@@ -2205,6 +3185,8 @@ def _chase_missed_dates(ctx, today, held) -> None:
         if (current is None or int(current["id"]) != int(deadline["id"])
                 or deadline_outcome(conn, deadline, today)[0] != "missed"):
             continue
+        if awaiting_confirmation(conn, request, today):
+            continue  # R44: no window (and so no pack) for a date that waits for a person
         reminders = conn.execute(
             "SELECT * FROM requests WHERE case_id = ? AND kind = 'reminder' AND parent_ref = ? "
             "AND NOT (state = 'cancelled' AND state_reason LIKE 'send gate:%') ORDER BY id",
@@ -2244,6 +3226,8 @@ def _remind_held(ctx, held) -> int:
                 continue
             request = conn.execute("SELECT * FROM requests WHERE id = ?",
                                    (deadline["request_id"],)).fetchone()
+            if awaiting_confirmation(conn, request):
+                continue  # R44: the marker stays; the reminder is planned once a person confirmed the date
             case = _case_row(conn, deadline["case_id"])
             broker = conn.execute("SELECT * FROM brokers WHERE id = ?",
                                   (case["broker_id"],)).fetchone()
@@ -2482,6 +3466,21 @@ def cmd_cases_release_erasure(args) -> dict:
             raise UsageError("the broker has no active address")
         drafted = json.loads(task["payload_json"])
         parent_ref = drafted["request_ref"]
+        silent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
+                              (str(parent_ref), int(case["id"]))).fetchone()
+        if silent is not None and awaiting_confirmation(conn, silent):
+            # R44: the draft was written on a silence whose changed date nobody confirmed yet (an older version drafted it)
+            raise UsageError(f"case {args.ref}: the response date this erasure letter rests on waits for your "
+                             "confirmation; nothing was queued. Run `python -m brokerrights tasks list --kind "
+                             "confirm_date`, confirm or correct the date with `tasks done`, then let the next run decide")
+        ahead = "" if silent is None else next(
+            (why for why in (confirmed_date_ahead(conn, root) for root in _confirmation_roots(conn, silent)) if why), "")
+        if ahead:
+            # R44d (4): a person entered a later date for the silence this draft rests on: that silence is no silence
+            # until the date and its grace have passed, so the draft is not released before then
+            raise UsageError(f"case {args.ref}: {ahead}; nothing was queued. The silence this erasure letter rests on "
+                             "counts only once that date and its grace have passed: run `cases release-erasure` "
+                             "again after that")
         _, _, ref, digest, subject_digest, language = _draft_letter(
             conn, case, broker, contact, parent_ref)
         try:
@@ -2620,10 +3619,11 @@ def handle_time(ctx) -> dict:
     paused = held
     held = held | held_case_ids(ctx.conn)  # a held case (R23) is treated like a paused one: no letter, no pack
     resumed = _resume_paused(ctx)
+    asked = _ask_confirmations(ctx, today, held)  # R44: after every date is repaired and restarted, before any is read
     reminders = _remind(ctx, today, held)
     escalated = _escalate(ctx, today, held)
     rescan = _rescan(ctx, today, paused)  # a corrected (held) case's re-scan opens a NEW, unheld case (F4)
-    return {"resumed": resumed, "reminders": reminders, "escalated": escalated,
+    return {"resumed": resumed, "confirmations_asked": asked, "reminders": reminders, "escalated": escalated,
             "rescans": rescan["opened"], "rescans_skipped_shared": rescan["skipped_shared"],
             "scope_pauses": scope}
 
@@ -2657,7 +3657,12 @@ def _load_hooks() -> list:
 
 
 def step(ctx) -> dict:
-    """The routine's ``followup`` step: messages, then time, then every post hook."""
+    """The routine's ``followup`` step: messages, then time, then every post hook.  R45 (rule 1): first, a readdress letter
+    an older version planned that would re-send a silence letter is cancelled and handed to the person, so this run's
+    draft and send steps never see it (``hand_over_silence_readdresses``).  Real runs only, as ``_discard_stale_drafts``: a
+    dry run writes nothing that changes later behaviour, and its mailer only reports "would cancel"."""
+    if ctx.send:
+        hand_over_silence_readdresses(ctx.conn)
     data = {"messages": handle_messages(ctx), "time": handle_time(ctx), "hooks": {}}
     for hook in _load_hooks():
         data["hooks"][getattr(hook, "__module__", "hook")] = hook(ctx)
@@ -2822,6 +3827,7 @@ def cmd_cases_show(args) -> dict:
             {"kind": i["kind"], "source": i["source"], "message_id": i["message_id"],
              "opened_at": i["opened_at"]}
             for i in conn.execute("SELECT * FROM incidents WHERE case_id = ? ORDER BY id", (cid,))]
+        data["confirmations"] = confirmation_view(conn, cid)  # R44 (design 7)
     finally:
         conn.close()
     if not cli._wants_json(args):
@@ -2848,6 +3854,13 @@ def cmd_cases_show(args) -> dict:
             print(f"  deadline {d['kind']} {d['due_date']} {shown}")
         for i in data["incidents"]:
             print(f"  incident {i['kind']} ({i['source']})")
+        for c in data["confirmations"]:
+            line = f"  date of {c['request_ref']}: {c['state']}, shown {c['shown_date']}"
+            if c["confirmed_date"]:
+                line += f", confirmed {c['confirmed_date']}"
+            if c["task_id"] is not None:
+                line += f"; task {c['task_id']}: {_confirm_commands(c['task_id'])}"
+            print(line)
     return data
 
 

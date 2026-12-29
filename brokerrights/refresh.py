@@ -345,7 +345,9 @@ def _run_one(conn, upstream, fetch, today, warnings) -> dict:
     try:
         raw = fetch(upstream["url"])
     except (BrError, OSError) as exc:
-        reason = "fetch failed: " + util.redact(getattr(exc, "msg", None) or str(exc))
+        reason = util.redact(getattr(exc, "msg", None) or str(exc))
+        if not reason.startswith("fetch failed: "):  # R43b (6): netfetch's own message already says it, once
+            reason = "fetch failed: " + reason
         with db.transaction(conn):
             return _abort(conn, upstream, reason, warnings)
 
@@ -357,7 +359,7 @@ def _run_one(conn, upstream, fetch, today, warnings) -> dict:
         try:
             parser = PARSERS[upstream.get("format")]
             records = parser(raw.decode("utf-8"))
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, RecursionError) as exc:  # R43c (3): a list nested too deep for the JSON parser
             return _abort(conn, upstream, "cannot parse: " + _parse_failure(exc), warnings)
         reason = _guard(conn, upstream, records)
         if reason:

@@ -815,7 +815,11 @@ def fetch_imap(cfg, factory=imaplib.IMAP4_SSL, *, conn=None) -> list[FetchedMess
             fetched += _fetch_folder(client, sent, "imap_sent_", "imap-sent", conn, since)
         return fetched
     except (OSError, imaplib.IMAP4.error) as exc:
-        raise ImapError(f"IMAP error: {util.redact(str(exc))}") from None
+        # R43 (F4): after the login the error of a refused SELECT, SEARCH or FETCH quotes the server's reply, and the run
+        # report (which an agent reads) gets this message: our own words and the class of the error there, the redacted
+        # detail in the log only.  The connect and login messages above are left as they are (a listed design question).
+        logger.error("IMAP error while reading the mailbox: %s", util.redact(str(exc)))
+        raise ImapError(f"IMAP error: {type(exc).__name__} while reading the mailbox (see the log)") from None
     finally:
         try:
             client.logout()
@@ -883,7 +887,9 @@ def _ingest_imap(conn, cfg, factory, result: dict) -> None:
         result["errors"].append(str(exc))
         return
     except Exception as exc:  # a client bug is recorded, never retried blindly
-        result["errors"].append(f"IMAP error: {util.redact(str(exc))}")
+        # R43 (F4): the text may quote the server; the log keeps it, the report names the class only
+        logger.error("IMAP read failed: %s", util.redact(str(exc)))
+        result["errors"].append(f"IMAP error: {type(exc).__name__} while reading the mailbox (see the log)")
         return
 
     stopped: set[str] = set()

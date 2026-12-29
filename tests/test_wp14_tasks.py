@@ -885,20 +885,23 @@ class TestFix83ClosedCaseAndReaddressGate(_FollowupBase):
         get = lambda ref: self.conn.execute("SELECT * FROM requests WHERE ref = ?", (ref,)).fetchone()
         return get("BR-ABCDEFGH-02"), get("BR-ABCDEFGH-03"), get("BR-ABCDEFGH-04")
 
-    def test_readdress_of_a_reminder_inherits_the_reminder_gate(self):
+    def test_readdress_of_a_reminder_is_cancelled_and_handed_to_the_person_early(self):
+        # R45 (rule 1) changed this test: the readdress no longer inherits the reminder's gate; the program never
+        # re-sends a reminder to a new address by itself, so it is cancelled with the hand-over reason at any date
         reminder, readdress, plain = self._reminder_and_readdress()
         early = _dt_date(2027, 4, 6)  # the response date is 5 April: the grace has not run out
         gate = mailer.silence_gate(self.conn, reminder, early)
         self.assertEqual(gate[0], "held", gate)
-        self.assertEqual(mailer.silence_gate(self.conn, readdress, early), gate)
-        # a readdress of an ordinary letter is not silence-kind
+        self.assertEqual(mailer.silence_gate(self.conn, readdress, early), ("cancelled", followup.READDRESS_BY_HAND))
+        # a readdress of an ordinary letter is not silence-kind: it goes as before
         self.assertIsNone(mailer.silence_gate(self.conn, plain, early))
 
-    def test_readdress_of_a_reminder_goes_once_the_reminder_may_go(self):
+    def test_readdress_of_a_reminder_is_cancelled_also_once_the_reminder_may_go(self):
+        # R45 (rule 1) changed this test: before, the readdress went as soon as the reminder could
         reminder, readdress, _plain = self._reminder_and_readdress()
         late = _dt_date(2027, 4, 10)
         self.assertIsNone(mailer.silence_gate(self.conn, reminder, late))
-        self.assertIsNone(mailer.silence_gate(self.conn, readdress, late))
+        self.assertEqual(mailer.silence_gate(self.conn, readdress, late), ("cancelled", followup.READDRESS_BY_HAND))
 
     def test_readdress_of_a_reminder_is_cancelled_when_the_parent_was_answered(self):
         reminder, readdress, _plain = self._reminder_and_readdress()

@@ -38,6 +38,9 @@ def _stamp(day: str) -> str:
 class _FollowupBase(unittest.TestCase):
     """One home, one broker, one case with a sent access request and its deadline."""
 
+    #: R44: False in test_wp28_confirm_date, whose tests are the gate itself (no stand-in person)
+    CONFIRMS_SHOWN_DATES = True
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -48,6 +51,12 @@ class _FollowupBase(unittest.TestCase):
         person = helpers.person_at_terminal()
         person.__enter__()
         self.addCleanup(person.__exit__, None, None, None)
+        # R44: these tests of the date arithmetic expect the letter a changed date calls for; under the owner's ruling
+        # a person confirms that date first (inert when a step opened no confirm_date task; the gate: test_wp28)
+        if self.CONFIRMS_SHOWN_DATES:
+            confirm = helpers.person_confirms_shown_dates()
+            confirm.__enter__()
+            self.addCleanup(confirm.__exit__, None, None, None)
         paths.ensure_home()
         helpers.enable_test_mode(self.home)
         os.environ["BR_TODAY"] = "2027-04-10"
@@ -773,9 +782,11 @@ class TestTime(_FollowupBase):
         return [r[-1] for r in rows]
 
     def test_fix68_text_and_csv_tell_every_deadline_state_the_same_way(self):
+        # R45 (rule 2) changed this test: a paused date is a date a pause changed, so the pack states no response date
+        # for it ("date_changed") instead of "suspended since"
         words = {"met": "a reply was recorded in time", "missed": "no substantive reply",
                  "open": "had not yet been closed", "cancelled": "was cancelled",
-                 "paused": "suspended since"}
+                 "date_changed": "its response date is not stated here"}
         self.conn.execute("UPDATE requests SET sent_at = '2027-03-06T15:00:00Z'")
         row = self.deadline
 
@@ -792,24 +803,27 @@ class TestTime(_FollowupBase):
         agree("met", "2027-04-20")  # a refusal in time: neither says missed nor open
         self.conn.execute("DELETE FROM messages")
         self.conn.execute("UPDATE deadlines SET paused_from = '2027-04-02' WHERE id = ?", (row,))
-        agree("paused", "2027-04-20")
+        agree("date_changed", "2027-04-20")
         self.conn.execute("UPDATE deadlines SET paused_from = NULL, status = 'cancelled' "
                           "WHERE id = ?", (row,))
         agree("cancelled", "2027-04-20")
 
-    def test_fix68_a_deadline_paused_by_an_id_demand_is_told_as_suspended_not_ended(self):
+    def test_fix68_a_deadline_paused_by_an_id_demand_is_told_as_not_stated_not_ended(self):
+        # R45 (rule 2) changed this test: the pack said "suspended since 2 April 2027"; a date a pause changed now gets
+        # no response date in the pack at all (the date arithmetic is unchanged: the row is still "paused")
         self._msg("id_request", day="2027-04-02")
         followup.handle_messages(self._ctx())
         self._today("2027-04-20")  # past the 5 April date, the program's own clock is suspended
         shown = self._rows("SELECT * FROM deadlines WHERE id = ?", self.deadline)[0]
         self.assertEqual(followup.deadline_outcome(self.conn, shown)[0], "paused")
+        from brokerrights import complaints
         text = self._complaint_facts()
-        self.assertIn("suspended since 2 April 2027", text)
+        self.assertIn(complaints._FACT["en"]["date_changed"], text)
         self.assertNotIn("ended on", text)
         self.assertNotIn("no substantive reply", text)
-        self.assertTrue(self._timeline_detail()[0].endswith("; paused"))
+        self.assertTrue(self._timeline_detail()[0].endswith("; date_changed"))
         pt = self._complaint_facts("pt")
-        self.assertIn("suspenso desde 2 de abril de 2027", pt)
+        self.assertIn(complaints._FACT["pt"]["date_changed"], pt)
         self.assertNotIn("terminou em", pt)
 
     def test_fix68_an_extension_reviewed_after_the_date_was_missed_still_holds_the_reminder(self):
@@ -1665,7 +1679,11 @@ class Round42bDamagedHome(_FollowupBase):
         self._codex_home()
         self.conn.execute("UPDATE human_tasks SET status = 'dismissed', done_at = ? WHERE kind = 'more_info'",
                           (util.utcnow_iso(),))
-        self.assertEqual(followup.silence_verdict(self.conn, self.request, _dt.date(2027, 4, 20))[0], "ok")
+        # R44b: the row carries 4 paused days, so under the owner's ruling (R44) its silence waits for a person, not the
+        # automatic "ok" of R42b; the stand-in person of _FollowupBase confirms the date the run shows, and the ordinary
+        # rules then follow that date (the reminder below)
+        self.assertEqual(followup.silence_verdict(self.conn, self.request, _dt.date(2027, 4, 20)),
+                         ("early", followup.AWAITS_CONFIRMATION))
         self._step("2027-04-20")
         self.assertIsNone(self._deadline_now()["paused_from"])
         self.assertEqual([r["kind"] for r in self._late_letters()], ["reminder"])
@@ -1688,7 +1706,11 @@ class Round42bDamagedHome(_FollowupBase):
         erasure = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-08", ACCESS_REF)
         self._deadline(self.case, erasure, "2027-04-05")
         day = _dt.date(2027, 4, 20)
-        self.assertEqual(followup.silence_verdict(self.conn, erasure, day)[0], "ok")
+        # R44b: the task never holds the erasure letter (no _HELD_BY_INFO); the ruling holds it instead, because the
+        # erasure letter after silence belongs to the access chain whose date the pause changed (R44 design 1: the
+        # access chain's date must be confirmed first).  Before R44 the guard read "ok" here.
+        self.assertEqual(followup.silence_verdict(self.conn, erasure, day), ("early", followup.AWAITS_CONFIRMATION))
+        self.assertNotEqual(followup.silence_verdict(self.conn, erasure, day)[1], followup._HELD_BY_INFO)
         self.assertEqual(followup.silence_verdict(self.conn, self.request, day)[0], "early")
 
     def test_j_a_window_held_by_the_task_does_not_follow_the_case(self):
@@ -1796,16 +1818,18 @@ class Round42eFormPause(_FollowupBase):
 
     def test_d_an_extended_date_kept_by_the_form_moves_on_by_the_days_of_the_new_pause(self):
         # The paused row was the extended one (due 06-07).  The form keeps that later date, and the pause from the form
-        # day moves it on: 06-07 + 14 = 06-21, never back to a month from the form (05-21).  RED on R42d: not paused, due
-        # stays 06-07
+        # day moves it on, never back to a month from the form (05-21).  R43d: the 5 days that pause lasted before the
+        # form (04-02 to 04-07) count too: the form keeps 06-07 + 5 = 06-12, a Saturday, so 06-14; the task done 04-21
+        # adds 14: 06-07 + 19 = 06-26, a Saturday, so 06-28 (before R43d this test pinned 06-07 and 06-21, which lost
+        # those 5 days).  RED on R42d: not paused, due stays 06-07
         self.conn.execute("UPDATE deadlines SET kind = 'extended_response', due_date = '2027-06-07' WHERE id = ?",
                           (self.deadline,))
         self._info_then_form()
         row = self._form_row()
-        self.assertEqual((row["due_date"], row["paused_from"]), ("2027-06-07", "2027-04-07"))
+        self.assertEqual((row["due_date"], row["paused_from"]), ("2027-06-14", "2027-04-07"))
         self._answer_more_info("2027-04-21")
         row = self._form_row()
-        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 14, "2027-06-21"))
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 14, "2027-06-28"))
 
     def test_e_a_form_not_possible_changes_nothing(self):
         # Guard (green on R42d too): the date paused on 04-02 stays paused, no new row, the task names no form pause
@@ -1906,13 +1930,19 @@ class Round42fFormPausedDate(_FollowupBase):
                                  _dt.date.fromisoformat(day))
 
     def _check_facts(self, day):
+        # R45 (rule 2) changed this check: the facts said "(one month) ended on 5 April 2027; the time limit was
+        # cancelled." and "has been suspended since 7 April 2027"; a pause and a form changed this request's date, so
+        # every row of it (the cancelled one and the form's) now states no response date at all
+        from brokerrights import complaints
         en = self._facts("en", day)
         self.assertNotIn("no substantive reply had been recorded", en)
-        self.assertIn("(one month) ended on 5 April 2027; the time limit was cancelled.", en)
-        self.assertIn("has been suspended since 7 April 2027", en)  # the form's own date, paused (R42e)
+        self.assertNotIn("ended on", en)
+        self.assertNotIn("suspended since", en)
+        self.assertGreaterEqual(en.count(complaints._FACT["en"]["date_changed"]), 2)
         pt = self._facts("pt", day)
         self.assertNotIn("nenhuma resposta substancial", pt)
-        self.assertIn("; o prazo foi cancelado.", pt)
+        self.assertNotIn("terminou em", pt)
+        self.assertGreaterEqual(pt.count(complaints._FACT["pt"]["date_changed"]), 2)
 
     def test_a_a_date_paused_when_the_form_is_submitted_is_cancelled_and_the_complaint_never_calls_it_missed(self):
         # RED on R42e by assertion, in each of the three subtests: the row is stored missed, reads ("missed", None), and
@@ -1937,8 +1967,13 @@ class Round42fFormPausedDate(_FollowupBase):
         row = self._deadline_now()
         self.assertEqual((row["status"], row["paused_from"]), ("missed", None))
         self.assertEqual(followup.deadline_outcome(self.conn, row, _dt.date(2027, 4, 7)), ("missed", None))
+        # R45 (rule 2) changed the facts check: the row stays missed (the arithmetic is unchanged), but a web form
+        # changed this request's date, so the pack no longer says "ended on 5 April 2027; no substantive reply"
+        from brokerrights import complaints
         en = self._facts("en", "2027-04-07")
-        self.assertEqual(en.count("ended on 5 April 2027; no substantive reply had been recorded by that date."), 1)
+        self.assertNotIn("ended on 5 April 2027", en)
+        self.assertNotIn("no substantive reply", en)
+        self.assertIn(complaints._FACT["en"]["date_changed"], en)
         self.assertNotIn("was cancelled", en)
 
     def test_c_a_home_where_an_older_version_wrote_the_paused_date_missed_reads_it_cancelled(self):
@@ -2025,6 +2060,745 @@ class Round42gTwoFormDates(_FollowupBase):
         self._check_both_restart()
         self.assertEqual(json.loads(self._tasks("more_info", "done")[0]["payload_json"])["form_paused_from"],
                          ["2027-04-07", "2027-04-12"])
+
+
+class Round43KeptDate(_FollowupBase):
+    """R43 (F1, MAJOR): a form resubmission keeps a later old date (an accepted extension, due 2027-06-07) for its new
+    row (due a month from the form, 2027-05-07).  In v0.4.2 ``followup._resume_one`` kept that date only when the pause
+    started on the form's day; a question after the form restarted the date at a month from the form plus the paused
+    days, and the extension was lost.  Now every restart of the row gives the later of that and the kept date plus all
+    paused days, rolled off a weekend once.  Receipt 2027-03-05; the form on 2027-04-07 (a Wednesday).  Each test that is
+    RED on 487e054 says how, by an assertion."""
+
+    _deadline_now = Round42ResumeDate._deadline_now
+    _step = Round42ResumeDate._step
+    _answer_more_info = Round42ResumeDate._answer_more_info
+    _late_letters = Round42ResumeDate._late_letters
+    _form = Round42eFormPause._form
+    _form_row = Round42eFormPause._form_row
+    _info_then_form = Round42eFormPause._info_then_form
+
+    def _extended(self):
+        """The broker's extension notice of 04-01, accepted: the extended row (receipt 03-05, due 06-07, as 06-05 is a
+        Saturday) replaces the first date."""
+        self._msg("extension", day="2027-04-01")
+        self._step("2027-04-01")
+        rows = self._rows("SELECT due_date FROM deadlines WHERE request_id = ? AND kind = 'extended_response' "
+                          "AND status = 'open'", self.request["id"])
+        self.assertEqual([row["due_date"] for row in rows], ["2027-06-07"])
+
+    def _extension_form_question(self):
+        """The extension (due 06-07), the form asked for 04-04 and submitted 04-07 (no demand open: the new row runs,
+        due 06-07), more information asked 04-10 and answered 04-14."""
+        self._extended()
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        row = self._form_row()
+        self.assertEqual((row["due_date"], row["paused_from"], row["paused_days"]), ("2027-06-07", None, 0))
+        self._msg("more_info_request", day="2027-04-10")
+        self._step("2027-04-10")
+        self.assertEqual(self._form_row()["paused_from"], "2027-04-10")
+        self._answer_more_info("2027-04-14")
+
+    def test_a_one_question_after_the_form_moves_the_kept_date_on(self):
+        # 4 days (04-10 to 04-14): 06-07 + 4 = 06-11 (a Friday).  RED on 487e054: the pause did not start on the form's
+        # day, so the date is a month from the form plus 4 days, 05-11
+        self._extension_form_question()
+        row = self._form_row()
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 4, "2027-06-11"))
+        self._step("2027-05-14")  # the lost date (05-11) plus the grace has passed: nothing goes
+        self.assertEqual(self._late_letters(), [])
+
+    def test_b_two_questions_the_second_after_the_form_count_every_day_on_the_kept_date(self):
+        # The first question (04-02) paused the extended date 5 days before the form (04-02 to 04-07, R43d: the form keeps
+        # them) and holds the form date from 04-07 to 04-21: 06-07 + 19 = 06-26, a Saturday, so 06-28 (as Round42eFormPause
+        # test_d).  The second (04-22 to 04-28) adds 6: 06-07 + 25 = 07-02, a Friday; the first reminder is planned on
+        # 07-05 (after 07-02 plus the grace of two days).  Before R43d this test pinned 06-21, 06-28 and 07-01, which lost
+        # the 5 days before the form.  RED on 487e054: the second restart gives a month from the form plus 20 days, 05-27
+        self._extended()
+        self._info_then_form()
+        self._answer_more_info("2027-04-21")
+        row = self._form_row()
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 14, "2027-06-28"))
+        self._msg("more_info_request", day="2027-04-22")
+        self._step("2027-04-22")
+        self.assertEqual(self._form_row()["paused_from"], "2027-04-22")
+        self._answer_more_info("2027-04-28")
+        row = self._form_row()
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 20, "2027-07-02"))
+        self._step("2027-07-04")
+        self.assertEqual(self._late_letters(), [])
+        self._step("2027-07-05")
+        self.assertEqual([r["kind"] for r in self._late_letters()], ["reminder"])
+
+    def test_c_an_ordinary_form_date_keeps_its_own_count(self):
+        # Guard (green on 487e054 too): no later old date, so the question after the form gives 05-07 + 4 = 05-11
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        self._msg("more_info_request", day="2027-04-10")
+        self._step("2027-04-10")
+        self._answer_more_info("2027-04-14")
+        row = self._form_row()
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 4, "2027-05-11"))
+
+    def test_d_an_extension_notice_after_the_form_owns_the_date(self):
+        # Guard (green on 487e054 too): the form on 04-02 (due 05-03), the extension notice on 04-03, within the month
+        # (to 04-05): it cancels the form date and opens the extended row (receipt 03-05, due 06-07), which no form kept.
+        # A question 04-10 answered 04-14 moves it by its own 4 days: 06-09
+        self._msg("use_form", day="2027-04-01")
+        self._step("2027-04-01")
+        self._form("2027-04-02")
+        self._msg("extension", day="2027-04-03")
+        self._step("2027-04-03")
+        extended = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'extended_response' "
+                              "AND status = 'open'", self.request["id"])
+        self.assertEqual([row["due_date"] for row in extended], ["2027-06-07"])
+        self._msg("more_info_request", day="2027-04-10")
+        self._step("2027-04-10")
+        self._answer_more_info("2027-04-14")
+        row = self._rows("SELECT * FROM deadlines WHERE id = ?", extended[0]["id"])[0]
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 4, "2027-06-09"))
+
+    def test_e_a_date_an_older_version_restarted_without_the_kept_date_gets_it_back_once(self):
+        # A home used with v0.4.2: test_a's restart wrote 05-11.  The next run rebuilds 06-11 from the replaced row and
+        # the 4 paused days, before any reminder is planned; a second run changes nothing.  RED on 487e054: nothing
+        # repairs it, it stays 05-11
+        self._extension_form_question()
+        self.conn.execute("UPDATE deadlines SET due_date = '2027-05-11' WHERE id = ?", (self._form_row()["id"],))
+        self._step("2027-04-15")
+        row = self._form_row()
+        self.assertEqual((row["status"], row["paused_days"], row["due_date"]), ("open", 4, "2027-06-11"))
+        self._step("2027-04-16")
+        self.assertEqual(self._form_row()["due_date"], "2027-06-11")
+        self._step("2027-05-14")
+        self.assertEqual(self._late_letters(), [])
+
+    def test_f_a_damaged_date_already_written_missed_is_left_alone(self):
+        # Guard of the repair's limit: a row an older version already wrote missed may have had its reminder sent, so
+        # the repair does not touch it (a known issue in the texts)
+        self._extension_form_question()
+        self.conn.execute("UPDATE deadlines SET due_date = '2027-05-11', status = 'missed' WHERE id = ?",
+                          (self._form_row()["id"],))
+        self._step("2027-04-15")
+        row = self._form_row()
+        # R44b: the repair still leaves the date alone (05-11, not 06-11).  The status is the ruling's: the form changed
+        # this date, so the run asks a person, and the stand-in person of _FollowupBase confirms the 05-11 shown; a
+        # confirmed date that has not passed is open again (R44 design 5).  Before R44 the row stayed missed.
+        self.assertEqual((row["status"], row["due_date"]), ("open", "2027-05-11"))
+
+    # -- R43b: the fix round after the review of R43 -------------------------------------------------------------------
+    def test_g_an_older_row_the_form_did_not_replace_is_not_a_kept_date(self):
+        # R43b (2).  An extended row (due 06-07) already met before the form: the form keeps only the rows open when it
+        # is submitted, so its date is a month from the form (05-07), and a question 04-10 answered 04-14 gives 05-11, as
+        # test_c.  RED on the R43 patch: _kept_date read the met row as kept, 06-07 + 4 = 06-11
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        now = util.utcnow_iso()
+        self.conn.execute(
+            "INSERT INTO deadlines (case_id, request_id, kind, start_date, due_date, basis, status, created_at, "
+            "updated_at) VALUES (?, ?, 'extended_response', ?, '2027-06-07', 'L03;E03', 'met', ?, ?)",
+            (self.case["id"], self.request["id"], RECEIPT, now, now))
+        self._form("2027-04-07")
+        self.assertEqual(self._form_row()["due_date"], "2027-05-07")
+        self._msg("more_info_request", day="2027-04-10")
+        self._step("2027-04-10")
+        self.assertEqual(self._form_row()["paused_from"], "2027-04-10")
+        # the run reads a met row with no reply on file as open again (settle_response_rows); it stays met here
+        self.conn.execute("UPDATE deadlines SET status = 'met' WHERE request_id = ? AND kind = 'extended_response'",
+                          (self.request["id"],))
+        self._answer_more_info("2027-04-14")
+        row = self._form_row()
+        self.assertEqual((row["paused_from"], row["paused_days"], row["due_date"]), (None, 4, "2027-05-11"))
+
+    # R43c (1): test_h (the R43b reset of paused_days, R43S) is gone with the reset: v0.4.2's double count is a known issue
+
+    def _missed_with_drafted_reminder(self):
+        """test_a's date as v0.4.2 left it: restarted on 04-14 at 05-11 (the kept date lost), written missed by the run
+        that planned its reminder, the reminder drafted and not sent."""
+        self._extension_form_question()
+        self.conn.execute("UPDATE deadlines SET due_date = '2027-05-11', status = 'missed' WHERE id = ?",
+                          (self._form_row()["id"],))
+        reminder = self._request(self.case, "reminder", "BR-ABCDEFGH-09", ACCESS_REF)
+        self.conn.execute("UPDATE requests SET state = 'drafted', sent_at = NULL, receipt_date = NULL WHERE id = ?",
+                          (reminder["id"],))
+        return reminder
+
+    def test_i_a_damaged_missed_date_whose_reminder_did_not_leave_gets_the_kept_date_and_one_later_reminder(self):
+        # R43b (4, 5).  The upgrade on 05-15, before the reminder went: the row is open again at 06-11, the drafted
+        # reminder is cancelled by the send gate's rule (it does not go), and one reminder is planned after 06-11 plus
+        # the grace, on 06-14, once.  RED on the R43 patch: the row stays missed at 05-11 and the reminder stays drafted
+        from brokerrights import mailer
+
+        reminder = self._missed_with_drafted_reminder()
+        self._step("2027-05-15")
+        row = self._form_row()
+        self.assertEqual((row["status"], row["paused_days"], row["due_date"]), ("open", 4, "2027-06-11"))
+        stored = self._rows("SELECT * FROM requests WHERE id = ?", reminder["id"])[0]
+        self.assertEqual(stored["state"], "cancelled")
+        self.assertTrue(str(stored["state_reason"]).startswith("send gate: "), stored["state_reason"])
+        self.assertNotIn("BR-ABCDEFGH-09", {str(r["ref"]) for r in mailer._select_sendable(self.conn)})
+        self._step("2027-05-16")  # a second run changes nothing
+        self.assertEqual((self._form_row()["status"], self._form_row()["due_date"]), ("open", "2027-06-11"))
+        self._step("2027-06-13")  # 06-11 plus the grace has not passed
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["cancelled"])
+        self._step("2027-06-14")
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["planned"])
+        self._step("2027-06-15")  # planned once
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["planned"])
+
+    def test_j_a_damaged_missed_date_whose_kept_date_passed_too_is_left_alone(self):
+        # R43b (4), the limit (green on the R43 patch too): on 06-12 the restored date (06-11) has passed as well, so the
+        # row stays missed at 05-11 with its drafted reminder
+        reminder = self._missed_with_drafted_reminder()
+        self._step("2027-06-12")
+        row = self._form_row()
+        self.assertEqual((row["status"], row["due_date"]), ("missed", "2027-05-11"))
+        self.assertEqual(self._rows("SELECT state FROM requests WHERE id = ?", reminder["id"])[0]["state"], "drafted")
+
+
+class Round43IdOnlyFormDate(_FollowupBase):
+    """R43 (F2, MAJOR): a home used with v0.3.1 to v0.4.1 where the form was resubmitted while only the request's ID
+    answer was open (no ``more_info`` task): the form date was opened running.  The v0.4.2 repair
+    (``_repause_early_restarts``) looks at open ``more_info`` tasks only, so that date kept running and the reminder could
+    go before the ID answer reached the broker.  Now each run first pauses such a date from the form's day, when the ID
+    answer is (a) still on its way or (b) reached the broker after the form's day (then it restarts in the same run with
+    those days added).  ID demand 2027-04-02 (the ID letter planned that day), the form asked for 04-04 and submitted
+    04-07 (due 2027-05-07).  Each test that is RED on 487e054 says how, by an assertion."""
+
+    _deadline_now = Round42ResumeDate._deadline_now
+    _step = Round42ResumeDate._step
+    _send_id_letter = Round42ResumeDate._send_id_letter
+    _answer_more_info = Round42ResumeDate._answer_more_info
+    _late_letters = Round42ResumeDate._late_letters
+    _form = Round42eFormPause._form
+    _form_row = Round42eFormPause._form_row
+
+    def _damaged(self):
+        """The ID demand, the form, and the form date running as the old version left it."""
+        self._msg("id_request", day="2027-04-02")
+        self._step("2027-04-02")
+        self.assertEqual(len(self._requests("id_wall_reply")), 1)
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        row = self._form_row()
+        self.assertEqual((row["start_date"], row["due_date"]), ("2027-04-07", "2027-05-07"))
+        self.conn.execute("UPDATE deadlines SET paused_from = NULL WHERE id = ?", (row["id"],))
+
+    def _id_letter_state(self, state, reason=None, attempts=0):
+        letter = self._requests("id_wall_reply")[0]
+        self.conn.execute("UPDATE requests SET state = ?, state_reason = ?, attempts = ? WHERE id = ?",
+                          (state, reason, attempts, letter["id"]))
+
+    def _row(self):
+        row = self._form_row()
+        return row["status"], row["paused_from"], row["paused_days"], row["due_date"]
+
+    def _check_waiting(self):
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._step("2027-04-09")  # a second run changes nothing
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._step("2027-05-10")  # the running date (05-07) plus the grace has passed: still paused, nothing goes
+        self.assertEqual(self._row()[1], "2027-04-07")
+        self.assertEqual(self._late_letters(), [])
+
+    def test_a_an_id_answer_still_planned_pauses_the_form_date_from_the_form_day(self):
+        # (a).  RED on 487e054: the row stays running (None, 0) and the step of 05-10 plans the reminder
+        self._damaged()
+        self._check_waiting()
+
+    def test_b_an_id_answer_whose_send_is_unknown_counts_as_on_its_way(self):
+        # (a), send_unknown.  RED on 487e054 as test_a
+        self._damaged()
+        self._id_letter_state("send_unknown", attempts=1)
+        self._check_waiting()
+
+    def test_c_an_id_answer_waiting_for_its_tempfail_retry_counts_as_on_its_way(self):
+        # (a), a tempfail with tries left.  RED on 487e054 as test_a
+        self._damaged()
+        self._id_letter_state("failed", "tempfail 451 invented answer", 1)
+        self._check_waiting()
+
+    def test_d_an_id_answer_that_reached_the_broker_after_the_form_adds_those_days_once(self):
+        # (b): received 04-12, so the row is paused from 04-07 and restarted on 04-12 in the same run: 5 days, due 05-12.
+        # A second run changes nothing (the row has its paused days now).  RED on 487e054: (None, 0, "2027-05-07")
+        self._damaged()
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-05-12"))
+        self._step("2027-04-14")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-05-12"))
+        self._step("2027-05-14")  # 05-12 plus the grace has not passed
+        self.assertEqual(self._late_letters(), [])
+
+    def test_e_an_id_answer_that_reached_the_broker_on_the_form_day_or_before_changes_nothing(self):
+        # Guard (green on 487e054 too): the ID answer was received 04-06, before the form, so the form date ran rightly
+        self._damaged()
+        self._send_id_letter("2027-04-06")
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-05-07"))
+
+    def test_f_a_held_case_is_left_alone(self):
+        # Guard (green on 487e054 too): a held case plans nothing by itself; its dates are not repaired
+        self._damaged()
+        self.conn.execute("UPDATE cases SET held_at = '2027-04-07T12:00:00Z' WHERE id = ?", (self.case["id"],))
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-05-07"))
+
+    def test_g_an_id_answer_to_another_request_never_holds_this_date(self):
+        # Guard (green on 487e054 too): the waiting ID answer follows the erasure letter, not the access request
+        self._damaged()
+        erasure = self._request(self.case, "erasure_objection", "BR-ABCDEFGH-08", ACCESS_REF)
+        letter = self._requests("id_wall_reply")[0]
+        self.conn.execute("UPDATE requests SET parent_ref = ? WHERE id = ?", (erasure["ref"], letter["id"]))
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-05-07"))
+
+    def test_h_an_id_demand_after_the_form_date_passed_does_not_reopen_it(self):
+        # Guard of the "already existed when the form was submitted" condition: no demand before the form, the date ran
+        # and passed (the reminder planned 05-10, the row missed), the ID demand came 05-11.  The ID letter was written
+        # after the form, so this row is not repaired: it stays missed and is not paused from the form's day
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        self._step("2027-05-10")
+        self.assertEqual(self._row()[0], "missed")
+        self.assertEqual([r["kind"] for r in self._late_letters()], ["reminder"])
+        self._msg("id_request", day="2027-05-11")
+        self._step("2027-05-11")
+        self.assertEqual(len(self._requests("id_wall_reply")), 1)
+        self._step("2027-05-12")
+        self.assertEqual(self._row(), ("missed", None, 0, "2027-05-07"))
+
+    def test_i_a_reminder_drafted_by_the_old_version_is_held_once_the_date_is_paused(self):
+        # The old version wrote the running date missed and drafted the reminder; the ID answer is still planned.  The
+        # repair opens the row again, paused from the form's day, so the send gate holds the reminder (R43b (5): the
+        # repair has also cancelled it; test_o and test_p).  RED on 487e054: the row stays missed and the gate lets the
+        # reminder go (None)
+        from brokerrights import mailer
+
+        self._damaged()
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self._form_row()["id"],))
+        reminder = self._request(self.case, "reminder", "BR-ABCDEFGH-09", ACCESS_REF)
+        self.conn.execute("UPDATE requests SET state = 'drafted', sent_at = NULL, receipt_date = NULL WHERE id = ?",
+                          (reminder["id"],))
+        self._step("2027-05-11")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        reminder = self._rows("SELECT * FROM requests WHERE id = ?", reminder["id"])[0]
+        self.assertNotEqual(reminder["state"], "sent")
+        verdict = mailer.silence_gate(self.conn, reminder, _dt.date(2027, 5, 11))
+        self.assertIsNotNone(verdict)
+        self.assertIn(verdict[0], ("held", "cancelled"))
+
+    def test_j_a_reminder_already_sent_leaves_the_missed_date_alone(self):
+        # Guard of the repair's limit: the old version's reminder went, so the missed row is a known issue, not repaired
+        self._damaged()
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self._form_row()["id"],))
+        self._request(self.case, "reminder", "BR-ABCDEFGH-09", ACCESS_REF, receipt="2027-05-10")
+        self._step("2027-05-11")
+        self.assertEqual(self._row(), ("missed", None, 0, "2027-05-07"))
+
+    def test_k_kept_extension_form_id_only_repair_then_a_later_question(self):
+        # F1 and F2 together.  The extension (due 06-07), the ID demand 04-02, the form 04-07 (the old version kept 06-07),
+        # the form date running as the old version left it, the ID answer received 04-12.  The run of 04-13 pauses the
+        # date from 04-07 and restarts it on 04-12; R43d: the 5 days the extended date was paused before the form count
+        # too (the replaced row keeps its paused_from): 06-07 + 10 = 06-17, the owner's replay.  A question 04-20 answered
+        # 04-27 adds 7: 06-07 + 17 = 06-24.  Before R43d this test pinned 06-14 and 06-21, which lost those 5 days.  RED
+        # on 487e054: the date runs on (None, 0, "2027-06-07")
+        Round43KeptDate._extended(self)
+        self._damaged_keeping_06_07()
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+        self._msg("more_info_request", day="2027-04-20")
+        self._step("2027-04-20")
+        self.assertEqual(self._row()[1], "2027-04-20")
+        self._answer_more_info("2027-04-27")
+        self.assertEqual(self._row(), ("open", None, 12, "2027-06-24"))
+        self._step("2027-06-26")
+        self.assertEqual(self._late_letters(), [])
+
+    def _damaged_keeping_06_07(self):
+        """R43d: the form of v0.4.3 keeps 06-14 (06-07 plus the 5 days paused before it, moved off Saturday 06-12); the
+        old version kept 06-07 and opened the date running: the row is set back to that."""
+        self._msg("id_request", day="2027-04-02")
+        self._step("2027-04-02")
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        row = self._form_row()
+        self.assertEqual((row["start_date"], row["due_date"]), ("2027-04-07", "2027-06-14"))
+        self.conn.execute("UPDATE deadlines SET paused_from = NULL, due_date = '2027-06-07' WHERE id = ?", (row["id"],))
+
+    # -- R43b: the fix round after the review of R43 -------------------------------------------------------------------
+    def _drafted_reminder(self):
+        """The old version wrote the running form date missed and drafted its reminder (05-10), not sent."""
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self._form_row()["id"],))
+        reminder = self._request(self.case, "reminder", "BR-ABCDEFGH-09", ACCESS_REF)
+        self.conn.execute("UPDATE requests SET state = 'drafted', sent_at = NULL, receipt_date = NULL WHERE id = ?",
+                          (reminder["id"],))
+        return reminder
+
+    def _id_and_info(self):
+        """R43b (1): the ID demand 04-02 (the ID letter planned), more information asked 04-03 (the task stamped with the
+        04-02 pause), the form 04-07; as the old version left it, the form date runs and the task names no form pause."""
+        self._msg("id_request", day="2027-04-02")
+        self._step("2027-04-02")
+        self._msg("more_info_request", day="2027-04-03")
+        self._step("2027-04-03")
+        task = self._tasks("more_info")[0]
+        self.assertEqual(json.loads(task["payload_json"])["paused_from"], "2027-04-02")
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        self.conn.execute("UPDATE deadlines SET paused_from = NULL WHERE id = ?", (self._form_row()["id"],))
+        payload = json.loads(self._rows("SELECT payload_json FROM human_tasks WHERE id = ?", task["id"])[0]["payload_json"])
+        payload.pop("form_paused_from", None)
+        self.conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?", (json.dumps(payload), task["id"]))
+        return task
+
+    def _upgrade_with_both_open(self):
+        """The old version wrote the date missed on 05-10 and drafted the reminder; the upgrade's run of 05-11 finds the
+        ID answer planned and the task open: the date is paused from the form's day, the ID answer reaches the broker on
+        05-12 and the date stays paused while the task is open."""
+        task = self._id_and_info()
+        self._drafted_reminder()
+        self._step("2027-05-11")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._send_id_letter("2027-05-12")
+        self._step("2027-05-13")
+        self.assertEqual(self._row()[1], "2027-04-07")
+        return task
+
+    def test_l_the_more_info_task_open_on_the_form_day_restarts_the_repaired_date_when_done(self):
+        # R43b (1, MAJOR).  The task done 05-20: 04-07 to 05-20 is 43 days, 05-07 + 43 = 06-19, a Saturday, so 06-21.
+        # RED on the R43 patch: the pause names no task, so the task's end is not read and the ID answer of 05-12
+        # restarts it: 35 days, 06-11
+        self._upgrade_with_both_open()
+        self._answer_more_info("2027-05-20")
+        self.assertEqual(self._row(), ("open", None, 43, "2027-06-21"))
+
+    def test_m_a_dismissed_task_keeps_the_repaired_date_paused_whatever_the_id_answer(self):
+        # R43b (1).  The task dismissed 05-20: the date stays paused (H024), as for a date the form paused itself.  RED on
+        # the R43 patch: the ID answer of 05-12 restarts the date once the task is closed
+        task = self._upgrade_with_both_open()
+        os.environ["BR_TODAY"] = "2027-05-20"
+        tasks.dismiss(self.conn, int(task["id"]), "invented reason for the test")
+        self._step("2027-05-21")
+        self.assertEqual(self._row()[:2], ("open", "2027-04-07"))
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["cancelled"])  # the one the repair cancelled
+
+    def test_n_a_task_dismissed_after_the_form_day_but_before_the_upgrade_still_counts(self):
+        # R43b (1).  The old version left the date running; the task was dismissed on 04-20, after the form's day (it was
+        # open when the form was submitted), before the upgrade.  The run of 04-21 names it in the pause, so the ID answer
+        # of 04-25 does not restart the date.  RED on the R43 patch: the ID answer restarts it (paused_from None)
+        task = self._id_and_info()
+        self.conn.execute("UPDATE human_tasks SET status = 'dismissed', done_at = ? WHERE id = ?",
+                          (_stamp("2027-04-20"), task["id"]))
+        self._step("2027-04-21")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._send_id_letter("2027-04-25")
+        self._step("2027-04-26")
+        self.assertEqual(self._row()[1], "2027-04-07")
+
+    def test_o_a_reopened_date_whose_id_answer_is_then_cancelled_leaves_no_reminder_waiting(self):
+        # R43b (5).  The repair cancels the drafted reminder by the send gate's rule; the ID answer is then cancelled, so
+        # the date stays paused (H024) and nothing of the program follows the case.  RED on the R43 patch: the reminder
+        # stays drafted and _something_follows counts it as a letter still waiting
+        self._damaged()
+        reminder = self._drafted_reminder()
+        self._step("2027-05-11")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        stored = self._rows("SELECT * FROM requests WHERE id = ?", reminder["id"])[0]
+        self.assertEqual(stored["state"], "cancelled")
+        self.assertTrue(str(stored["state_reason"]).startswith("send gate: "), stored["state_reason"])
+        self._id_letter_state("cancelled", "human: cancelled for the test")
+        letter = self._requests("id_wall_reply")[0]
+        self.assertFalse(tasks._something_follows(self.conn, int(self.case["id"]), str(letter["ref"])))
+
+    def test_p_a_reopened_date_gets_its_reminder_planned_again_after_the_restarted_date_once(self):
+        # R43b (5).  The ID answer reaches the broker on 05-12: 04-07 to 05-12 is 35 days, due 06-11; the reminder the
+        # repair cancelled is planned again on 06-14 (after 06-11 plus the grace), once.  RED on the R43 patch: the
+        # reminder stays drafted (never cancelled, so _remind plans nothing and the old draft is the one that goes)
+        self._damaged()
+        self._drafted_reminder()
+        self._step("2027-05-11")
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["cancelled"])
+        self._send_id_letter("2027-05-12")
+        self._step("2027-05-13")
+        self.assertEqual(self._row(), ("open", None, 35, "2027-06-11"))
+        self._step("2027-06-13")
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["cancelled"])
+        self._step("2027-06-14")
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["planned"])
+        self._step("2027-06-15")
+        self.assertEqual([r["state"] for r in self._requests("reminder")], ["planned"])
+
+    # -- R43c: the last fix round of v0.4.3 ----------------------------------------------------------------------------
+    def _dismissed_on_the_form_day(self, hours):
+        """R43c (2): test_n's home, but the task was dismissed on the form's day, *hours* after the moment the form was
+        submitted (the form row's ``created_at``; a negative number is before it, 0 is the same second)."""
+        task = self._id_and_info()
+        created = _dt.datetime.fromisoformat(str(self._form_row()["created_at"]).replace("Z", "+00:00"))
+        done = (created + _dt.timedelta(hours=hours)).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        local_day = followup.routine._local_date
+        self.assertEqual(local_day(done), local_day(self._form_row()["created_at"]))  # the same local day (04-07)
+        self.conn.execute("UPDATE human_tasks SET status = 'dismissed', done_at = ? WHERE id = ?", (done, task["id"]))
+
+    def test_q_a_task_dismissed_earlier_on_the_form_day_is_not_named(self):
+        # R43c (2).  Dismissed at 10:00, the form submitted at 12:00 the same day: the task was not open when the form was
+        # submitted, so the run of 04-08 pauses the date naming no task, and the ID answer of 04-10 restarts it: 04-07 to
+        # 04-10 is 3 days, 05-07 + 3 = 05-10.  RED on the R43b patch by assertion: the local days are equal, so the task
+        # is named, the date stays paused (paused_from 04-07) and is frozen for good
+        self._dismissed_on_the_form_day(-2)
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._send_id_letter("2027-04-10")
+        self._step("2027-04-11")
+        self.assertEqual(self._row(), ("open", None, 3, "2027-05-10"))
+
+    def test_r_a_task_dismissed_later_on_the_form_day_is_named(self):
+        # R43c (2), the other order (green on the R43b patch too): dismissed at 14:00, after the form of 12:00, so it was
+        # open when the form was submitted; it is named and the ID answer does not restart the date (H024)
+        self._dismissed_on_the_form_day(2)
+        self._step("2027-04-08")
+        self._send_id_letter("2027-04-10")
+        self._step("2027-04-11")
+        self.assertEqual(self._row()[:2], ("open", "2027-04-07"))
+
+    def test_s_a_task_dismissed_in_the_same_second_as_the_form_is_named(self):
+        # R43c (2), the tie counts (green on the R43b patch too)
+        self._dismissed_on_the_form_day(0)
+        self._step("2027-04-08")
+        self._send_id_letter("2027-04-10")
+        self._step("2027-04-11")
+        self.assertEqual(self._row()[:2], ("open", "2027-04-07"))
+
+    # -- R44c: direct killers of R43E and R43F (Main's mutation run of R44b: test_d and test_h stayed green on them) ------
+    def test_t_a_form_date_that_already_has_paused_days_is_never_taken_again(self):
+        # R43E.  test_a's damaged home (the ID answer still planned, so the rest of the pass would take the row), but the
+        # row already restarted once and holds 3 paused days (due 05-07 + 3 = Monday 05-10).  The pass leaves it alone:
+        # taking it again would pause it from the form's day and count those days a second time.  Called directly, so no
+        # other pass of the run decides the outcome.  RED with the paused_days guard removed: 1 row taken, paused 04-07
+        self._damaged()
+        row = self._form_row()
+        self.assertTrue(followup._id_answer_holds_form_date(self.conn, row))  # as test_a: the ID answer holds it
+        self.conn.execute("UPDATE deadlines SET paused_days = 3, due_date = '2027-05-10' WHERE id = ?", (row["id"],))
+        self.assertEqual(followup._hold_id_only_form_dates(self.conn), 0)
+        self.assertEqual(self._row(), ("open", None, 3, "2027-05-10"))
+
+    def test_u_an_id_letter_written_after_the_form_never_pauses_the_form_date(self):
+        # R43F.  test_a's damaged home, with the ID letter's creation moved to the day after the form: it answers a demand
+        # that came after the form, which paused the form date itself, so this pass leaves the row running.  Called
+        # directly.  RED with the created_at guard removed: the letter counts (True), 1 row taken, paused 04-07
+        self._damaged()
+        row = self._form_row()
+        self.assertTrue(followup._id_answer_holds_form_date(self.conn, row))  # written before the form, it holds
+        later = "2027-04-08T11:00:00Z"
+        self.assertGreater(later, str(row["created_at"]))
+        letter = self._requests("id_wall_reply")[0]
+        self.conn.execute("UPDATE requests SET created_at = ? WHERE id = ?", (later, letter["id"]))
+        self.assertFalse(followup._id_answer_holds_form_date(self.conn, row))
+        self.assertEqual(followup._hold_id_only_form_dates(self.conn), 0)
+        self.assertEqual(self._row(), ("open", None, 0, "2027-05-07"))
+
+
+class Round43dPausedBeforeTheForm(_FollowupBase):
+    """R43d (the owner's ruling: fixed in v0.4.3): the days a date was paused before a web form was submitted.  The owner's
+    replay on 80e329b: the broker's extension (due 2027-06-07, a Monday), a demand on 2027-04-02 (the extended date paused),
+    the form submitted on 2027-04-07 (a Wednesday), the demand answered on 2027-04-12.  80e329b wrote the extended row
+    ``cancelled`` with ``paused_from`` 04-02 and ``paused_days`` 0, and the form date due 06-14 with 5 days (06-07 + 5 =
+    06-12, a Saturday): the 5 days before the form were lost.  Right: 06-07 + 10 = 06-17, a Thursday.  Now a row the form
+    replaced while it was paused is worth what it would have been had its pause ended on the form's day
+    (``followup._resumed``, the one rule of a restart; the replaced row keeps its ``paused_from``, so a home of v0.3.1 to
+    v0.4.2 is read the same way, with the newer row's ``start_date`` as the form's day).  Each test that is RED on 80e329b
+    says how, by an assertion."""
+
+    _deadline_now = Round42ResumeDate._deadline_now
+    _step = Round42ResumeDate._step
+    _send_id_letter = Round42ResumeDate._send_id_letter
+    _answer_more_info = Round42ResumeDate._answer_more_info
+    _late_letters = Round42ResumeDate._late_letters
+    _form = Round42eFormPause._form
+    _form_row = Round42eFormPause._form_row
+    _extended = Round43KeptDate._extended
+
+    def _row(self):
+        row = self._form_row()
+        return row["status"], row["paused_from"], row["paused_days"], row["due_date"]
+
+    def _extended_row(self):
+        rows = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'extended_response'", self.request["id"])
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def _demand(self, cls):
+        """The extension (due 06-07) and the demand *cls* of 04-02, which pauses the extended date; the form asked for
+        04-04."""
+        self._extended()
+        self._msg(cls, day="2027-04-02")
+        self._step("2027-04-02")
+        self.assertEqual(self._extended_row()["paused_from"], "2027-04-02")
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+
+    def _demand_then_form(self, cls):
+        """``_demand``, then the form submitted 04-07 while the demand is unanswered: the extended row is cancelled with its
+        pause, and the form date is paused from 04-07 (``hold_form_date``)."""
+        self._demand(cls)
+        self._form("2027-04-07")
+        old = self._extended_row()
+        self.assertEqual((old["status"], old["paused_from"], old["paused_days"]), ("cancelled", "2027-04-02", 0))
+
+    def test_a_the_replay_with_an_id_demand_counts_the_days_before_the_form(self):
+        # 04-02 to 04-07 (5 days, before the form) and 04-07 to 04-12 (5 days, after): 06-07 + 10 = 06-17.  The form keeps
+        # 06-07 + 5 = 06-12, a Saturday, so 06-14.  RED on 80e329b by assertion: the form keeps 06-07 (and the restart gives
+        # 06-14, the replay)
+        self._demand_then_form("id_request")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-06-14"))
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+        self._step("2027-04-14")  # a second run changes nothing
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+        self._step("2027-06-17")  # 80e329b's date (06-14) plus the grace has passed: nothing goes
+        self.assertEqual(self._late_letters(), [])
+
+    def test_b_the_replay_with_a_request_for_more_information(self):
+        # The same days with a more_info task done 04-12.  RED on 80e329b by assertion: the form keeps 06-07
+        self._demand_then_form("more_info_request")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-06-14"))
+        self._answer_more_info("2027-04-12")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+        self._step("2027-06-17")
+        self.assertEqual(self._late_letters(), [])
+
+    def test_c_a_later_question_after_the_form_counts_every_day_once(self):
+        # test_a, then more information asked 04-20 and answered 04-27 (7 days): 06-07 + 5 + 5 + 7 = 06-24, a Thursday.
+        # RED on 80e329b by assertion: 06-07 + 12 = 06-19, a Saturday, so 06-21
+        self._demand_then_form("id_request")
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self._msg("more_info_request", day="2027-04-20")
+        self._step("2027-04-20")
+        self.assertEqual(self._row()[1], "2027-04-20")
+        self._answer_more_info("2027-04-27")
+        self.assertEqual(self._row(), ("open", None, 12, "2027-06-24"))
+        self._step("2027-06-26")  # 06-24 plus the grace has not passed
+        self.assertEqual(self._late_letters(), [])
+
+    def test_d_two_forms_in_a_row_count_each_day_once(self):
+        # test_b's first form, then a second form on 04-09 (a Friday) that replaces the first form's date while it is
+        # paused (04-07 to 04-09).  The second form keeps 06-07 + 5 + 2 = 06-14, a Monday; the task done 04-12 adds 3:
+        # 06-07 + 10 = 06-17.  The first form's worth ends on the second form's day, so no day counts twice.  RED on 80e329b
+        # by assertion: each form keeps the stored date of the row it replaces, 06-07
+        self._demand_then_form("more_info_request")
+        first = self._form_row()
+        case = self._case_now()
+        task_id = tasks.open_task(
+            self.conn, "web_form", case_id=int(case["id"]), broker_id=case["broker_id"], key="BR-ABCDEFGH-01-second",
+            payload={"broker_id": case["broker_id"], "request_id": int(self.request["id"]), "request_ref": ACCESS_REF,
+                     "kind": "access", "origin": "reply_redirect"})
+        os.environ["BR_TODAY"] = "2027-04-09"
+        tasks.done(self.conn, task_id, outcome="submitted", today=util.today_local())
+        rows = self._rows("SELECT * FROM deadlines WHERE request_id = ? AND kind = 'statutory_response' AND id != ? "
+                          "ORDER BY id", self.request["id"], self.deadline)
+        self.assertEqual([(int(r["id"]) == int(first["id"]), r["status"], r["paused_from"]) for r in rows],
+                         [(True, "cancelled", "2027-04-07"), (False, "open", "2027-04-09")])
+        self.assertEqual((rows[1]["start_date"], rows[1]["due_date"]), ("2027-04-09", "2027-06-14"))
+        self._answer_more_info("2027-04-12")
+        second = self._rows("SELECT * FROM deadlines WHERE id = ?", rows[1]["id"])[0]
+        self.assertEqual((second["paused_from"], second["paused_days"], second["due_date"]), (None, 3, "2027-06-17"))
+        self._step("2027-04-13")  # a run changes nothing
+        self.assertEqual(self._rows("SELECT due_date FROM deadlines WHERE id = ?", rows[1]["id"])[0][0], "2027-06-17")
+
+    def test_e_a_replaced_row_an_older_version_wrote_missed_keeps_its_pause_days(self):
+        # v0.3.1 to R42e wrote the paused extended row missed (its paused_from kept), kept its stored date 06-07 for the
+        # form date and opened that date running.  The run of 04-08 pauses it again from the form's day (R42e), the task
+        # done 04-12 adds 5 days, and the 5 days before the form count too: 06-17.  RED on 80e329b by assertion: 06-14
+        self._demand_then_form("more_info_request")
+        self.conn.execute("UPDATE deadlines SET status = 'missed' WHERE id = ?", (self._extended_row()["id"],))
+        self.conn.execute("UPDATE deadlines SET paused_from = NULL, due_date = '2027-06-07' WHERE id = ?",
+                          (self._form_row()["id"],))
+        task = self._tasks("more_info")[0]
+        payload = json.loads(task["payload_json"])
+        payload.pop("form_paused_from", None)
+        self.conn.execute("UPDATE human_tasks SET payload_json = ? WHERE id = ?", (json.dumps(payload), task["id"]))
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-06-07"))
+        self._answer_more_info("2027-04-12")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+
+    def test_f_a_damaged_home_restarted_without_the_days_before_the_form_is_repaired_once(self):
+        # A home used with 80e329b: test_a's date stored 06-14 with its 5 days.  The next run rebuilds 06-17 from the
+        # replaced row; a second run changes nothing.  RED on 80e329b by assertion: the repair reads 06-07 as the kept date
+        # and finds 06-14 right
+        self._demand_then_form("id_request")
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self.conn.execute("UPDATE deadlines SET due_date = '2027-06-14' WHERE id = ?", (self._form_row()["id"],))
+        self._step("2027-04-14")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+        self._step("2027-04-15")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-06-17"))
+
+    def _answered_before_the_form(self):
+        """The ID demand of 04-02; the ID answer reached the broker on 04-05 with no run since, so the extended date is
+        still paused when the form is submitted on 04-07, and the form date runs (nothing is waited for)."""
+        self._demand("id_request")
+        self._send_id_letter("2027-04-05")
+        self._form("2027-04-07")
+        self.assertEqual(self._extended_row()["paused_from"], "2027-04-02")
+
+    def test_g_a_pause_already_answered_before_the_form_is_counted_to_the_form_day_later_never_earlier(self):
+        # The pause really ended on 04-05 (3 days), but nothing restarted the extended row before the form, so it counts to
+        # the form's day: 06-07 + 5 = 06-12, a Saturday, so 06-14, where 06-07 + 3 = 06-10 is exact (a Minor known issue:
+        # later, never earlier).  Then a home used with 80e329b, whose form kept 06-07 and never paused the form date
+        # (paused_days 0): the next run gives it 06-14, a second run changes nothing.  RED on 80e329b by assertion: the
+        # form keeps 06-07, and the repair skips a row with paused_days 0
+        self._answered_before_the_form()
+        self.assertEqual(self._row(), ("open", None, 0, "2027-06-14"))
+        self.conn.execute("UPDATE deadlines SET due_date = '2027-06-07' WHERE id = ?", (self._form_row()["id"],))
+        self._step("2027-04-08")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-06-14"))
+        self._step("2027-04-09")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-06-14"))
+
+    def test_h_an_ordinary_date_without_an_extension_is_unchanged(self):
+        # Guard (green on 80e329b too): no extension, the ID demand 04-02 pauses the first date (due 04-05), the form 04-07
+        # (due 05-07), the ID answer 04-12: the first date is worth 04-05 + 5 = 04-10, earlier than a month from the form,
+        # so the date is 05-07 + 5 = 05-12; the runs after it move nothing
+        self._msg("id_request", day="2027-04-02")
+        self._step("2027-04-02")
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        self.assertEqual(self._row(), ("open", "2027-04-07", 0, "2027-05-07"))
+        self._send_id_letter("2027-04-12")
+        self._step("2027-04-13")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-05-12"))
+        self._step("2027-04-14")
+        self.assertEqual(self._row(), ("open", None, 5, "2027-05-12"))
+
+    def test_i_a_replaced_row_that_was_not_paused_keeps_its_stored_date(self):
+        # Guard (green on 80e329b too): the extension, no demand before the form (04-07): the form keeps 06-07, and the
+        # runs that now also read a form date with no paused day move nothing; a question 04-10 answered 04-14 gives
+        # 06-07 + 4 = 06-11 (as Round43KeptDate test_a)
+        self._extended()
+        self._msg("use_form", day="2027-04-04")
+        self._step("2027-04-04")
+        self._form("2027-04-07")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-06-07"))
+        self._step("2027-04-08")
+        self._step("2027-04-09")
+        self.assertEqual(self._row(), ("open", None, 0, "2027-06-07"))
+        self._msg("more_info_request", day="2027-04-10")
+        self._step("2027-04-10")
+        self._answer_more_info("2027-04-14")
+        self.assertEqual(self._row(), ("open", None, 4, "2027-06-11"))
 
 
 class Round42eDismissedPause(_FollowupBase):
@@ -4479,7 +5253,9 @@ class TestWrongLettersFix142(_FollowupBase):
         self.assertEqual(followup.chain_current_response(self.conn, self.request)["request_id"], readdress["id"])
         verdict, reason = followup.silence_verdict(self.conn, self.request, day)
         self.assertEqual((verdict, reason), ("early", "the response date is paused"))
-        self.assertEqual(followup.silence_verdict(self.conn, readdress, day)[0], "ok")  # its own date runs
+        # R44b: its own date runs, but it is a letter of the access chain whose date a pause changed, so under the owner's
+        # ruling (R44: the whole chain) its silence waits for a person; before R44 this read "ok"
+        self.assertEqual(followup.silence_verdict(self.conn, readdress, day), ("early", followup.AWAITS_CONFIRMATION))
         self.conn.execute("UPDATE deadlines SET paused_from = NULL WHERE id = ?", (self.deadline,))
         self.assertEqual(followup.silence_verdict(self.conn, self.request, day)[0], "ok")  # resumed: silence again
 

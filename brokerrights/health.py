@@ -242,8 +242,10 @@ def _work(conn, today: _dt.date, out: list) -> None:
                    for d in conn.execute(
                        "SELECT * FROM deadlines WHERE case_id = ? AND status = 'open'",
                        (int(row["id"]),)).fetchall())]
-    # A resumed case whose held reminder is still owed is not silent: the next run plans it.
-    silent = sum(1 for case_id in silent_ids if not _held_reminder_owed(conn, case_id))
+    # A resumed case whose held reminder is still owed is not silent: the next run plans it.  R44: nor is a case whose
+    # changed date waits for a person: the next run opens its confirm_date task, and H025 names it until then.
+    silent = sum(1 for case_id in silent_ids if not _held_reminder_owed(conn, case_id)
+                 and not followup.pending_confirmations(conn, case_id, today))
     if silent:
         out.append(_finding(
             "H023", "warn",
@@ -274,6 +276,62 @@ def _work(conn, today: _dt.date, out: list) -> None:
             "restarts it), create the answer "
             "so the deadline resumes, or close the case, but if a 'dead_address' task of the case is refused, "
             "only once that refusal names 'cases close'"))
+
+    # R44 (the owner's ruling, design 7): a date a pause or a web form changed waits for a person, and nothing asks
+    # them (the confirm_date task was dismissed, or no run has opened it yet).  Never silent: name each case.
+    unasked = []
+    for case in conn.execute("SELECT * FROM cases WHERE id IN (" + drafting.open_case_ids_sql() + ") "
+                             "AND paused_at IS NULL AND held_at IS NULL ORDER BY id").fetchall():
+        for root in followup.pending_confirmations(conn, int(case["id"]), today):
+            if followup._confirm_blocked(conn, root):
+                continue  # paused now: the pause and its own task (H024) hold the date
+            if conn.execute("SELECT 1 FROM human_tasks WHERE kind = 'confirm_date' AND case_id = ? AND task_key = ? "
+                            "AND status = 'open'", (int(case["id"]), str(root["ref"]))).fetchone() is None:
+                unasked.append(f"{case['ref']} ({root['ref']})")
+    if unasked:
+        out.append(_finding(
+            "H025", "warn",
+            f"{len(unasked)} changed response date(s) wait for a person and have no open confirm_date task "
+            f"(no reminder, erasure letter or silence pack goes until confirmed): " + ", ".join(unasked),
+            "the next real run ('python -m brokerrights auto --send' or the scheduled run) opens the task again; then "
+            "'python -m brokerrights tasks list', check the date with 'cases show REF --reply', and run yourself "
+            "'tasks done ID --outcome confirmed' or 'tasks done ID --outcome corrected --date YYYY-MM-DD'"))
+
+    # R45 (rule 1, the owner's choice): the program never re-sends a reminder or an erasure letter planned on silence to a
+    # new address by itself; a new_address task hands it to the person.  A dismissed one leaves nothing else that shows
+    # the letter was not re-sent, so name each such case until it is closed or a task for the same letter ends it.
+    # R46 (the owner's ruling): only an open task, or one done LATER than the dismissal, ends it; a task done before
+    # (a first "we moved" reply the person wrote to) says nothing about the later address the dismissed task named.
+    # One open task per key (``one_open_task``), so a task with a higher id was opened after this one was closed.
+    unsent = []
+    for task in conn.execute(
+            "SELECT t.* FROM human_tasks t JOIN cases c ON c.id = t.case_id WHERE t.kind = 'new_address' "
+            "AND t.status = 'dismissed' AND c.held_at IS NULL AND c.id IN (" + drafting.open_case_ids_sql() + ") "
+            "ORDER BY t.id").fetchall():
+        if conn.execute("SELECT 1 FROM human_tasks WHERE kind = 'new_address' AND case_id = ? AND task_key = ? "
+                        "AND (status = 'open' OR (status = 'done' AND id > ?))",
+                        (int(task["case_id"]), str(task["task_key"]), int(task["id"]))).fetchone():
+            continue
+        try:
+            ref = str((json.loads(task["payload_json"] or "{}") or {}).get("request_ref") or "")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        letter = conn.execute("SELECT * FROM requests WHERE case_id = ? AND ref = ?",
+                              (int(task["case_id"]), ref)).fetchone()
+        if letter is None or not followup.silence_letter(conn, letter):
+            continue
+        case_ref = conn.execute("SELECT ref FROM cases WHERE id = ?", (int(task["case_id"]),)).fetchone()["ref"]
+        label = f"{case_ref} ({ref})"
+        if label not in unsent:
+            unsent.append(label)
+    if unsent:
+        out.append(_finding(
+            "H026", "warn",
+            f"{len(unsent)} letter(s) that exist because of silence were not re-sent to a new address and their "
+            "new_address task was dismissed: " + ", ".join(unsent),
+            "the program never re-sends such a letter by itself. Run 'cases show REF --reply' to check the new address; "
+            "if you want the letter re-sent, write it yourself to that address; when nothing is left to do for the "
+            "case, close it with 'cases close REF --reason TEXT' (a closed case cannot be opened again)"))
 
     stuck = conn.execute(
         "SELECT (SELECT COUNT(*) FROM actions WHERE state IN ('unknown', 'claimed')), "

@@ -59,6 +59,14 @@ _TASK_PAYLOAD = {
     "letter_ref": "ref", "request_ref": "ref", "complaint_ref": "ref", "reason": "text",
     "release_command": "text", "draft": "text", "body_sha256": "hex", "subject_sha256": "hex",
     "authority": "text", "broker": "text",
+    # R44: a confirm_date task (our own dates and text, no broker text)
+    "shown_date": "ts", "start_date": "ts", "paused_days": "num", "form_days": ["ts"], "extension_from": "ts",
+    "missed_rows": "num", "fingerprint": "hex", "date_note": "text", "commands": "text",
+    # R44d (5): the extended date itself and the days paused before a web form (our own dates and counts)
+    "extended_date": "ts", "paused_before_form": "num",
+    # R45 (rule 1): a new_address task the person works by hand, and the kind of the letter (our own words; the new
+    # address itself is broker text and never passes)
+    "by_hand": "num", "letter_kind": "ref",
 }
 _TASK = {
     "id": "num", "kind": "ref", "case": "ref", "broker_id": "ref", "key": "ref",
@@ -147,6 +155,9 @@ ALLOWED_FIELDS: dict = {
                        "paused_from": "ts", "paused_days": "num", "basis": "text"}],
         "incidents": [{"kind": "ref", "source": "ref", "message_id": "num",
                        "opened_at": "ts"}],
+        # R44: the state of each date a pause or a web form changed
+        "confirmations": [{"request_ref": "ref", "state": "text", "shown_date": "ts", "confirmed_date": "ts",
+                           "task_id": "num"}],
     },
     "cases close": {}, "cases cancel-pending": {}, "cases resume": {},
     "cases release-erasure": {},

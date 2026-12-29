@@ -151,6 +151,7 @@ VALUE_FLAGS = {
     ("tasks done", "--proof"): "p",
     ("tasks done", "--confirmation"): "c",
     ("tasks done", "--outcome"): "o",
+    ("tasks done", "--date"): "2027-05-03",  # R44: the date a person enters on a confirm_date task
     ("learn accept", "--weight"): "2",
     ("exposure", "--subject"): "me",
     ("adchoices", "--profile-dir"): "{dest}",

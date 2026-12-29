@@ -35,7 +35,7 @@ Read the JSON envelope (`ok`, `command`, `exit_code`, `data`, `warnings`, `human
 | Exit | Meaning | What you do |
 |---|---|---|
 | 0 | OK | Report the summary from `data`. |
-| 10 | A human has open tasks | List them with `BR_AGENT=1 python -m brokerrights tasks list --json` and tell the human. |
+| 10 | A human has open tasks | List them with `BR_AGENT=1 python -m brokerrights tasks list --json` and tell the human. A `confirm_date` task (a pause or a web form changed a response date) holds that request's reminder, erasure letter and "no reply" pack until the human confirms or corrects the date at a terminal with `tasks done` (the task's `commands` field); you never run it. |
 | 20 | Sending is paused | Tell the human sending is paused and why (`BR_AGENT=1 python -m brokerrights status --json`). |
 | 30 | Not ready (a setup step is missing, or a human-only command refused you) | Tell the human which setup step is missing. |
 | 40 | A safety rule refused the action | Stop, tell the human, run `BR_AGENT=1 python -m brokerrights health --json`. |
@@ -90,7 +90,7 @@ You tell the human to run these in a terminal. You never run them.
 - `samples approve`
 - `resume`
 - `unlock`
-- `tasks done`
+- `tasks done` (also on a `confirm_date` task: `--outcome confirmed`, or `--outcome corrected --date YYYY-MM-DD`; only the person confirms a response date)
 - `tasks dismiss`
 - `tasks letter`
 - `brokers import`

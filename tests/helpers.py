@@ -79,6 +79,52 @@ def person_at_terminal():
         safety.person_possible = original
 
 
+def confirm_dates(conn, today=None, dates=None) -> list:
+    """R44: stand in for the person on every open ``confirm_date`` task: ``tasks.done`` (the function behind the
+    human-only command; the gate itself is tested in test_wp28_confirm_date) with ``confirmed``, or ``corrected`` with
+    the date *dates* names for the task's request ref.  Returns the effects, oldest task first."""
+    import datetime as _dt
+
+    from brokerrights import tasks
+
+    effects = []
+    for row in conn.execute("SELECT id, task_key FROM human_tasks WHERE kind = 'confirm_date' AND status = 'open' "
+                            "ORDER BY id").fetchall():
+        wanted = (dates or {}).get(str(row["task_key"]))
+        if wanted is None:
+            data = tasks.done(conn, int(row["id"]), outcome="confirmed", today=today)
+        else:
+            data = tasks.done(conn, int(row["id"]), outcome="corrected", date=_dt.date.fromisoformat(wanted),
+                              today=today)
+        effects.append(data["effect"])
+    return effects
+
+
+@contextlib.contextmanager
+def person_confirms_shown_dates():
+    """R44: for the tests of the date arithmetic written before the owner's ruling (R42 to R43d).  They replay pauses
+    and forms and expect the letter the date calls for; under the ruling a person confirms that date first.  Each
+    ``followup.step`` runs as before; when it opened a ``confirm_date`` task, the shown date is confirmed
+    (``confirm_dates``) and the step runs once more on the same day, so the test reads what the run after the person's
+    confirmation does.  A step that opened no such task is exactly the old step.  The confirmation of a WRONG date is
+    the person's choice here; the tests of the gate are in test_wp28_confirm_date."""
+    from brokerrights import followup
+
+    original = followup.step
+
+    def step(ctx):
+        data = original(ctx)
+        if confirm_dates(ctx.conn):
+            data = original(ctx)
+        return data
+
+    followup.step = step
+    try:
+        yield
+    finally:
+        followup.step = original
+
+
 #: The test password: a value that cannot occur by chance in receipt meta or
 #: logs, so the secret guards of WP03 and section 6.0 rule 9 stay strict (E8).
 TEST_SMTP_PASSWORD = "test-pw-5f2c9a71e3"

@@ -112,6 +112,8 @@ class TestE2E(unittest.TestCase):
             "auto --send under BR_AGENT=1 exits 30",
             "day 1: 4 messages at the fake server",
             "day 2: id_wall_reply to de-adr",
+            # R44b: the ID demand paused de-adr's date, so under the owner's ruling a person confirms it before the reminder
+            "day 2b: the person confirms the date shown (tasks done --outcome confirmed)",
             "day 3: reminder to uk-search",
             "day 4: 2 complaint packs under complaints/",
             "re-run: no new message",

@@ -126,7 +126,10 @@ REFUSAL_MIN_TRIES = 10  # an event kind tried fewer times says nothing about bei
 #: real run each (210 days: past every valid date, grace and window, with room for the three stages).  R29: between the
 #: time and the run, the person closes every open dead_address task of a refused letter (``dead_done``); a refusal of
 #: that act is legal (the letter is stuck, T3), so the case must still have an outcome at the end (I11).
-DRAIN = [("enable_all",)] + [step for _ in range(6) for step in (("time", 35), ("dead_done",), ("run_real",))]
+#: R44: after dead_done the person also confirms every date a pause or a web form changed (``confirm_all``: the date shown,
+#: through ``tasks.done``), so a drained case waits for nobody; a date paused at that moment is asked on a later round.
+DRAIN = [("enable_all",)] + [step for _ in range(6)
+                             for step in (("time", 35), ("dead_done",), ("confirm_all",), ("run_real",))]
 
 EVENT_WEIGHTS = (
     ("run_real", 6), ("run_dry", 2), ("time", 7), ("reply", 7), ("review", 3), ("close", 1),
@@ -385,6 +388,13 @@ def check_i11(cases, health_silent: int = 0, person_silenced=()) -> list[str]:
     excused = {str(ref) for ref in person_silenced}
     for case in cases:
         if is_closed(case["stage"]) or case["paused"] or str(case["ref"]) in excused:
+            continue
+        # R44: a case whose changed date waits for the person may wait only while that is shown: an open confirm_date task,
+        # a health finding H025 for it, or a pause of the date (whose own task or H024 shows it); a letter the gate holds
+        # is not an outcome then (it never goes without the person)
+        if case.get("awaits_confirmation") and not case.get("confirmation_shown"):
+            out.append(f"case {case['ref']} waits for the person's confirmation of a date, but no confirm_date task "
+                       "is open and health does not name it (H025)")
             continue
         if case["pending"] or case["open_task"] or (case["stage"] == "escalation_ready" and case["has_pack"]):
             continue
@@ -765,6 +775,51 @@ def i32_letters(request: str, new_sent: list, parents: dict, on_silence: bool) -
     return reminders, erasure
 
 
+def i33_history_changed(rows, demands, forms) -> bool:
+    """I33 (R44, the owner's ruling): did a pause or a web form change the access chain's date?  The model's own reading
+    of its rows: *rows* ``(id, kind, request_id, start, due, paused_from, paused_days)`` of every response row of the
+    chain (cancelled and missed included), *demands* the ids of the demands that paused it (ID answer letters, tasks
+    with a pause stamp), *forms* True when a request of the chain says it was resubmitted by form."""
+    if forms or demands:
+        return True
+    if any(row[5] or int(row[6] or 0) > 0 for row in rows):
+        return True
+    statutory = [row[2] for row in rows if row[1] == "statutory_response"]
+    return len(statutory) != len(set(statutory))
+
+
+def check_i33(items) -> list[str]:
+    """I33 (R44, the owner's ruling): no silence letter or silence pack is made or sent while the date it rests on waits
+    for a person.  *items*: one dict per access-chain reminder (or its readdress), erasure letter on silence and
+    ``silence_access`` pack the run made or sent: ``{ref, what, changed (i33_history_changed), confirmed (the history
+    equals the one the model recorded when the person confirmed)}``.  Each item whose date changed and was not
+    confirmed is a violation."""
+    return sorted(f"{item['what']} {item['ref']} went while the changed date waits for the person's confirmation"
+                  for item in items if item["changed"] and not item["confirmed"])
+
+
+def check_i34(items) -> list[str]:
+    """I34 (R45, rule 1): the program never re-sends a reminder or an erasure letter planned on silence to a new address
+    by itself, and the case stays visible.  *items*: one dict per such letter that the run touched:
+    ``{ref, what: "readdress" | "moved", made, sent, task (state of the new_address task keyed on the letter, or None),
+    named (H026 names the case)}``.  A readdress row the run made and left uncancelled, or sent, is a violation; a letter
+    whose address moved needs a by-hand new_address task, open or done, or a dismissed one that H026 names."""
+    bad = []
+    for item in items:
+        if item["what"] == "readdress":
+            if item["sent"]:
+                bad.append(f"readdress {item['ref']} of a letter that exists because of silence was sent by the program")
+            elif item["made"]:
+                bad.append(f"readdress {item['ref']} of a letter that exists because of silence was planned or drafted "
+                           "and left for sending")
+        elif item["task"] is None:
+            bad.append(f"letter {item['ref']} exists because of silence and its address moved, but no new_address task "
+                       "names it")
+        elif item["task"] == "dismissed" and not item["named"]:
+            bad.append(f"letter {item['ref']}: its new_address task was dismissed and health does not name the case")
+    return sorted(bad)
+
+
 def end_signature(conn) -> dict:
     """FIX126: what a case ends in, for a twin comparison: the letters by (kind, state), the packs by reason, the stage."""
     cases = {}
@@ -1049,6 +1104,27 @@ R42_SEQUENCES = [
      ("reply", "form_done")),
 ]
 FIXED_SEQUENCES += [(name, ["pt-people"], events, must) for name, events, must in R42_SEQUENCES]
+
+#: R44 (the owner's ruling): a date that a pause or a web form changed waits for the person; I33 judges every real run and
+#: I11 allows the wait only while a confirm_date task (or H025) shows it.  ``(name, events, event kinds that must apply)``.
+#: The first never confirms inside the sequence (the drain's ``confirm_all`` does, so the end state is live); the others
+#: confirm, or correct, the date shown and the reminder goes after it.
+R44_SEQUENCES = [
+    ("ID answered, the changed date never confirmed in the sequence: no reminder, no erasure letter, no pack",
+     [("run_real",), ("reply", 0, "id_request", "linked"), ("run_real",), ("time", 3), ("run_real",), ("time", 2),
+      ("run_real",), ("time", 40), ("run_real",), ("time", 40), ("run_real",)],
+     ("reply",)),
+    ("ID answered, the person confirms the date shown, the reminder goes after it",
+     [("run_real",), ("reply", 0, "id_request", "linked"), ("run_real",), ("time", 3), ("run_real",), ("time", 2),
+      ("run_real",), ("confirm_date", 0, "shown"), ("time", 40), ("run_real",), ("time", 20), ("run_real",)],
+     ("reply", "confirm_date")),
+    ("more information asked and answered, the person corrects the date",
+     [("run_real",), ("time", 5), ("reply", 0, "more_info", "linked"), ("run_real",), ("time", 4),
+      ("more_info_done", 0, "answered_by_human"), ("run_real",), ("confirm_date", 0, "corrected"), ("time", 40),
+      ("run_real",), ("time", 20), ("run_real",)],
+     ("reply", "more_info_done", "confirm_date")),
+]
+FIXED_SEQUENCES += [(name, ["pt-people"], events, must) for name, events, must in R44_SEQUENCES]
 
 #: FIX88 findings, run by ``run(fix88=True)``: ``(invariant, name, brokers, events)``.  Each fired against the
 #: product before FIX80 to FIX87; ``test_wp27_model_harness.Fix88Findings`` asserts that none fires now.
@@ -1700,8 +1776,10 @@ ROUND19_STATES = {
                                   ("interrupt", 0, "readdress")], False, "pt-people"),
     "reply_before_erasure_letter": ([("run_real",), ("reply", 0, "claimed_erased", "linked"), ("run_real",), ("time", 34),
                                      ("run_real",), ("time", 15), ("run_real",)], False, "pt-people"),
-    "readdress_on_erasure_chain": (_ERASURE19 + [("reply_erasure", 0, "moved", "linked"), ("run_real",)], False,
-                                   "pt-people"),
+    # R45 (rule 1): the erasure letter of this start is planned on a DATA reply, not on silence, so its readdress still
+    # goes; the program no longer re-sends an erasure letter planned on silence to a new address by itself (I34)
+    "readdress_on_erasure_chain": ([("run_real",), ("reply", 0, "data_provided", "linked"), ("run_real",),
+                                    ("reply_erasure", 0, "moved", "linked"), ("run_real",)], False, "pt-people"),
 }
 
 #: FIX131 (round 20, model first; flipped in FIX132).  Finding B-1: a corrected reply class left a response row
@@ -2292,8 +2370,10 @@ class SequenceEnd(Exception):
 
 
 def _line_outcome(line: str, words: dict) -> str:
-    """Which deadline outcome a sentence of the complaint text states (most specific first)."""
-    for key in ("answered_late", "missed", "met", "extended", "open", "cancelled"):
+    """Which deadline outcome a sentence of the complaint text states (most specific first).  R45 (rule 2): a request
+    whose date a pause or a web form changed (``followup.date_changed`` of its chain, confirmed or not) is stated as
+    ``date_changed`` (``complaints._outcome``), in the text and in the timeline alike, and its date is not stated."""
+    for key in ("date_changed", "answered_late", "missed", "met", "extended", "open", "cancelled"):
         if words[key].split("{")[0] in line:
             return key
     return "?"
@@ -2557,6 +2637,10 @@ class Runner:
             self._reply(event[1], "more_info", link="linked")
         elif kind == "dead_done":
             self._dead_done()
+        elif kind == "confirm_date":  # R44: the person confirms (or corrects) the date shown on one open confirm_date task
+            self._confirm_date(event[1], event[2] if len(event) > 2 else "shown")
+        elif kind == "confirm_all":  # R44 (the drain): the person confirms the date shown on every open confirm_date task
+            self._confirm_all()
         elif kind == "send_unknown":
             self._send_unknown(event[1])
         elif kind == "interrupt":  # FIX126: the run died after the letter was handed to the mailbox
@@ -2751,6 +2835,213 @@ class Runner:
                     pass
         finally:
             conn.close()
+
+    #: R44: a "corrected" confirmation enters the date shown plus this many days (invented; later, so no older row of the
+    #: request carries a later date than the one the person entered, which I2 would read as the valid date)
+    CORRECTED_DAYS = 3
+
+    def _confirm_one(self, conn, task, mode: str) -> None:
+        """R44: ``tasks.done`` on one open ``confirm_date`` task (the function behind the human-only command); the model
+        records the access chain's date history the person confirmed (I33).  A refusal (the date is paused again, the
+        history changed) is legal: the product opens a new task later."""
+        payload = json.loads(task["payload_json"] or "{}")
+        try:
+            if mode == "corrected" and payload.get("shown_date"):
+                day = _dt.date.fromisoformat(str(payload["shown_date"])[:10]) + _dt.timedelta(days=self.CORRECTED_DAYS)
+                tasks.done(conn, int(task["id"]), outcome="corrected", date=day, today=self.day)
+            else:
+                tasks.done(conn, int(task["id"]), outcome="confirmed", today=self.day)
+        except BrError as exc:
+            return self._refused(exc)
+        self.__dict__.setdefault("confirmed_history", {})[int(task["case_id"])] = self._i33_history(
+            conn, int(task["case_id"]))
+
+    def _confirm_date(self, pick: int, mode: str) -> None:
+        conn = self._conn()
+        try:
+            rows = conn.execute("SELECT * FROM human_tasks WHERE kind = 'confirm_date' AND status = 'open' "
+                                "ORDER BY id").fetchall()
+            if not rows:
+                return self._refused(None)
+            self._confirm_one(conn, rows[pick % len(rows)], mode)
+        finally:
+            conn.close()
+
+    def _confirm_all(self) -> None:
+        conn = self._conn()
+        try:
+            for task in conn.execute("SELECT * FROM human_tasks WHERE kind = 'confirm_date' AND status = 'open' "
+                                     "ORDER BY id").fetchall():
+                self._confirm_one(conn, task, "shown")
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _i33_history(conn, case_id: int) -> tuple:
+        """I33: the model's reading of the access chain's date history of a case: ``(changed, history)``.  The chain is the
+        access letter and every letter whose ``parent_ref`` walk reaches it through reminders, readdress letters and ID
+        answers (the erasure letter and a letter by hand are their own requests); the demands are its ID answer letters and
+        each more_info or id_request task with a pause stamp whose message answers a letter of the chain.  R44b (5): a
+        demand counts only when it came while a date of the chain ran (its first day to its date plus the grace)."""
+        rows = conn.execute("SELECT * FROM requests WHERE case_id = ? ORDER BY id", (case_id,)).fetchall()
+        own = {str(r["ref"]) for r in rows if r["kind"] in ("erasure_objection", "objection_dm", "withdraw_consent")}
+        parents = {str(r["ref"]): ("" if str(r["ref"]) in own else str(r["parent_ref"] or "")) for r in rows}
+        access = next((str(r["ref"]) for r in rows if r["kind"] == "access"), None)
+        if access is None:
+            return False, ()
+        chain = [r for r in rows if chain_root(parents, str(r["ref"])) == access]
+        ids = {int(r["id"]) for r in chain}
+        dates = [(int(d["id"]), str(d["kind"]), int(d["request_id"]), str(d["start_date"] or "")[:10],
+                  str(d["due_date"] or "")[:10], str(d["paused_from"] or "")[:10], int(d["paused_days"] or 0))
+                 for d in conn.execute("SELECT * FROM deadlines WHERE case_id = ? AND kind IN ('statutory_response', "
+                                       "'extended_response') ORDER BY id", (case_id,)).fetchall()
+                 if d["request_id"] is not None and int(d["request_id"]) in ids]
+        grace = _dt.timedelta(days=followup._REMINDER_GRACE_DAYS)
+
+        def day_of(value):
+            try:
+                return _dt.date.fromisoformat(str(value or "")[:10])
+            except ValueError:
+                return None
+
+        def ran_on(day) -> bool:
+            # R44b (5): a demand pauses a date only while a date of the chain ran (started, not past it plus the grace)
+            return day is not None and any(day_of(d[3]) is not None and day_of(d[4]) is not None
+                                           and day_of(d[3]) <= day <= day_of(d[4]) + grace for d in dates)
+
+        demands = []
+        for r in chain:
+            if r["kind"] != "id_wall_reply":
+                continue
+            days = []
+            for incident in conn.execute("SELECT message_id FROM incidents WHERE case_id = ? AND kind = 'id_demand' "
+                                         "AND message_id IS NOT NULL ORDER BY id", (case_id,)).fetchall():
+                message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(incident[0]),)).fetchone()
+                answered = None if message is None else followup._reply_request(conn, case_id, message)
+                if answered is not None and str(answered["ref"]) == str(r["parent_ref"] or ""):
+                    days.append(routine._local_date(message["received_at"]))
+            known = [day for day in days if day is not None]
+            if ran_on(min(known) if known else routine._local_date(r["created_at"])):
+                demands.append(f"r{int(r['id'])}")
+        for task in conn.execute("SELECT * FROM human_tasks WHERE case_id = ? AND kind IN ('more_info', 'id_request') "
+                                 "ORDER BY id", (case_id,)).fetchall():
+            payload = json.loads(task["payload_json"] or "{}")
+            if not payload.get("paused_from") or not str(payload.get("message_id") or "").isdigit():
+                continue
+            message = conn.execute("SELECT * FROM messages WHERE id = ?", (int(payload["message_id"]),)).fetchone()
+            request = None if message is None else followup._reply_request(conn, case_id, message)
+            if (request is not None and chain_root(parents, str(request["ref"])) == access
+                    and ran_on(day_of(payload["paused_from"]))):
+                demands.append(f"t{int(task['id'])}")
+        forms = any("resubmitted by form" in str(r["state_reason"] or "") for r in chain)
+        return i33_history_changed(dates, demands, forms), (tuple(dates), tuple(demands))
+
+    def _i33_watch(self, conn) -> dict:
+        """I33, read before a real run: the ids of the silence letters already made and already sent, and of the packs."""
+        return {"made": {int(r[0]) for r in conn.execute(
+                    "SELECT id FROM requests WHERE kind IN ('reminder', 'erasure_objection', 'readdress')")},
+                "sent": self._sent_ids(conn),
+                "packs": {int(r[0]) for r in conn.execute("SELECT id FROM complaints")}}
+
+    def _check_i33(self, conn, before: dict, step: int) -> None:
+        """I33 (R44), after a real run: every access-chain reminder (and readdress of one), erasure letter on silence and
+        ``silence_access`` pack the run made or sent rests on a date that did not change or that the person confirmed."""
+        confirmed = self.__dict__.get("confirmed_history", {})
+        items = []
+        for case in self._cases(conn):
+            cid = int(case["id"])
+            changed, history = self._i33_history(conn, cid)
+            if not changed:
+                continue
+            ok = cid in confirmed and confirmed[cid][1] == history
+            rows = conn.execute("SELECT * FROM requests WHERE case_id = ? ORDER BY id", (cid,)).fetchall()
+            own = {str(r["ref"]) for r in rows if r["kind"] in ("erasure_objection", "objection_dm", "withdraw_consent")}
+            parents = {str(r["ref"]): ("" if str(r["ref"]) in own else str(r["parent_ref"] or "")) for r in rows}
+            kinds = {str(r["ref"]): str(r["kind"]) for r in rows}
+            access = next((str(r["ref"]) for r in rows if r["kind"] == "access"), None)
+            silent = any(json.loads(i["detail_json"] or "{}").get("reason") == "silence_access" for i in conn.execute(
+                "SELECT detail_json FROM incidents WHERE kind = 'silence' AND case_id = ?", (cid,)))
+            for r in rows:
+                new = int(r["id"]) not in before["made"] or (
+                    r["sent_at"] is not None and int(r["id"]) not in before["sent"])
+                if not new or str(r["state"]) == "cancelled":
+                    continue
+                parent, what, letter = str(r["parent_ref"] or ""), str(r["kind"]), r
+                if what == "readdress":
+                    # R44b (1): a readdress (of a readdress ...) goes through the gate of the letter the chain re-sent
+                    walked = {str(r["ref"])}
+                    while kinds.get(parent) == "readdress" and parent not in walked:
+                        walked.add(parent)
+                        parent = str(next((x["parent_ref"] for x in rows if str(x["ref"]) == parent), "") or "")
+                    what = kinds.get(parent, "")
+                    letter = next((x for x in rows if str(x["ref"]) == parent), None)
+                    if what == "reminder":
+                        parent = parents.get(parent, "")
+                    elif what != "erasure_objection" or letter is None:
+                        continue
+                if what == "reminder" and chain_root(parents, parent) == access:
+                    items.append({"ref": str(r["ref"]), "what": "reminder", "changed": changed, "confirmed": ok})
+                elif (what == "erasure_objection" and silent
+                      and not str(letter["state_reason"] or "").startswith("human")):
+                    released = conn.execute("SELECT 1 FROM incidents WHERE kind = 'silence' AND case_id = ? AND "
+                                            "detail_json LIKE '%data_driven%'", (cid,)).fetchone()
+                    if released is None:
+                        items.append({"ref": str(r["ref"]), "what": "erasure letter", "changed": changed,
+                                      "confirmed": ok})
+            # R44b: the complaints table has no ref column (id, case_id, authority_code, reason, pack_dir, ...)
+            for pack in conn.execute("SELECT id, reason FROM complaints WHERE case_id = ? ORDER BY id",
+                                     (cid,)).fetchall():
+                if int(pack["id"]) not in before["packs"] and str(pack["reason"]) == "silence_access":
+                    items.append({"ref": f"pack {int(pack['id'])}", "what": "silence pack", "changed": changed,
+                                  "confirmed": ok})
+        bad = check_i33(items)
+        if bad:
+            raise Violation("I33", step, "; ".join(bad))
+
+    def _check_i34(self, conn, before: dict, step: int) -> None:
+        """I34 (R45, rule 1), after a real run: the program re-sent no reminder and no erasure letter planned on silence to a
+        new address by itself (no readdress row of one the run made and left uncancelled, none it sent), and every such
+        letter whose address a handled ``moved`` reply changed, or whose readdress row the program cancelled, has a
+        ``new_address`` task keyed on it, open or done, or a dismissed one that H026 names.  The silence reading is the
+        product's own (``followup.silence_letter``); closed and held cases are left to I1 and the hold."""
+        items = []
+        named = " ".join(str(f["message"]) for f in health.check(conn, config.load_config()) if f["code"] == "H026")
+        for case in self._cases(conn):
+            cid = int(case["id"])
+            visible = not is_closed(str(case["stage"])) and case["held_at"] is None
+            letters = {}
+            for r in conn.execute("SELECT * FROM requests WHERE case_id = ? AND kind = 'readdress' ORDER BY id",
+                                  (cid,)).fetchall():
+                if not followup.silence_letter(conn, r):
+                    continue
+                made = int(r["id"]) not in before["made"] and str(r["state"]) != "cancelled"
+                sent = r["sent_at"] is not None and int(r["id"]) not in before["sent"]
+                if made or sent:
+                    items.append({"ref": str(r["ref"]), "what": "readdress", "made": made, "sent": sent,
+                                  "task": None, "named": False})
+                if str(r["state"]) == "cancelled" and followup.READDRESS_BY_HAND in str(r["state_reason"] or ""):
+                    letter = followup.resent_letter(conn, r)
+                    if letter is not None:
+                        letters[str(letter["ref"])] = letter
+            for m in conn.execute("SELECT * FROM messages WHERE case_id = ? AND direction = 'in' AND classification = "
+                                  "'moved' AND needs_review = 0 AND handled_at IS NOT NULL ORDER BY id", (cid,)).fetchall():
+                answered = followup._reply_request(conn, cid, m)
+                if answered is not None and followup.silence_letter(conn, answered):
+                    letter = followup.resent_letter(conn, answered)
+                    if letter is not None:
+                        letters[str(letter["ref"])] = letter
+            if not visible:
+                continue
+            for ref in sorted(letters):
+                task = conn.execute("SELECT status FROM human_tasks WHERE case_id = ? AND kind = 'new_address' AND "
+                                    "task_key = ? ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'done' THEN 1 ELSE 2 END, "
+                                    "id LIMIT 1", (cid, ref)).fetchone()
+                items.append({"ref": ref, "what": "moved", "made": False, "sent": False,
+                              "task": None if task is None else str(task["status"]),
+                              "named": f"{case['ref']} ({ref})" in named})
+        bad = check_i34(items)
+        if bad:
+            raise Violation("I34", step, "; ".join(bad))
 
     def _tasks_letter(self, index: int, letter_kind: str = "objection_dm") -> None:
         conn = self._conn()
@@ -2995,6 +3286,7 @@ class Runner:
             before_stages = self._stages(conn)
             before_sent = self._sent_ids(conn)
             i32_before = self._i32_watch(conn) if real else None  # R42: I32 on every real run of every sequence
+            i33_before = self._i33_watch(conn) if real else None  # R44: I33 on every real run of every sequence
         finally:
             conn.close()
         closed_before = {ref for ref, stage in before_stages.items() if is_closed(stage)}
@@ -3029,6 +3321,8 @@ class Runner:
                     raise Violation("I1", step, f"letter sent on closed case {bad}")
                 self._check_silence_letters(conn, before_sent, step)
                 self._check_i32(conn, i32_before, step)
+                self._check_i33(conn, i33_before, step)
+                self._check_i34(conn, i33_before, step)
                 self._check_release_sent(conn, step)
                 if self.round17:
                     self._check_i26(conn, step)
@@ -3682,7 +3976,17 @@ class Runner:
                 "open_task": self._has_live_task(conn, case),
                 "has_pack": bool(conn.execute(
                     "SELECT 1 FROM complaints WHERE case_id = ?", (cid,)).fetchone())})
-        silent = sum(1 for finding in health.check(conn, config.load_config()) if finding["code"] == "H023")
+        findings = health.check(conn, config.load_config())
+        silent = sum(1 for finding in findings if finding["code"] == "H023")
+        named = " ".join(str(finding["message"]) for finding in findings if finding["code"] == "H025")
+        for item, case in zip(cases, self._cases(conn)):  # R44: waiting for the person is legal only while it is shown
+            pending = followup.pending_confirmations(conn, int(case["id"]), self.day)
+            item["awaits_confirmation"] = bool(pending)
+            item["confirmation_shown"] = all(
+                followup._confirm_blocked(conn, root) or str(case["ref"]) in named or conn.execute(
+                    "SELECT 1 FROM human_tasks WHERE kind = 'confirm_date' AND status = 'open' AND case_id = ? "
+                    "AND task_key = ?", (int(case["id"]), str(root["ref"]))).fetchone() is not None
+                for root in pending)
         bad = check_i11(cases, silent, self._excused(conn))
         if bad:
             raise Violation("I11", step, "; ".join(bad))
@@ -3808,8 +4112,14 @@ class Runner:
         for pack in sorted(p for p in root.iterdir() if p.is_dir()):
             if pack.name in self.packs_seen:
                 continue
+            # a withdrawn pack is the same text under a new folder name: I35 judged it when it was built (a pause that
+            # came later does not make the text written before it false)
+            renamed = pack.name.split("-withdrawn-")[0]
+            old_text = renamed != pack.name and renamed in self.packs_seen
             self.packs_seen.add(pack.name)
             bad = self._pack_problems(conn, pack, strict=True)
+            if old_text:
+                bad = [item for item in bad if item[0] != "I35"]
             if bad:
                 raise Violation(bad[0][0], step, f"{pack.name}: {bad[0][1]}")
 
@@ -3898,6 +4208,30 @@ class Runner:
             if direction != "deadline" or kind not in RESPONSE_KINDS:
                 continue
             outcome = detail.rsplit("; ", 1)[-1]
+            changed = strict and self._chain_changed(conn, ref)  # I35 needs the full schema, as the strict I4 checks
+            if changed and outcome != "date_changed":  # R45 (rule 2), I35: a changed chain never states its date
+                problems.append(("I35", f"timeline row of {ref} due {date} says {outcome}, but a pause or a web form "
+                                 "changed the date of its chain: no response date may be stated for it"))
+            if outcome == "date_changed":
+                if strict and not changed:
+                    problems.append(("I35", f"timeline says the date of {ref} was changed, but its chain has no "
+                                     "changed date"))
+                found = []
+                for lang in ("en", "pt"):
+                    label = complaints._DEADLINE_LABEL[lang].get(kind, kind)
+                    said_words = complaints._FACT[lang]["date_changed"]
+                    found = [(n, ln) for n, ln in enumerate(text.splitlines())
+                             if f"{ref} ({label})" in ln and said_words in ln and n not in claimed]
+                    if found:
+                        break
+                if found:
+                    claimed.add(found[0][0])
+                    sentences.append({"ref": ref, "named": True, "said": "date_changed",
+                                      "reply_for_request": False})
+                else:
+                    problems.append(("I35", f"timeline says the date of {ref} was changed, but the text has no "
+                                     "sentence saying its response date is not stated"))
+                continue
             line = lang = None
             for lang in ("en", "pt"):
                 label = complaints._DEADLINE_LABEL[lang].get(kind, kind)
@@ -3938,7 +4272,37 @@ class Runner:
                         for when in followup._substantive_replies(conn, full["case_id"], full)]
                 met.append((ref, due, said, days))
         problems += [("I4", text) for text in check_i4_ended(ended) + check_i4_met(met)]
+        if strict:
+            problems += [("I35", text) for text in self._changed_lines_stating_a_date(conn, text, rows)]
         return [("I9", text) for text in check_i9(sentences)] + problems
+
+    @staticmethod
+    def _chain_changed(conn, ref: str) -> bool:
+        """R45 (rule 2): whether a pause or a web form changed the date of the chain of request *ref*, confirmed or
+        not (``followup.date_changed`` of the chain root); the model reads it on the product's own rows."""
+        row = conn.execute("SELECT * FROM requests WHERE ref = ?", (ref,)).fetchone()
+        if row is None:
+            return False
+        return bool(followup.date_changed(conn, followup._chain_root(conn, row) or row))
+
+    def _changed_lines_stating_a_date(self, conn, text: str, rows: list) -> list[str]:
+        """I35 (R45, rule 2): no sentence of the complaint text states that the response date of a request whose
+        chain date was changed was met, missed or answered late, whatever the timeline says (a superseded row too)."""
+        found = []
+        refs = {ref for _date, direction, kind, ref, _cls, _detail in rows
+                if direction == "deadline" and kind in RESPONSE_KINDS}
+        for ref in sorted(refs):
+            if not self._chain_changed(conn, ref):
+                continue
+            for line in text.splitlines():
+                if f"{ref} (" not in line:
+                    continue
+                for lang in ("en", "pt"):
+                    if _line_outcome(line, complaints._FACT[lang]) in ("missed", "answered_late", "met"):
+                        found.append(f"the text states a response date outcome for {ref}, whose chain date a pause "
+                                     f"or a web form changed: {line}")
+                        break
+        return found
 
     # -- a whole sequence ----------------------------------------------------
     def execute(self, seq: dict, every: int = 1, probe=None) -> Violation | None:

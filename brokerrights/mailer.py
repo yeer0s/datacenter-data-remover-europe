@@ -740,6 +740,12 @@ def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
     because of SILENCE (a reminder, or an erasure letter planned on silence) goes only when the
     parent's CURRENT response date, an extension included, is missed and today is after it plus
     the grace; an erasure letter also waits until the reminder window has run out.
+
+    R45 (rule 1, the owner's choice): a readdress letter that would re-send such a silence letter
+    (through every readdress of a readdress) never goes: it is cancelled with
+    ``followup.READDRESS_BY_HAND`` and the send step hands it to the person.  It inherits no gate
+    any more.  A readdress of any other letter (the first request, an ID answer, an erasure letter
+    a data reply justified, a letter ordered by hand) goes freely, as before.
     """
     from . import followup  # lazy: followup imports routine, which imports this module
 
@@ -748,23 +754,16 @@ def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
     if case is None or not drafting.case_is_open(case):
         return "cancelled", "the case is closed"
     kind, parent_ref = request["kind"], str(request["parent_ref"] or "")
-    if not parent_ref or kind not in ("reminder", "erasure_objection", "readdress"):
+    if kind == "readdress":
+        if followup.silence_letter(conn, request):
+            return "cancelled", followup.READDRESS_BY_HAND
+        return None
+    if not parent_ref or kind not in ("reminder", "erasure_objection"):
         return None
     parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
                           (parent_ref, request["case_id"])).fetchone()
     if parent is None:
         return None
-    if kind == "readdress":
-        # DECIDED (FIX83): a readdress letter INHERITS its parent's gate. The re-send of a
-        # reminder exists because of silence, so it goes only when its reminder would; a
-        # readdress of any other letter is not silence-kind and goes freely.
-        if parent["kind"] != "reminder" or not str(parent["parent_ref"] or ""):
-            return None
-        kind, parent_ref = "reminder", str(parent["parent_ref"])
-        parent = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
-                              (parent_ref, request["case_id"])).fetchone()
-        if parent is None:
-            return None
     if kind == "erasure_objection":
         def _root_of(ref):  # keyed on the chain root, whatever ref the row carries (FIX92)
             row = conn.execute("SELECT * FROM requests WHERE ref = ? AND case_id = ?",
@@ -782,6 +781,12 @@ def silence_gate(conn, request, today=None) -> tuple[str, str] | None:
         if not silent:
             return None  # planned on a reply, or data-driven since (FIX82): not silence
     verdict, reason = followup.silence_verdict(conn, parent, today, reminder=kind == "reminder")
+    if verdict == "obsolete" and kind == "erasure_objection":
+        # R44b: a person corrected the access date to a later one: the erasure letter an older version queued on the
+        # earlier silence is held until the confirmed date has passed, not cancelled (its window already ended)
+        ahead = followup.confirmed_date_ahead(conn, parent, today)
+        if ahead:
+            return "held", ahead
     if verdict == "obsolete":
         return "cancelled", reason
     if verdict == "early":
@@ -849,6 +854,27 @@ def _recipient_check(conn, cfg, request, *, dry) -> str | None:
         and int(contact["offdomain"] or 0) == 0
     ):
         return None
+
+    from . import followup  # lazy: followup imports routine, which imports this module
+
+    if (int(request["attempts"] or 0) > 0
+            and followup.silence_letter(conn, request)):
+        # R47 (rule 1): the retry of a letter that exists only because of silence is never sent to
+        # another address by the program: it is cancelled and the person re-sends it by hand.  The
+        # reason has no "send gate: " mark, so no reminder is planned again for it.
+        # R47b: a retry is any silence letter the mailer already tried (``attempts`` > 0, which no
+        # cancel or revival resets), whatever its state now: failed, planned again after the date
+        # gate cancelled it (``followup._REVIVED_CONTACT`` keeps the address it was tried at), or
+        # drafted again.  A letter never tried is no re-send: it is readdressed below, as before.
+        if dry:
+            return "skipped"
+        replacement = brokers.pick_contact(conn, request["broker_id"])
+        with db.transaction(conn):
+            _cancel_request(conn, request, followup.READDRESS_BY_HAND, now)
+            followup.by_hand_task(conn, followup._case_row(conn, request["case_id"]), request,
+                                  None if replacement is None else replacement["value"])
+        logger.info("request %s cancelled: its retry is re-sent by hand", request["ref"])
+        return "cancelled"
 
     if dry:
         # A dry run writes nothing that changes what is sent later, but it shows the
@@ -1256,8 +1282,14 @@ def send_drafted(
             if gate is not None:
                 action, why = gate
                 if action == "cancelled" and not dry:
+                    from . import followup  # lazy: followup imports routine, which imports this module
                     with db.transaction(conn):
                         _cancel_request(conn, request, f"send gate: {why}", util.utcnow_iso())
+                        if why == followup.READDRESS_BY_HAND:  # R45 (rule 1): the person re-sends it, by hand
+                            contact = None if request["contact_id"] is None else conn.execute(
+                                "SELECT value FROM broker_contacts WHERE id = ?", (request["contact_id"],)).fetchone()
+                            followup.by_hand_task(conn, followup._case_row(conn, request["case_id"]), request,
+                                                  None if contact is None else contact["value"])
                     result["cancelled"] += 1
                     result["warnings"].append(f"cancelled {request['ref']}: {why}")
                 else:  # held, or a dry run, which never cancels
@@ -1291,9 +1323,14 @@ def send_drafted(
                 result["skipped"] += 1
                 continue
             if outcome == "cancelled" or request is None:
-                result["warnings"].append(
-                    f"cancelled {broker_label}: not eligible at send time"
-                )
+                from . import followup  # lazy: followup imports routine, which imports this module
+                if request is not None and request["state_reason"] == followup.READDRESS_BY_HAND:
+                    # R47b: the retry was handed to the person; the report says so, as the send gate does
+                    result["warnings"].append(f"cancelled {request['ref']}: {followup.READDRESS_BY_HAND}")
+                else:
+                    result["warnings"].append(
+                        f"cancelled {broker_label}: not eligible at send time"
+                    )
                 result["cancelled"] += 1
                 continue
 

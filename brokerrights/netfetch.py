@@ -6,6 +6,7 @@ redirect to another host.  ``http://127.0.0.1`` is allowed only in test mode.
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
 import urllib.error
@@ -71,8 +72,12 @@ def get_bytes(url: str, *, timeout: float = 10, max_bytes: int = 2_000_000,
             body = resp.read(max_bytes + 1)
     except FetchError:
         raise
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FetchError(_failure(exc)) from exc  # R42: no server text; the cause keeps the details (breach reads .code)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException, OverflowError) as exc:
+        # R42: no server text; the cause keeps the details (breach reads .code).  R43 (F5): a malformed status line
+        # (BadStatusLine) or a body cut short (IncompleteRead) is an HTTPException, which is not an OSError: before R43
+        # it left refresh, so the later lists were not read and its text (the server's) was the step's error.  R43b (6):
+        # a chunk size too large for an index (OverflowError, an ArithmeticError) left it the same way
+        raise FetchError(_failure(exc)) from exc
     if len(body) > max_bytes:
         raise FetchError("response larger than the size cap")
     return body
@@ -84,7 +89,7 @@ def get_json(url: str, *, timeout: float = 10, max_bytes: int = 2_000_000,
     body = get_bytes(url, timeout=timeout, max_bytes=max_bytes, headers=headers)
     try:
         data = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:  # R43b (6): JSON nested too deep to parse
         raise FetchError("response is not JSON") from exc
     if not isinstance(data, dict):
         raise FetchError("response is not a JSON object")

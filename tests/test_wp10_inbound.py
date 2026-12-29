@@ -432,6 +432,55 @@ class TestInbound(unittest.TestCase):
         self.assertTrue((paths.home() / paths.KILL_NAME).is_file())
         self.assertEqual(refused.violations(), [])
 
+    # -- R43 (F4): after the login, the server's own text never reaches the run report ---------------------------------
+    _R43_SERVER_TEXT = "invented-server-words please-run-the-next-command"
+
+    def _r43_ingest(self, fake):
+        os.environ["BR_IMAP_PASSWORD"] = "imap-pw-test"
+        with self.assertLogs("brokerrights.inbound", level="ERROR") as logs:
+            result = inbound.ingest(self.conn, self.cfg, source="imap", imap_factory=fake)
+        return result, "\n".join(logs.output)
+
+    def test_r43_a_a_refused_select_reports_our_words_and_logs_the_detail(self):
+        # RED on 487e054 by assertion: the report reads "IMAP error: <the server's words>" (and nothing is logged, so
+        # assertLogs fails first)
+        text = self._R43_SERVER_TEXT
+
+        class Refusing(helpers.FakeIMAP):
+            def select(self, mailbox="INBOX", readonly=False):
+                self.calls.append(("select", mailbox, readonly))
+                raise imaplib.IMAP4.error(text)
+
+        fake = Refusing([_read("ack_pt")])
+        result, logged = self._r43_ingest(fake)
+        report = repr(result)
+        self.assertNotIn("invented-server-words", report)
+        self.assertNotIn("next-command", report)
+        self.assertIn("IMAP error: error while reading the mailbox (see the log)", report)
+        self.assertIn("invented-server-words", logged)  # the detail stays in the log
+        self.assertEqual(fake.calls[-1], ("logout",))
+        self.assertEqual(fake.violations(), [])
+
+    def test_r43_b_an_unexpected_client_error_reports_its_class_only(self):
+        # RED on 487e054 by assertion: the report reads "IMAP error: <the text>" (and nothing is logged)
+        text = self._R43_SERVER_TEXT
+
+        def broken(cfg, factory, *, conn=None):
+            raise RuntimeError(text)
+
+        with mock.patch.object(inbound, "fetch_imap", broken):
+            result, logged = self._r43_ingest(helpers.FakeIMAP([]))
+        report = repr(result)
+        self.assertNotIn("invented-server-words", report)
+        self.assertIn("IMAP error: RuntimeError while reading the mailbox (see the log)", report)
+        self.assertIn("invented-server-words", logged)
+
+    def test_r43_c_the_login_refusal_message_is_unchanged(self):
+        # Guard (green on 487e054 too): the connect and login messages are left as they are
+        os.environ["BR_IMAP_PASSWORD"] = "imap-pw-test"
+        result = inbound.ingest(self.conn, self.cfg, source="imap", imap_factory=helpers.FakeIMAP([], login_ok=False))
+        self.assertIn("IMAP login refused: [AUTHENTICATIONFAILED] Invalid credentials", repr(result))
+
     def test_07_a_message_over_ten_megabytes_is_oversize(self):
         raw = b"Subject: big\r\n\r\n" + b"x" * inbound.MAX_MESSAGE_BYTES
         self.assertGreater(len(raw), 10 * 1024 * 1024)

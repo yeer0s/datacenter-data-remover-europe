@@ -278,6 +278,27 @@ def _run(home: Path, server: FakeSMTP) -> None:
     check("day 2: es-lists is closed_no_data",
           (case_of("es-lists") or {"stage": None})["stage"] == "closed_no_data")
 
+    # 5b. 2027-03-20: the ID demand paused de-adr's date (0 days, as the id_wall_reply left on day 2).  Under the owner's
+    # ruling (R44) a date a pause changed waits for the person: the run restarts it and opens a confirm_date task, and
+    # the person confirms the date shown (the gate itself: tests/test_wp28_confirm_date.py).  Nothing is sent that day.
+    before = len(server.messages)
+    auto_send("2027-03-20")
+    check("day 2b: no new message", len(server.messages) == before, str(len(server.messages) - before))
+    asks = query("SELECT t.id, t.payload_json FROM human_tasks t JOIN cases c ON c.id = t.case_id "
+                 "WHERE t.kind = 'confirm_date' AND t.status = 'open' AND c.broker_id = ?", BROKER_ID["de-adr"])
+    shown = [json.loads(row["payload_json"]).get("shown_date") for row in asks]
+    check("day 2b: one confirm_date task for de-adr, date shown 2027-04-05", shown == ["2027-04-05"], str(shown))
+    others = query("SELECT COUNT(*) FROM human_tasks t JOIN cases c ON c.id = t.case_id WHERE t.kind = 'confirm_date' "
+                   "AND c.broker_id != ?", BROKER_ID["de-adr"])
+    check("day 2b: no confirm_date task for a broker whose date no pause or form changed", others[0][0] == 0,
+          str(others[0][0]))
+    if asks:
+        with helpers.human_gate_passes():  # the person, at a terminal, typing the phrase
+            code, env = run_cli("tasks", "done", str(asks[0]["id"]), "--outcome", "confirmed", "--json")
+        effect = ((env.get("data") or {}).get("effect") or {})
+        check("day 2b: the person confirms the date shown (tasks done --outcome confirmed)",
+              code == 0 and effect.get("date") == "2027-04-05", f"exit {code}, {effect.get('date')}")
+
     # 6. 2027-04-08: reminders.
     before = len(server.messages)
     auto_send("2027-04-08")

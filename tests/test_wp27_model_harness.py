@@ -1736,7 +1736,24 @@ class MutateCheckTool(unittest.TestCase):
                                  "R42AG", "R42AH", "R42AI", "R42AJ",
                                  "R42AL", "R42AM", "R42AN", "R42AO", "R42AP", "R42AQ", "R42AR",
                                  "R42AS", "R42AT", "R42AU",
-                                 "R42AV", "R42AW"]))  # R42g: two form dates of one chain: every form day kept (AV), every such date of an older home paused again (AW)  # R42f: a paused date the form replaces is cancelled (AS), read so in an older home (AT), a running past one stays missed (AU)  # R42e: 0011 superseded/answered letters (AG to AJ), the form date held under the pause (AL to AQ), a dismissed task of this pause (AR)  # R42d: review 42: 0011 and held cases (AC, AD), I32 widened (AE, AF)  # R42c: tests/model_invariants.py I32 attribution (Y too wide, Z and AA too narrow) and the info_after_id place (AB)  # R42b: a date v0.3.1 to v0.4.1 restarted under an open more_info task: the guard (S), the repair's days (T), the run's repair (U), the window reader (V), the repair at tasks done (W) and dismiss (X)  # R42: resume date (A-C), retry mark and H023 (D-H), no outside text (I-M), tests/helpers.py shutdown_pool (N-P), tests/model_invariants.py I32 and reach (Q, R)  # R41b: greeting = the connection's own address (H), IPv6 literal (I), last resort (J)  # R41: EHLO name (A-C), tests/helpers.py shutdown_pool (D-G)  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
+                                 "R42AV", "R42AW",
+                                 "R43A", "R43B", "R43C", "R43D", "R43E", "R43F", "R43G", "R43H",
+                                 "R43I", "R43J", "R43K", "R43L", "R43M", "R43N", "R43O",
+                                 "R43P", "R43Q", "R43R", "R43T", "R43U", "R43V", "R43W", "R43X",
+                                 "R43Y", "R43Z", "R43AA",
+                                 "R43AB", "R43AC", "R43AD", "R43AE", "R43AF",
+                                 "R44A", "R44B", "R44C", "R44D", "R44E", "R44F", "R44G", "R44H", "R44I",
+                                 "R44J", "R44K", "R44L", "R44M", "R44N", "R44O", "R44P", "R44Q", "R44R",
+                                 "R44S", "R44T", "R44U",
+                                 "R44X", "R44Y", "R44Z", "R44AA", "R44AB", "R44AC", "R44AD",
+                                 "R44AE", "R44AF", "R44AG", "R44AH",
+                                 "R44AI", "R44AJ", "R44AK", "R44AL", "R44AM", "R44AO", "R44AP", "R44AQ", "R44AS",
+                                 "R44AT", "R44AU",
+                                 "R45A", "R45B", "R45C", "R45D", "R45E", "R45F", "R45G", "R45H",
+                                 "R45I", "R45J", "R45K",
+                                 "R46A", "R46B", "R46C", "R46D",
+                                 "R47A", "R47B", "R47C", "R47D", "R47E", "R47F", "R47G", "R47H",
+                                 "R47I", "R47J", "R47K", "R47L", "R47M"]))  # R47b: the outside check: a confirmation held behind another chain's paused date does not follow (J); a tried silence letter keeps its address when planned again (K) and is handed to the person whatever its state at the retry (L), but a letter never tried still goes to the new address (M)  # R47: _something_follows reads the R44 gate's way out: (b) a date held behind a paused chain (A), (d) only a confirmation after which something acts (B), its reminder (C), its held window (D), its silence pack (E); the mailer hands the retry of a silence letter to a replaced address to the person (F), only a silence letter (G), not on a dry run (H), with no send gate mark (I)  # R46: H026 ends only for an open task of the letter or one done later than the dismissal (A an earlier done task, B a later done task, C the direction, D an open task)  # R45: rule 1, no silence letter re-sent to a new address by the program (A moved reply, B send gate, C the run's hand-over of an older readdress letter, D tasks done refuses, E H026); rule 2, no response date in a pack for a changed request (F outcome, G timeline, H text); tests/model_invariants.py I34 (I) and I35 (J timeline, K text); R44V, R44W, R44AN and R44AR gone with their code, R23E re-anchored  # R44b: the readdress walk (V, W), the queued erasure letter held after a later correction (X), a scope pause holds the pack (Y) and asks on resume (Z, AA), a replaced paused row never wins (AB), the corrected row pinned (AC) and checked against the request's first day (AD), a demand counts only while a date ran (AE to AG), a paused date is not followed by its confirmation (AH); R29G and R44O re-anchored  # R44: the owner's ruling, a changed date waits for a person: the gate at the send gate (A), _remind (B), the window chase (C), the held reminder (D), the pack (E, F); the triggers (G pause, H form); the fingerprint (I); the confirm refusals (J paused, K stale); the repair leaves a confirmed date (L); a stale task voided (M), a dismissed one opened again (N); point (d) of _something_follows (O) and the window reader (P); the old draft's release (Q); H025 (R) and H023 (S); tests/model_invariants.py I33 (T) and I11's wait (U); R31H, R31J and R42V re-anchored  # R43d: a form's date counts the days the date it replaces was paused before the form (AB, AC), the repair reaches a form date with no paused day (AD), each day once in a chain of forms (AE, AF)  # R43c: a more_info task closed before the form was submitted, by instant, is not named (Z; R43Q re-anchored), a broker list nested too deep aborts only that list (AA); R43S gone with the paused_days reset  # R43b: the ID-only repair names the more_info tasks of the form day (P, Q), the kept date read only from replaced rows (R), a damaged missed date whose reminder did not leave gets its kept date (T) unless that passed too (U), its reminder cancelled to be planned again (V), OverflowError and RecursionError in a fetch (W, X), one fetch-failed prefix (Y); R43C and R43O re-anchored  # R43: the kept date at every restart (A) and its repair (B, C), the ID-only form date repair (D-H), 0012 (I-L), no server text after the IMAP login (M, N), an HTTPException in a fetch (O); R42AP re-anchored on _kept_date  # R42g: two form dates of one chain: every form day kept (AV), every such date of an older home paused again (AW)  # R42f: a paused date the form replaces is cancelled (AS), read so in an older home (AT), a running past one stays missed (AU)  # R42e: 0011 superseded/answered letters (AG to AJ), the form date held under the pause (AL to AQ), a dismissed task of this pause (AR)  # R42d: review 42: 0011 and held cases (AC, AD), I32 widened (AE, AF)  # R42c: tests/model_invariants.py I32 attribution (Y too wide, Z and AA too narrow) and the info_after_id place (AB)  # R42b: a date v0.3.1 to v0.4.1 restarted under an open more_info task: the guard (S), the repair's days (T), the run's repair (U), the window reader (V), the repair at tasks done (W) and dismiss (X)  # R42: resume date (A-C), retry mark and H023 (D-H), no outside text (I-M), tests/helpers.py shutdown_pool (N-P), tests/model_invariants.py I32 and reach (Q, R)  # R41b: greeting = the connection's own address (H), IPv6 literal (I), last resort (J)  # R41: EHLO name (A-C), tests/helpers.py shutdown_pool (D-G)  # R37b: H024 (E)  # R37: review 36 (A-B finding 1, C-D finding 2; R35L, R35M, R36G moved)  # R36b: a reply the next run applies (H, I)  # R36: review 35 (A-C finding 1, D-E finding 2, F-G finding 3; R35H, R35J, R35L moved)  # R35: the program decides when closing is safe (A-O; R32F, R33A, R33B and R34A-G gone with their text)  # R34: a run the kill switch does not stop (A, B, F), no other task named (C, D, E, G)  # R33: next real run before cases close  # R32: F6 (A), F7 (B), F1 (C-G)  # R31: part 1 (A-N, T), part 3 (O-S)  # R24A-M: FIX150; R20-A: wording; R20-B: FIX132; R20-C: FIX133; R21: FIX135; R22: FIX138 (R21A replaced by R22A), R22E-I: FIX139; R22B/E/F/H gone and R23A-F added: FIX141; R23G-I added: FIX142; R23J-M added: FIX143; R25A-H: FIX155; R26A-H: FIX159
         import importlib
         for name, ids in self.mc.KILLERS.items():
             self.assertTrue(ids, name)
@@ -3733,7 +3750,14 @@ class Round22Model(unittest.TestCase):
         self.assertEqual(case["inc"], ["id_demand x1"])  # the demand of the first correction; away and back adds none
         self.assertEqual(case["packs"], [])
         self.assertEqual(len([line for line in case["letters"] if line.startswith("id_wall_reply")]), 1)
-        self.assertEqual(case["dl"], ["statutory_response 2027-04-01 missed"])  # the date never moved
+        # the date never moved (2027-04-01).  R44c: it stays ``open``, not ``missed``, under the owner's ruling: the broker's
+        # ID demand came while the date ran (the pause ended the day it began, so ``followup._chain_demands`` is the only
+        # trace), so the date counts as changed, and an unconfirmed changed date never becomes a ``missed`` fact
+        # (``followup._remind``).  No person can confirm it here: the run of the demand saw the date paused (no task while
+        # paused) and the correction held the case before the next run, and a held case is never asked (design 8;
+        # ``_ask_confirmations``).  Nothing is lost: a held case gets no automatic letter or pack anyway, and its hold task
+        # (below) is the person's way forward.  Before R44 the held branch of ``_remind`` wrote it missed.
+        self.assertEqual(case["dl"], ["statutory_response 2027-04-01 open"])
         self.assertEqual([t[1] for t in end["tasks"] if t[0] == "hold"], ["open"])
 
     def test_f2_mi_to_id_and_miflip_move_the_statutory_date_once_at_most(self):  # flipped in FIX138; held in FIX141
@@ -4398,6 +4422,68 @@ class Round42ResumeModel(unittest.TestCase):
         own = [letter for letter in new_sent if letter[0] in ("BR-A-05", "BR-A-06", "BR-A-07")]
         reminders, erasure = model.i32_letters("BR-A-01", own, parents, on_silence)
         self.assertEqual(model.check_i32([self._item(reminders=reminders, erasure=erasure, packs=packs)]), [])
+
+
+class Round44Model(unittest.TestCase):
+    """R44 (the owner's ruling): the model's person confirms (or corrects) a changed date (``confirm_date``, and
+    ``confirm_all`` in the drain); I33 judges every real run (no silence letter or pack made or sent while the
+    confirmation is missing); I11 allows the wait for the person only while a confirm_date task or H025 shows it.
+    Each test that is RED on 41fd323 says how (there is no I33, no confirm_date event and no confirm_date task)."""
+
+    def test_a_check_i33_fires_on_each_silence_output_while_the_confirmation_is_missing(self):
+        item = {"ref": "BR-A-02", "what": "reminder", "changed": True, "confirmed": False}
+        self.assertEqual(len(model.check_i33([item])), 1)
+        self.assertIn("reminder BR-A-02", model.check_i33([item])[0])
+        self.assertEqual(model.check_i33([dict(item, confirmed=True)]), [])  # the person confirmed this history
+        self.assertEqual(model.check_i33([dict(item, changed=False)]), [])  # ordinary silence stays automatic
+        both = [item, dict(item, ref="BR-A-03", what="erasure letter"), dict(item, ref="silence_access", what="pack")]
+        self.assertEqual(len(model.check_i33(both)), 3)
+
+    def test_b_the_model_reads_the_trigger_from_the_history(self):
+        plain = [(1, "statutory_response", 1, "2027-03-05", "2027-04-05", "", 0)]
+        self.assertFalse(model.i33_history_changed(plain, [], False))
+        self.assertTrue(model.i33_history_changed(plain, ["r2"], False))  # an ID answer letter: a demand came
+        self.assertTrue(model.i33_history_changed(plain, [], True))  # resubmitted by form
+        paused = [(1, "statutory_response", 1, "2027-03-05", "2027-04-09", "", 4)]
+        self.assertTrue(model.i33_history_changed(paused, [], False))  # a pause that has ended
+        now = [(1, "statutory_response", 1, "2027-03-05", "2027-04-05", "2027-04-02", 0)]
+        self.assertTrue(model.i33_history_changed(now, [], False))  # a pause now
+        form = plain + [(2, "statutory_response", 1, "2027-04-07", "2027-05-07", "", 0)]
+        self.assertTrue(model.i33_history_changed(form, [], False))  # a second statutory row of one request
+        extended = plain + [(2, "extended_response", 1, "2027-03-05", "2027-06-07", "", 0)]
+        self.assertFalse(model.i33_history_changed(extended, [], False))  # an extension alone changes nothing
+
+    def test_c_check_i11_allows_the_wait_only_while_it_is_shown(self):
+        case = {"ref": "BR-A", "stage": "access_sent", "paused": False, "pending": True, "open_task": False,
+                "has_pack": False, "awaits_confirmation": True, "confirmation_shown": False}
+        found = model.check_i11([case])
+        self.assertEqual(len(found), 1)  # a held letter is no outcome while nobody is asked
+        self.assertIn("H025", found[0])
+        self.assertEqual(model.check_i11([dict(case, confirmation_shown=True)]), [])
+        self.assertEqual(model.check_i11([dict(case, awaits_confirmation=False)]), [])  # the old rule
+        self.assertEqual(model.check_i11([dict(case, paused=True)]), [])  # a paused case waits for the person
+
+    def test_d_the_fixed_sequences_are_in_the_tier_and_play_clean(self):
+        names = [name for name, _brokers, _events, _must in model.FIXED_SEQUENCES]
+        for name, events, _must in model.R44_SEQUENCES:
+            self.assertIn(name, names)
+            found = model.play(["pt-people"], events)
+            self.assertIsNone(found, f"{name}: {found}")
+
+    def test_e_i33_fires_when_the_gate_is_taken_out(self):
+        # The invariant bites: with the gate's one predicate answering "nothing waits" (the program as it was on
+        # 41fd323, but still asking the person), the sequence that never confirms makes a reminder on a changed date
+        with mock.patch.object(followup, "awaiting_confirmation", lambda *args, **kwargs: []):
+            found = model.play(["pt-people"], model.R44_SEQUENCES[0][1])
+        self.assertIsNotNone(found)
+        self.assertEqual(found.invariant, "I33", found)
+
+    def test_f_the_drain_lets_the_person_confirm_before_the_last_run(self):
+        self.assertIn(("confirm_all",), model.DRAIN)
+        rounds = [model.DRAIN[i:i + 4] for i in range(1, len(model.DRAIN), 4)]
+        self.assertEqual(len(rounds), 6)
+        for chunk in rounds:
+            self.assertEqual(chunk, [("time", 35), ("dead_done",), ("confirm_all",), ("run_real",)])
 
 
 # ---------------------------------------------------------------------------
@@ -8539,7 +8625,9 @@ class Round36(unittest.TestCase):
         """Replay A, a day after the decline: a real run whose complaint pack cannot be built.  Its report and the error log
         lines of ``complaints``; the run row, stage, ``tasks._run_reached_followup``; then (as Round35 f) the access date the
         run resumed is put back paused as it stood before the run, so nothing else follows the case, and the refusal and list
-        line are read; then the date is restored."""
+        line are read; then the date is restored.  R44c: between the run and those readings the person confirms the
+        restarted date (the run opened its confirm_date task) and, a day later, a second real run fails to build the pack
+        again; the report, run row and readings are those of the second run."""
         import logging
         from brokerrights import complaints, tasks
         if "dead" not in log:
@@ -8549,13 +8637,37 @@ class Round36(unittest.TestCase):
         handler.emit = records.append
         logger = logging.getLogger(complaints.__name__)
         logger.addHandler(handler)
-        try:
+
+        def failing_run():
             with mock.patch.object(complaints, "build_pack",
                                    side_effect=OSError("invented: the pack folder cannot be written")):
                 try:
-                    code, data, _path = routine._execute(send=True, offline=True)
+                    return routine._execute(send=True, offline=True)[:2]
                 except Exception as exc:  # recorded, so the test fails by an assertion
-                    code, data = f"raised {exc!r}", {}
+                    return f"raised {exc!r}", {}
+        try:
+            log["nopack_first_code"] = failing_run()[0]
+            # R44c: the run restarted the access date the decline left paused, a date a pause changed, so it opened a
+            # confirm_date task (owner's ruling).  The person confirms the date shown (``tasks.done``, the function behind
+            # the human-only command), as Round35._try reads tasks; then, a day later (a run counts only when it started
+            # after the case last changed, and the confirmation is such a change), the next real run tries the pack again
+            # and it fails again.  Without this step the refusal names that confirm_date task first and leaves the pack
+            # out (the R36 rule for other open tasks); the person's way forward is the same: the task, then the next run.
+            log["confirmed"], log["confirm_refused"] = [], []
+            conn = runner._conn()
+            try:
+                for (task_id,) in conn.execute("SELECT id FROM human_tasks WHERE case_id = ? AND kind = 'confirm_date' "
+                                               "AND status = 'open' ORDER BY id", (log["case_id"],)).fetchall():
+                    try:
+                        tasks.done(conn, int(task_id), outcome="confirmed", today=runner.day)
+                        log["confirmed"].append(int(task_id))
+                    except Exception as exc:  # recorded, so the test fails by an assertion
+                        log["confirm_refused"].append(f"{task_id}: {exc}")
+                conn.commit()
+            finally:
+                conn.close()
+            Round36._go(runner, runner.day + _dt.timedelta(days=1))
+            code, data = failing_run()
         finally:
             logger.removeHandler(handler)
         log["nopack_code"] = code
@@ -8589,6 +8701,9 @@ class Round36(unittest.TestCase):
         ``tasks._run_reached_followup`` is false, because the run is not marked)."""
         log = self.nopack
         self.assertIn("nopack_paused", log, "no dead_address task was open after declining (replay A)")
+        # R44c: the person confirmed the restarted date the first failed-pack run asked about; the second run failed too
+        self.assertEqual(log["confirm_refused"], [])
+        self.assertTrue(log["confirmed"], "the run that restarted the access date opened no confirm_date task")
         self.assertTrue(log["moved"], "the run resumed no paused date: nothing to put back")
         self.assertEqual(log["nopack_stage"], "escalation_ready")
         self.assertNotIn(("other", "ready"), log["nopack_packs"])
@@ -8632,6 +8747,26 @@ class Round36(unittest.TestCase):
                                            "AND status = 'open' ORDER BY id", (log["case_id"],)).fetchall():
                 tasks.done(conn, int(task_id), outcome="answered_by_human", today=runner.day)
             log["answered"] = Round35._try(conn, log["dead"], runner.day)
+            conn.commit()
+        finally:
+            conn.close()
+        # R44c: under the owner's ruling the access date the answer restarts (a date a pause changed) gets no reminder, and
+        # is never written ``missed``, until a person confirms it; a case paused for scope is asked only once it resumes
+        # (R44b).  So, while the broker is still in scope, one real run restarts the date and opens its confirm_date task,
+        # and the person confirms the date shown (``tasks.done``, the function behind the human-only command); then the
+        # broker is disabled as before.  The rest is R36's replay unchanged: the confirmed date passes during the pause,
+        # is written missed and owes its reminder on resume.
+        log["confirm_code"] = Round35._execute(True)
+        log["confirmed"], log["confirm_refused"] = [], []
+        conn = runner._conn()
+        try:
+            for (task_id,) in conn.execute("SELECT id FROM human_tasks WHERE case_id = ? AND kind = 'confirm_date' "
+                                           "AND status = 'open' ORDER BY id", (log["case_id"],)).fetchall():
+                try:
+                    tasks.done(conn, int(task_id), outcome="confirmed", today=runner.day)
+                    log["confirmed"].append(int(task_id))
+                except Exception as exc:  # recorded, so the test fails by an assertion
+                    log["confirm_refused"].append(f"{task_id}: {exc}")
             conn.execute("UPDATE brokers SET enabled = 0 WHERE id = ?", (log["broker"],))
             conn.commit()
         finally:
@@ -8693,6 +8828,9 @@ class Round36(unittest.TestCase):
         log = self.paused
         self.assertIn("paused", log, "no stuck letter, or no open response date to pass, in Round32.MORE_INFO")
         self.assertIsNone(log["answered"], log["answered"])  # with the access date running again, the task closes (Round32 f1)
+        # R44c: the person confirmed the restarted date before the broker went out of scope (owner's ruling)
+        self.assertEqual(log["confirm_refused"], [])
+        self.assertTrue(log["confirmed"], "the run that restarted the access date opened no confirm_date task")
         self.assertIsNotNone(log["paused_at"], "the run with the broker disabled did not pause the case")
         self.assertIn(True, log["owed"], log["dates"])  # the access date passed during the pause and owes its reminder
         self.assertIs(log["seen"], True)  # a real run reached the follow-up step after the case last changed
@@ -9050,6 +9188,8 @@ class Round37(unittest.TestCase):
         self.assertIn("could not build the complaint pack this case is owed", pack)
         log = self.log
         self.assertIn("nopack_paused", log, "no dead_address task was open after declining (replay A)")
+        self.assertEqual(log["confirm_refused"], [])  # R44c: Round36._nopack's person confirmed the restarted date
+        self.assertTrue(log["confirmed"])
         self.assertIs(log["nopack_seen"], True)
         refused, command = log["nopack_paused"]
         for text in (refused, command):

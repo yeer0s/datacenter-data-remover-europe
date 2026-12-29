@@ -318,6 +318,103 @@ class TestRefresh(unittest.TestCase):
         self.assertIn("KeyError while reading the list", warning)
         self.assertNotIn("invented-key", warning)
 
+    # -- R43 (F5) -------------------------------------------------------------
+    def _r43_run(self, failure):
+        """Two lists through the real ``netfetch.get_bytes`` (its opener mocked): the first fails with *failure* (raised
+        by ``open``, or by ``read`` when *failure* is ``("read", exc)``), the second answers with two brokers."""
+        from brokerrights import netfetch
+
+        upstreams = [{"id": "first", "url": "https://upstream.example/first.yaml", "format": "delistd-yaml",
+                      "licence": "MIT", "min_records": 1},
+                     {"id": "delistd", "url": "https://upstream.example/brokers.yaml", "format": "delistd-yaml",
+                      "licence": "MIT", "min_records": 2}]
+
+        def answer(body=None, error=None):
+            context = mock.MagicMock()
+            if error is None:
+                context.__enter__.return_value.read.return_value = body
+            else:
+                context.__enter__.return_value.read.side_effect = error
+            return context
+
+        def open_(req, timeout=None):
+            if req.full_url.endswith("/first.yaml"):
+                if isinstance(failure, tuple):
+                    return answer(error=failure[1])
+                raise failure
+            return answer(_yaml(BASE_ROWS).encode("utf-8"))
+
+        opener = mock.Mock()
+        opener.open.side_effect = open_
+        with mock.patch.object(netfetch.urllib.request, "build_opener", return_value=opener):
+            try:
+                result = refresh.run(self.conn, fetch=netfetch.get_bytes, today=util.today_local(),
+                                     upstreams=upstreams)
+            except Exception as exc:  # RED on 487e054: the HTTPException left refresh.run
+                self.fail(f"refresh.run raised {type(exc).__name__}; the later list was not read")
+        return result
+
+    def _r43_check(self, result, expected):
+        self.assertEqual(result["upstreams"]["first"]["status"], "aborted")
+        self.assertEqual(result["upstreams"]["delistd"]["status"], "ok")  # the later list is still read and saved
+        self.assertEqual(len(self._tasks("new_broker")), 2)
+        report = repr(result)
+        self.assertIn(expected, report)
+        self.assertNotIn("invented-server-words", report)
+        self.assertNotIn("fetch failed: fetch failed", report)  # R43b (6): one prefix (RED on the R43 patch: two)
+        events = [row["detail_json"] for row in self.conn.execute(
+            "SELECT detail_json FROM list_health_events WHERE kind = 'refresh_aborted'")]
+        self.assertEqual(len(events), 1)
+        self.assertNotIn("invented-server-words", events[0])
+        self.assertNotIn("fetch failed: fetch failed", events[0])
+
+    def test_r43b_a_chunk_size_too_large_aborts_only_that_list(self):
+        # R43b (6): an OverflowError (a malformed chunk size too large for an index), raised while the body is read, is
+        # an ArithmeticError, not an OSError or a ValueError.  RED on the R43 patch by assertion: it left refresh.run
+        # (self.fail in _r43_run), so the second list was not read
+        result = self._r43_run(("read", OverflowError("invented-server-words cannot fit 'int' into an index")))
+        self._r43_check(result, "fetch failed: OverflowError")
+
+    def test_r43b_a_message_of_our_own_gets_the_prefix_once(self):
+        # R43b (6), guard (green on the R43 patch too): netfetch's own words without the prefix still get it once
+        from brokerrights import netfetch
+        result = self._r43_run(netfetch.FetchError("response larger than the size cap"))
+        self._r43_check(result, "fetch failed: response larger than the size cap")
+
+    def test_r43c_a_list_nested_too_deep_aborts_only_that_list(self):
+        # R43c (3): json.loads raises RecursionError (a RuntimeError, not a ValueError) for a list nested deeper than the
+        # recursion limit; it leaves normalise.records_from_fck, which reads the f-ck list (the list is fetched with
+        # get_bytes, so get_json's catch never sees it).  RED on the R43b patch by assertion: it left refresh.run
+        # (self.fail below), so the second list was not read
+        depth = 200_000
+        bodies = {"https://upstream.example/first.json": b"[" * depth + b"]" * depth,
+                  "https://upstream.example/brokers.yaml": _yaml(BASE_ROWS).encode("utf-8")}
+        upstreams = [{"id": "first", "url": "https://upstream.example/first.json", "format": "fck-json",
+                      "licence": "MIT", "min_records": 1},
+                     {"id": "delistd", "url": "https://upstream.example/brokers.yaml", "format": "delistd-yaml",
+                      "licence": "MIT", "min_records": 2}]
+        try:
+            result = refresh.run(self.conn, fetch=bodies.__getitem__, today=util.today_local(), upstreams=upstreams)
+        except Exception as exc:  # noqa: BLE001 - the fault this test catches
+            self.fail(f"refresh.run raised {type(exc).__name__}; the later list was not read")
+        self.assertEqual(result["upstreams"]["first"],
+                         {"status": "aborted", "reason": "cannot parse: RecursionError while reading the list"})
+        self.assertEqual(result["upstreams"]["delistd"]["status"], "ok")  # the later list is still read and saved
+        self.assertEqual(len(self._tasks("new_broker")), 2)
+
+    def test_r43_a_bad_status_line_aborts_only_that_list(self):
+        # R43 (F5): BadStatusLine is an http.client.HTTPException, not an OSError.  RED on 487e054 by assertion: it left
+        # refresh.run, so the second list was not read (and its text, the server's line, became the step's error)
+        import http.client
+        result = self._r43_run(http.client.BadStatusLine("HTTP/1.1 999 invented-server-words run this"))
+        self._r43_check(result, "fetch failed: BadStatusLine")
+
+    def test_r43_a_body_cut_short_aborts_only_that_list(self):
+        # R43 (F5): IncompleteRead, raised while the body is read.  RED on 487e054 by assertion, as above
+        import http.client
+        result = self._r43_run(("read", http.client.IncompleteRead(b"invented-server-words partial body", 100)))
+        self._r43_check(result, "fetch failed: IncompleteRead")
+
     # -- 4 ------------------------------------------------------------------
     def test_too_few_records_abort_the_upstream(self):
         rows = [(f"broker-{n}", f"privacy@broker-{n}.example") for n in range(10)]

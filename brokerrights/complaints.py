@@ -57,6 +57,10 @@ _FACT = {
         "extended": "the broker gave notice in time that it needed longer; the extended time limit is listed separately",
         "paused_line": "The time limit for {ref} ({kind}) has been suspended since {since}, "
                        "because the broker asked for identification; it has neither ended nor been missed.",
+        # R45 (rule 2, the owner's choice): a date a pause or a web form changed (confirmed or not, every row of the
+        # chain): the text states no date and never says it was missed, ended with no reply or was answered late
+        "deadline_changed": "The time limit for {ref} ({kind}): {outcome}.",
+        "date_changed": "its response date is not stated here, because it was changed by a pause or a web form",
         "none": "No facts are recorded for this case.",
     },
     "pt": {
@@ -76,6 +80,9 @@ _FACT = {
         "extended": "a entidade comunicou a tempo que precisava de mais tempo; o prazo prorrogado consta separadamente",
         "paused_line": "O prazo do pedido {ref} ({kind}) está suspenso desde {since}, porque a entidade "
                        "pediu identificação; não terminou nem foi ultrapassado.",
+        "deadline_changed": "O prazo do pedido {ref} ({kind}): {outcome}.",
+        "date_changed": "a data de resposta não é indicada aqui, porque foi alterada por uma suspensão ou por um "
+                        "formulário web",
         "none": "Não há factos registados para este caso.",
     },
 }
@@ -166,6 +173,31 @@ def _reply_before_resend(conn, deadline):
     return days[0] if days else None
 
 
+def _chain_date_changed(conn, deadline) -> bool:
+    """R45 (rule 2): is *deadline* a row of a request whose chain date a pause or a web form changed?  The request of the
+    row (a reminder's window row reads its reminder), its chain root (``followup._chain_root``), and
+    ``followup.date_changed`` of that root: confirmed or not, every row of the chain, superseded and cancelled ones
+    included.  A re-check row (``rescan_due``) and a row with no request are not."""
+    if deadline["kind"] == "rescan_due" or deadline["request_id"] is None:
+        return False
+    request = conn.execute("SELECT * FROM requests WHERE id = ?", (int(deadline["request_id"]),)).fetchone()
+    if request is None:
+        return False
+    return followup.date_changed(conn, followup._chain_root(conn, request) or request)
+
+
+def _outcome(conn, deadline, today=None):
+    """``(outcome, reply_day)`` of a deadline as a pack states it: ``followup.deadline_outcome``, except that every row of
+    a request whose date a pause or a web form changed (``_chain_date_changed``) is ``date_changed``, whatever its status
+    and whether a person confirmed it or not (R45, rule 2, the owner's choice; it replaces R44d's ``not_confirmed``):
+    the pack then states that its response date is not stated, and never that it was missed, ended with no reply or was
+    answered late.  The text and the timeline read it here, so they never disagree.  The pack itself is not held, and
+    nothing else reads this: the date arithmetic and the confirmation gate are unchanged."""
+    if _chain_date_changed(conn, deadline):
+        return "date_changed", None
+    return followup.deadline_outcome(conn, deadline, today)
+
+
 def _facts(conn, case, requests, lang: str, today=None) -> str:
     """The dated list of facts, in date order, in the language of the complaint."""
     words = _FACT[lang]
@@ -186,13 +218,18 @@ def _facts(conn, case, requests, lang: str, today=None) -> str:
         if deadline["kind"] == "rescan_due":
             continue
         due = routine._local_date(deadline["due_date"])
-        status, reply_day = followup.deadline_outcome(conn, deadline, today)
+        status, reply_day = _outcome(conn, deadline, today)
         outcome = words.get(status, status).format(
             reply=drafting.format_date(reply_day, lang) if reply_day else "?")
         before = _reply_before_resend(conn, deadline)
         if before is not None and status in ("met", "missed", "answered_late"):
             outcome += "; " + words["before_resend"].format(reply=drafting.format_date(before, lang))
         kind = _DEADLINE_LABEL[lang].get(str(deadline["kind"]), str(deadline["kind"]))
+        if status == "date_changed":
+            # R45 (rule 2): no date in the line; it is placed by the first day of the time limit, which is a fact
+            dated.append((str(deadline["start_date"] or ""), 2, words["deadline_changed"].format(
+                ref=deadline["request_ref"] or str(case["ref"]), kind=kind, outcome=outcome)))
+            continue
         if status == "paused":
             since = routine._local_date(deadline["paused_from"])
             dated.append((str(deadline["due_date"]), 2, words["paused_line"].format(
@@ -221,8 +258,14 @@ def _timeline_csv(conn, case, requests, today=None) -> str:
         rows.append((day.isoformat() if day else "", 1, "in", "reply", str(reply["request_ref"] or ""),
                      str(reply["classification"] or ""), str(reply["excerpt"] or "")))
     for deadline in _deadlines(conn, int(case["id"])):
+        status = _outcome(conn, deadline, today)[0]
+        if status == "date_changed":  # R45 (rule 2): the response date is not stated; the row stands at its first day
+            rows.append((str(deadline["start_date"] or ""), 2, "deadline", str(deadline["kind"]),
+                         str(deadline["request_ref"] or ""), "",
+                         "response date not stated: changed by a pause or a web form; date_changed"))
+            continue
         rows.append((str(deadline["due_date"]), 2, "deadline", str(deadline["kind"]),
-                     str(deadline["request_ref"] or ""), "", f"due {deadline['due_date']}; {followup.deadline_outcome(conn, deadline, today)[0]}"))
+                     str(deadline["request_ref"] or ""), "", f"due {deadline['due_date']}; {status}"))
     rows.sort(key=lambda item: (item[0], item[1]))
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
@@ -407,6 +450,8 @@ def pack_owed(conn, case_id) -> bool:
     case = conn.execute("SELECT * FROM cases WHERE id = ?", (int(case_id),)).fetchone()
     if case is None or case["stage"] != "escalation_ready" or case["held_at"] is not None:
         return False
+    if followup.silence_pack_awaits(conn, case):
+        return False  # R44: the next run builds no pack while the date it rests on waits for a person
     if conn.execute("SELECT 1 FROM complaints WHERE complaints.case_id = ? AND complaints.reason = ? "
                     "AND complaints.status NOT IN ('closed', 'withdrawn')", (int(case["id"]), _reason(case))).fetchone():
         return False
@@ -425,6 +470,11 @@ def build_ready(ctx) -> dict:
         if conn.execute("SELECT 1 FROM complaints WHERE case_id = ? AND reason = ? "
                         "AND status NOT IN ('closed', 'withdrawn')", (int(case["id"]), reason)).fetchone():
             continue  # a withdrawn (closed) pack never blocks the pack of a new silence (FIX98)
+        if followup.silence_pack_awaits(conn, case):
+            # R44 (the owner's ruling): a "no reply" pack never rests on a date a pause or a web form changed until a
+            # person confirmed it (``tasks done`` on the confirm_date task); an older version may have escalated already
+            result["awaiting_confirmation"] = result.get("awaiting_confirmation", 0) + 1
+            continue
         subject = conn.execute("SELECT * FROM subjects WHERE id = ?", (case["subject_id"],)).fetchone()
         authority = authorities.for_subject(conn, subject)
         if authority is None:
